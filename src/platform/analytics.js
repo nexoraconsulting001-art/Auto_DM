@@ -123,5 +123,15 @@ function clickhouseAnalytics(config) {
       );
       return text.trim() ? text.trim().split('\n').map((l) => JSON.parse(l)) : [];
     },
+    /**
+     * A read of the current business's own events for a module that needs more than a count (ops-metrics). `sql` names the
+     * business as {t:UInt32}, always bound here to the current one, and ends FORMAT JSONEachRow. The table is made first, as
+     * for every other statement, so a read on a new ClickHouse answers empty rather than failing.
+     */
+    async select(sql, params = {}) {
+      await ensureTable();
+      const text = await run(sql, { params: { ...params, t: tenantId() } });
+      return text.trim() ? text.trim().split('\n').map((l) => JSON.parse(l)) : [];
+    },
   };
 }
