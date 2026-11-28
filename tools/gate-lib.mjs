@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MIGRATION_FILE } from '../src/db/migration-files.js';
 
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const LEDGER_PATH = 'tools/gate-ledger.json';
@@ -198,14 +199,19 @@ export function checkMigrations(root) {
   const files = fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [];
   const byNumber = new Map();
   for (const file of files) {
-    if (!/^\d{3}_[\w-]+\.sql$/.test(file)) {
-      problems.push(`Migration "${file}" is not named NNN_name.sql, so it would never run`);
+    const match = MIGRATION_FILE.exec(file);
+    if (!match) {
+      problems.push(`Migration "${file}" is not named NNN_name.sql or NNNN_name.sql, so it would never run`);
       continue;
     }
-    byNumber.set(file.slice(0, 3), [...(byNumber.get(file.slice(0, 3)) ?? []), file]);
+    // By value, so 0999 and 999 count as the same number (they would run in an unclear order).
+    const number = Number(match[1]);
+    const seen = byNumber.get(number) ?? { label: match[1], files: [] };
+    seen.files.push(file);
+    byNumber.set(number, seen);
   }
-  for (const [number, same] of byNumber) {
-    if (same.length > 1) problems.push(`Duplicate migration number ${number}: ${same.join(', ')}`);
+  for (const { label, files: same } of byNumber.values()) {
+    if (same.length > 1) problems.push(`Duplicate migration number ${label}: ${same.join(', ')}`);
   }
   return { count: byNumber.size, problems };
 }

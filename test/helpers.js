@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { after } from 'node:test';
 import { APP_ROLE, MIGRATIONS_DIR, openDb } from '../src/db/index.js';
+import { migrationFiles } from '../src/db/migration-files.js';
 import { bindTenant, createRepos } from '../src/repos/index.js';
 import { currentTenant } from '../src/tenancy.js';
 import { createApp } from '../src/server.js';
@@ -104,7 +105,7 @@ let templateName = null;
 
 function migrationsHash() {
   const hash = crypto.createHash('sha256');
-  for (const file of fs.readdirSync(MIGRATIONS_DIR).filter((f) => /^\d{3}_[\w-]+\.sql$/.test(f)).sort()) {
+  for (const { file } of migrationFiles(MIGRATIONS_DIR)) {
     hash.update(file).update('|').update(fs.readFileSync(path.join(MIGRATIONS_DIR, file))).update('|');
   }
   return hash.digest('hex').slice(0, 20);

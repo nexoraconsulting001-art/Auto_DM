@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { log } from '../platform/log.js';
 import { currentTenant } from '../tenancy.js';
+import { migrationFiles } from './migration-files.js';
 
 export const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'migrations');
 
@@ -176,10 +177,8 @@ export async function runMigrations(handle, dir = MIGRATIONS_DIR) {
     )`);
     await t.exec(ENSURE_APP_ROLE);
   });
-  const files = fs.readdirSync(dir).filter((f) => /^\d{3}_[\w-]+\.sql$/.test(f)).sort();
   const applied = [];
-  for (const file of files) {
-    const version = file.slice(0, 3);
+  for (const { file, version } of migrationFiles(dir)) {
     const sql = fs.readFileSync(path.join(dir, file), 'utf8');
     const ran = await db.tx(async (t) => {
       await t.query('SELECT pg_advisory_xact_lock($1)', [MIGRATION_LOCK]);

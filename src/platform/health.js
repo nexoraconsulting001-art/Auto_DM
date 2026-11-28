@@ -1,7 +1,7 @@
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { migrationFiles } from '../db/migration-files.js';
 
 /**
  * Liveness, readiness, startup and shutdown for both processes (Phase 9; G-02, G-03). createPlatform() makes one, so it
@@ -45,7 +45,7 @@ const RELEASE_DELAY_MS = 5000;
 
 /** The migration numbers this build knows, from the files it ships. */
 export function knownMigrations(dir = MIGRATIONS_DIR) {
-  return fs.readdirSync(dir).filter((f) => /^\d{3}_[\w-]+\.sql$/.test(f)).map((f) => f.slice(0, 3)).sort();
+  return migrationFiles(dir).map((m) => m.version);
 }
 
 /** The id the pg queue writes into jobs.locked_by for this process (src/platform/queue.js). */
