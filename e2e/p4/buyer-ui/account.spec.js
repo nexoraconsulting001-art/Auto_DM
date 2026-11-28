@@ -191,6 +191,8 @@ test('the wishlist: a heart saved while signed out is in the account after the W
   await expect(page).toHaveURL(/\/login\?next=%2Fwishlist$|\/login\?next=\/wishlist$/);
   await page.getByLabel('WhatsApp number').fill(phone.slice(3));
   await page.getByRole('button', { name: 'Send code on WhatsApp' }).click();
+  // The code field shows once the send is answered; the code is an argument, so it is read before fill() waits for it.
+  await expect(page.getByLabel('6-digit code')).toBeVisible();
   await page.getByLabel('6-digit code').fill(await world.codeFor(phone));
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.waitForURL(`${world.base}/wishlist`);
@@ -228,6 +230,8 @@ test('the bag follows the shopper from Instagram’s browser to Chrome once they
     await other.goto(`${world.base}/login?next=${encodeURIComponent('/cart')}`);
     await other.getByLabel('WhatsApp number').fill(phone.slice(3));
     await other.getByRole('button', { name: 'Send code on WhatsApp' }).click();
+    // Read WhatsApp only once this second send is answered, or the first (already used) code is the latest there.
+    await expect(other.getByLabel('6-digit code')).toBeVisible();
     await other.getByLabel('6-digit code').fill(await world.codeFor(phone));
     await other.getByRole('button', { name: 'Sign in' }).click();
     await other.waitForURL(`${world.base}/cart`);

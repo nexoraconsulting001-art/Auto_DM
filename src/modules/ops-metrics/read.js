@@ -41,38 +41,28 @@ async function fromPg(db, id, since, until) {
   });
 }
 
-/** ClickHouse, over its HTTP interface as src/platform/analytics.js does. Not run against a real server by this track's tests. */
-async function fromClickhouse(config, id, since, until) {
-  const base = new URL(config.clickhouseUrl);
-  const auth = base.username ? `Basic ${Buffer.from(`${decodeURIComponent(base.username)}:${decodeURIComponent(base.password)}`).toString('base64')}` : undefined;
-  base.username = '';
-  base.password = '';
+/**
+ * ClickHouse, through the analytics driver (src/platform/analytics.js): it makes its database and events table before any
+ * statement, so a business with nothing recorded yet on a new ClickHouse reads as zeros instead of failing.
+ */
+async function fromClickhouse(analytics, id, since, until) {
   const ch = (d) => d.toISOString().replace('T', ' ').replace('Z', '');
-  const run = async (sql) => {
-    const url = new URL(base);
-    url.searchParams.set('query', sql);
-    url.searchParams.set('database', config.clickhouseDb || 'bhava');
-    url.searchParams.set('param_t', String(id));
-    url.searchParams.set('param_s', ch(since));
-    url.searchParams.set('param_u', ch(until));
-    const res = await fetch(url, { method: 'POST', headers: auth ? { authorization: auth } : {}, signal: AbortSignal.timeout(10_000) });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`ClickHouse error ${res.status}`);
-    return text.trim() ? JSON.parse(text.trim().split('\n')[0]) : null;
-  };
   const window = 'tenant_id = {t:UInt32} AND at >= {s:DateTime64(3)} AND at < {u:DateTime64(3)}';
-  const sums = await run(`SELECT countIf(name = '${BUSINESS_OPS_EVENTS.error.name}') AS errors, countIf(name = '${BUSINESS_OPS_EVENTS.metaCall.name}') AS calls,
-    countIf(name = '${BUSINESS_OPS_EVENTS.metaCall.name}' AND JSONExtractString(props, 'result') = 'throttled') AS throttled,
-    maxIf(JSONExtractFloat(props, 'percent'), name = '${BUSINESS_OPS_EVENTS.metaUsage.name}') AS usage FROM events WHERE ${window} FORMAT JSONEachRow`);
-  const last = await run(`SELECT JSONExtractFloat(props, 'depth') AS depth, JSONExtractFloat(props, 'oldest_seconds') AS oldest FROM events
-    WHERE ${window} AND name = '${BUSINESS_OPS_EVENTS.queueDepth.name}' ORDER BY at DESC LIMIT 1 FORMAT JSONEachRow`);
-  return shape(id, since, until, sums, last);
+  const params = { s: ch(since), u: ch(until) };
+  return withTenant(id, async () => {
+    const [sums] = await analytics.select(`SELECT countIf(name = '${BUSINESS_OPS_EVENTS.error.name}') AS errors, countIf(name = '${BUSINESS_OPS_EVENTS.metaCall.name}') AS calls,
+      countIf(name = '${BUSINESS_OPS_EVENTS.metaCall.name}' AND JSONExtractString(props, 'result') = 'throttled') AS throttled,
+      maxIf(JSONExtractFloat(props, 'percent'), name = '${BUSINESS_OPS_EVENTS.metaUsage.name}') AS usage FROM events WHERE ${window} FORMAT JSONEachRow`, params);
+    const [last] = await analytics.select(`SELECT JSONExtractFloat(props, 'depth') AS depth, JSONExtractFloat(props, 'oldest_seconds') AS oldest FROM events
+      WHERE ${window} AND name = '${BUSINESS_OPS_EVENTS.queueDepth.name}' ORDER BY at DESC LIMIT 1 FORMAT JSONEachRow`, params);
+    return shape(id, since, until, sums, last);
+  });
 }
 
 /** One business's numbers over the last `hours` hours (BusinessOps). Reads only that business's events. */
 export function readBusinessOps(ctx, id, hours, now = new Date()) {
   const until = new Date(now);
   const since = new Date(+until - hours * HOUR);
-  if (ctx.platform.analytics.driver === 'clickhouse') return fromClickhouse(ctx.config, id, since, until);
+  if (ctx.platform.analytics.driver === 'clickhouse') return fromClickhouse(ctx.platform.analytics, id, since, until);
   return fromPg(ctx.db, id, since, until);
 }
