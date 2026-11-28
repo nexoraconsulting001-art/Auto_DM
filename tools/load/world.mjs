@@ -161,15 +161,18 @@ export async function startWorld({ budgets, dir, businesses = budgets.businesses
     say('Starting the web app and the worker');
     await Promise.all([waitReady(client, undefined, 60_000, world.web), waitWorker(workerPort, 60_000, world.worker)]);
 
-    /** Kills `roles` (hard: no chance to finish) and starts them again. Times are milliseconds. */
+    /**
+     * Kills `roles` (hard: no chance to finish) and starts them again. Times are whole milliseconds: they go into the report
+     * as they are, and a raw performance.now() difference (2345.6790000000003) is a run of digits that reads like anything.
+     */
     world.restart = async (roles = ['web', 'worker'], { hard = true } = {}) => {
       const killedAt = performance.now();
       await Promise.all(roles.map((role) => world[role].stop({ hard })));
-      const downMs = performance.now() - killedAt;
+      const downMs = Math.round(performance.now() - killedAt);
       const startedAt = performance.now();
       for (const role of roles) world[role] = spawnRole(role);
       await Promise.all(roles.map((role) => (role === 'web' ? waitReady(client, undefined, 120_000, world.web) : waitWorker(workerPort, 120_000, world.worker))));
-      return { downMs, backMs: performance.now() - startedAt, killedAt };
+      return { downMs, backMs: Math.round(performance.now() - startedAt), killedAt };
     };
 
     if (withSeed) {
