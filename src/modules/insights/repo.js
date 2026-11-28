@@ -262,10 +262,13 @@ export function insightsRepo(db) {
       return rows.length > 0;
     },
 
-    /** Brings forward what a seller expects to change. It only moves due times: the worker's own pauses and lease still decide what runs. */
+    /**
+     * Brings forward what a seller expects to change. It only moves due times: the worker's own pauses and lease still decide what runs. Demographics and the
+     * 90-day backfill are not: neither is a latest figure, and the backfill reads the same account insights as a daily poll another worker may be running.
+     */
     pullPollsForward: (ref, at, youngSince) => db.query(
       `UPDATE insight_polls p SET next_due_at = $3::timestamptz
-       WHERE p.tenant_id = $1 AND p.account_ref = $2 AND p.stopped_at IS NULL AND p.next_due_at > $3::timestamptz AND p.job <> 'demographics'
+       WHERE p.tenant_id = $1 AND p.account_ref = $2 AND p.stopped_at IS NULL AND p.next_due_at > $3::timestamptz AND p.job NOT IN ('demographics', 'account_backfill')
          AND (p.job <> 'media' OR EXISTS (SELECT 1 FROM insight_media m WHERE m.tenant_id = p.tenant_id AND m.id = p.media_ref AND m.posted_at >= $4::timestamptz))`,
       [tenantId(), ref, iso(at), iso(youngSince)],
     ),
