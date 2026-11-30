@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { usageMonthOf } from '../../../src/contracts/billing.js';
 import { hit } from '../../p0/spec-p0/support.js';
-import { item, openBilling } from './support.js';
+import { openBilling } from './support.js';
 
 const lastMonth = () => {
   const d = new Date(`${usageMonthOf(new Date())}T00:00:00Z`);
@@ -86,9 +86,9 @@ test('F-84: on its own gateway and courier a seller gets no statement and no gat
   assert.equal((await w.sql('SELECT 1 FROM pass_through_charges WHERE tenant_id = $1', [shop.tenant.id])).length, 0);
 
   await shop.subscribe('t3');
-  assert.equal((await shop.api('POST', '/billing/items', item('loyalty'))).status, 201);
-  await shop.charge();
-  const invoices = await shop.invoices();
-  const kinds = (await shop.lines(invoices.at(-1).id)).map((l) => l.kind);
+  // M-1 (user decision 2026-11-30): an add-on is charged when bought, on its own invoice after the plan's.
+  assert.equal((await shop.buy('loyalty')).status, 201);
+  const kinds = [];
+  for (const invoice of await shop.invoices()) kinds.push(...(await shop.lines(invoice.id)).map((l) => l.kind));
   assert.deepEqual(kinds, ['plan', 'addon']);
 });
