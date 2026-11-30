@@ -349,6 +349,7 @@ test('with 100 followers and online followers from Meta, those are the basis', w
 test('N-36: a second tap within 15 minutes says how old the figures are and moves nothing', withInsights(async ({ app, sim, clock, insights, ref }) => {
   await app.db.platform.query(`INSERT INTO insight_polls (tenant_id, account_ref, job, call_class, next_due_at) VALUES ($1, $2, 'account_daily', 'insights', $3)`, [app.tenant.id, ref, new Date(clock.t + DAY).toISOString()]);
   await app.db.platform.query(`INSERT INTO insight_polls (tenant_id, account_ref, job, call_class, next_due_at) VALUES ($1, $2, 'demographics', 'insights', $3)`, [app.tenant.id, ref, new Date(clock.t + DAY).toISOString()]);
+  await app.db.platform.query(`INSERT INTO insight_polls (tenant_id, account_ref, job, call_class, next_due_at) VALUES ($1, $2, 'account_backfill', 'insights', $3)`, [app.tenant.id, ref, new Date(clock.t + HOUR).toISOString()]);
   await insights.markRefreshed(ref, clock.t - HOUR);
 
   const first = await ok(await app.api('POST', '/insights/refresh'));
@@ -357,6 +358,7 @@ test('N-36: a second tap within 15 minutes says how old the figures are and move
   const due = async (job) => +new Date((await app.db.platform.query('SELECT next_due_at FROM insight_polls WHERE job = $1 AND account_ref = $2', [job, ref]))[0].next_due_at);
   assert.equal(await due('account_daily'), clock.t);
   assert.equal(await due('demographics'), clock.t + DAY, 'a weekly job stays weekly');
+  assert.equal(await due('account_backfill'), clock.t + HOUR, 'the 90-day backfill keeps its own hour: old days are not latest figures');
 
   clock.t += 5 * MINUTE;
   const second = await ok(await app.api('POST', '/insights/refresh'));

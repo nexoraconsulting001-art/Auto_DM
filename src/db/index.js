@@ -288,18 +288,34 @@ async function openPg(url, poolSize, idleMs) {
   };
 }
 
+/**
+ * A query on PGlite runs synchronously in this thread, and PGlite hands its lock to the next query with a promise, so a
+ * queue of queries runs back to back in microtasks and the event loop never reaches its timers or sockets until the queue
+ * is empty (seconds, with a worker busy). Anything waiting on the network meanwhile, such as a call to Meta with its
+ * timeout running, would be charged for the database's work. A Postgres server answers over a socket, so the loop turns
+ * between queries there; each statement here waits for a turn of the loop first, to behave the same way.
+ */
+const loopTurn = () => new Promise((resolve) => { setImmediate(resolve); });
+
 async function openPglite(dataDir) {
   const { PGlite } = await import('@electric-sql/pglite');
   if (dataDir) fs.mkdirSync(dataDir, { recursive: true });
   const pg = dataDir ? new PGlite(dataDir) : new PGlite();
-  const wrap = (runner) => async (sql, params = []) => normalize((await runner.query(sql, params)).rows);
+  const wrap = (runner) => async (sql, params = []) => {
+    await loopTurn();
+    return normalize((await runner.query(sql, params)).rows);
+  };
+  const execOn = (runner) => async (sql) => {
+    await loopTurn();
+    return runner.exec(sql);
+  };
   return {
     kind: 'pglite',
     query: wrap(pg),
-    exec: (sql) => pg.exec(sql),
+    exec: execOn(pg),
     tx: (fn, start = '') => pg.transaction(async (t) => {
       if (start) await t.exec(start);
-      return fn({ query: wrap(t), exec: (sql) => t.exec(sql) });
+      return fn({ query: wrap(t), exec: execOn(t) });
     }),
     close: () => pg.close(),
   };

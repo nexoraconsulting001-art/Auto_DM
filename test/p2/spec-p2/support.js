@@ -563,6 +563,13 @@ export async function addP2Shop(world, { timeZone = 'UTC', followers = 5000, sco
       // Other businesses' polls come due again as they retry or enrol (the 50 businesses of N-37 leave many), so this is done before every round.
       const parkOthers = () => world.rawDb.platform.query(`UPDATE insight_polls SET next_due_at = now() + interval '1 hour' WHERE tenant_id <> $1 AND stopped_at IS NULL AND next_due_at <= now() + interval '1 minute'`, [id]);
       await parkOthers();
+      // The worker enrols a newly connected business at the start of its next tick, which can wait for a tick still running other businesses'
+      // polls (a test that travelled makes them all due): this poll is of this business's jobs, so they have to exist first.
+      for (const stopAt = RealDate.now() + 45_000; !(await shop.polls()).length && RealDate.now() < stopAt;) {
+        await parkOthers();
+        await world.tick();
+        await pause(100);
+      }
       let known = (await shop.polls()).length;
       for (let i = 0; i < rounds; i++) {
         await parkOthers();
