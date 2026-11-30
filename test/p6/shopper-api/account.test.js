@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AppDeletion, AppMe, AppRewards } from '../../../src/contracts/store-routes.js';
+import { appReviewCodeHash } from '../../../src/modules/app-api/sessions.js';
 import { shopperServices } from '../../../src/modules/shoppers/index.js';
 import { advance } from '../../p4/engagement/support.js';
 import { placeOrder } from '../../p4/shoppers/support.js';
@@ -206,6 +207,30 @@ test('P-70 with the shared profile switched off (the default): the app offers no
     assert.deepEqual((await meOf(there)).sharedProfile, { available: false, linked: false, consented: false });
     assert.deepEqual((await json(await there.fetch('/api/store/addresses'))).body.items, [], 'nothing from brand A');
     assert.deepEqual(await w.app.db.platform.query('SELECT tenant_id FROM shared_profile_links'), []);
+  } finally {
+    await w.close();
+  }
+});
+
+test('the app review code (method review) never links a shopper to a shared profile, with the shared profile on', async () => {
+  const w = await appWorld({ google: false, sharedProfile: true });
+  try {
+    const leaf = await w.addStore('leaf', 'Leaf and Clay');
+    const { shared } = shopperServices(w.app.ctx);
+    const asha = await signedInApp(w, { phone: PHONE, host: STORE_A });
+    assert.equal((await json(await asha.fetch('/api/store/addresses', { method: 'POST', body: HOME }))).status, 201);
+    const notice = await shared.notice();
+    assert.equal((await json(await asha.fetch('/api/store/shared-profile', { method: 'POST', body: { noticeVersion: notice.version, agree: true } }))).status, 201);
+
+    // Brand B's app review access is set on the same number: its fixed code signs in, but proves nothing about who holds it.
+    const hash = appReviewCodeHash(w.app.ctx.config, { tenantId: leaf.tenant.id, phone: `+91${PHONE}`, code: '246810' });
+    await w.app.db.platform.query('UPDATE app_configs SET review_enabled = true, review_phone = $2, review_code_hash = $3 WHERE tenant_id = $1', [leaf.tenant.id, `+91${PHONE}`, hash]);
+    const reviewer = await guestApp(w, { tenantId: leaf.tenant.id, host: leaf.host });
+    const signedIn = await reviewer.start({ grant: 'otp', phone: PHONE, code: '246810' });
+    assert.equal(signedIn.status, 201, JSON.stringify(signedIn.body));
+    assert.deepEqual((await meOf(reviewer)).sharedProfile, { available: true, linked: false, consented: false });
+    assert.deepEqual((await json(await reviewer.fetch('/api/store/addresses'))).body.items, [], 'nothing of brand A');
+    assert.deepEqual(await w.app.db.platform.query('SELECT tenant_id FROM shared_profile_links WHERE tenant_id = $1', [leaf.tenant.id]), []);
   } finally {
     await w.close();
   }
