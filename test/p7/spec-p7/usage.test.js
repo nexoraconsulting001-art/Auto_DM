@@ -3,7 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { usageMonthOf } from '../../../src/contracts/billing.js';
-import { addStaff, change, dmMeter, hit, impersonate, json, key, need, one, consoleUser, setDmUsed, shopOn, sql, authorize, charge, subscribe, useBillingWorld, unique } from './support.js';
+import { addStaff, change, dmMeter, hit, impersonate, json, key, need, one, consoleUser, setDmUsed, shopOn, sql, authorize, charge, subscribe, useBillingWorld, unique, buyItem } from './support.js';
+
+// M-1 (user decision 2026-11-30): a pack is charged when bought and lifts the limit once paid, so the tests buy and pay it.
 
 const world = useBillingWorld();
 
@@ -63,7 +65,7 @@ test('F-86: reaching 100% alerts once more, a pack lifts it, and crossing 80% ag
   assert.equal((await shop.dms()).length, sentAtLimit, 'nothing goes past the allowance');
   assert.equal((await alerts(shop, 'dm.usage_100')).length, 1);
   // A pack lifts the limit: the held DMs go, and passing 80% of the new allowance is not a second 80% alert this month.
-  need(await shop.send('POST', '/billing/items', { code: 'dm_pack', quantity: 1, requestKey: key() }), 201, 'Buying a pack');
+  await buyItem(world, shop, { code: 'dm_pack', quantity: 1, requestKey: key() }, 'Buying a pack');
   const meter = await dmMeter(shop);
   assert.equal(meter.over, false, 'the pack lifts the hold');
   assert.ok(meter.allowance > 5000);
@@ -117,7 +119,7 @@ test('F-112: an expired held DM is not sent when the limit lifts, and a pack lif
   assert.equal((await heldJobs(shop)).length, 2);
   const [old] = await heldJobs(shop);
   await sql(world, `UPDATE outbound_jobs SET expires_at = now() - interval '1 second' WHERE id = $1`, [old.id]);
-  need(await shop.send('POST', '/billing/items', { code: 'dm_pack', quantity: 1, requestKey: key() }), 201, 'Buying a pack');
+  await buyItem(world, shop, { code: 'dm_pack', quantity: 1, requestKey: key() }, 'Buying a pack');
   await world.tick();
   await world.until(async () => (await shop.dms()).length >= 1);
   await shop.settle();
