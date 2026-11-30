@@ -4,6 +4,7 @@ import { log, reportError } from '../../platform/log.js';
 import { tenantId, withTenant } from '../../tenancy.js';
 import { writeAudit } from '../audit/index.js';
 import { changeOrder, changeRow } from '../orders/state.js';
+import { postRefundShortfall } from '../payments/balance.js';
 import { PaymentError, isGatewayId, lockOrder, paiseOf, raiseAlert, rupees, writeGap, writeLine } from '../payments/util.js';
 
 /**
@@ -24,8 +25,9 @@ import { PaymentError, isGatewayId, lockOrder, paiseOf, raiseAlert, rupees, writ
  *   sweep()                              refunds whose gateway answer was lost are asked about again with their key.
  *
  * Processing a refund moves the order to partially_refunded or refunded, adds to the running totals, writes the statement's
- * refund line, and in managed mode records the matching part of the seller's Route transfer taken back and its line (S-75).
- * In own mode nothing is reversed (S-76). Every refund is in the audit log.
+ * refund line, and in managed mode records the matching part of the seller's Route transfer taken back and its line (S-75),
+ * and what the reversal could not bring back as a debit on the seller's balance (M-4, payments/balance.js), taken from its
+ * later transfers. In own mode nothing is reversed (S-76). Every refund is in the audit log.
  */
 const RETRYING = 'retrying';
 /** The payment ran on an own gateway account the store has since replaced: refunded there by the owner, never retried here. */
@@ -86,8 +88,11 @@ export function createRefunds(ctx, payments) {
         reversedPaise = Math.min(got, amount, Math.max(0, room));
         Object.assign(set, { reversal_status: 'reversed', reversal_paise: reversedPaise, reversal_id: isGatewayId(reversal.id) ? reversal.id : null });
       } else {
-        // Not taken back with the refund: when the transfer has already settled it is recovered from the seller later.
-        set.reversal_status = payment.transfer_status === 'settled' ? 'recover' : 'pending';
+        // Not taken back with the refund. Nothing can come back later from a transfer that has settled, was kept back whole
+        // for the seller's balance, or has nothing left: all of it is recovered from the seller's balance ('recover').
+        // Otherwise Route's transfer.reversed is still to come ('pending', payments.applyTransfer).
+        const final = payment.transfer_status === 'settled' || payment.transfer_status === 'withheld' || room <= 0;
+        set.reversal_status = final ? 'recover' : 'pending';
       }
     }
     const moved = await changeRow(t, 'refunds', refund.id, 'processed', { set, ifAllowed: true });
@@ -114,9 +119,11 @@ export function createRefunds(ctx, payments) {
     const ref = `refund:${refund.id}`;
     await writeLine(t, { orderId: order.id, kind: 'refund', amountPaise: -amount, ref });
     if (reversedPaise) await writeLine(t, { orderId: order.id, kind: 'transfer_reversal', amountPaise: -reversedPaise, ref });
+    // What the reversal could not bring back is owed by the seller: posted once, and taken from its next transfers (M-4).
+    const owed = await postRefundShortfall(t, { refund: moved.row, payment, actor });
     if (set.reversal_status === 'recover') {
-      await writeGap(t, { kind: 'refund_mismatch', ref, details: { reversal: 'recover' } });
-      await raiseAlert(t, { kind: 'refund.recover', audience: 'ops', message: `A refund on order ${order.order_number} was made after the payout settled: ${rupees(amount)} is to be recovered from the seller.`, target: `order:${order.id}`, dedupeKey: `refund-recover:${refund.id}` });
+      const balance = owed ? ` Its balance is now ${rupees(owed.balancePaise)}, taken from its next payouts.` : '';
+      await raiseAlert(t, { kind: 'refund.recover', audience: 'ops', message: `A refund on order ${order.order_number} could not be taken back from the seller's payout: ${rupees(amount)} is on the seller's balance.${balance}`, target: `order:${order.id}`, dedupeKey: `refund-recover:${refund.id}` });
     }
     await writeAudit(t, { actor, action: 'refund.processed', target: `order:${order.id}`, details: { refundId: Number(refund.id), amountPaise: amount, method: refund.method, reversedPaise } });
     return moved.row;

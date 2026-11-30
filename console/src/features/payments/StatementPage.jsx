@@ -5,7 +5,7 @@ import { api } from '../../lib/api/index.js';
 import { formatDateTime, formatPaise } from '../../lib/format.js';
 import { useFilters, usePagedList } from '../../lib/query.js';
 import { PAYMENT_AREA } from '../orders/shared/areas.js';
-import { SETTLEMENT } from '../orders/shared/labels.js';
+import { BALANCE, SETTLEMENT } from '../orders/shared/labels.js';
 import { StoreScreen, StoreTabs } from '../orders/shared/ui.jsx';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -36,6 +36,42 @@ function Summary({ from, to }) {
   );
 }
 
+/**
+ * Managed payments: the running balance with Bhava (M-4). A refund the reversal of your transfer did not cover is owed, and
+ * comes off your next payouts; every movement is listed. Shown only once there is one.
+ */
+function Balance() {
+  const balance = useQuery({ queryKey: ['settlements', 'balance'], queryFn: () => api.settlements.balance({}) });
+  if (!balance.data?.items?.length) return null;
+  const data = balance.data;
+  const now = data.owedPaise > 0
+    ? <Stat value={formatPaise(data.owedPaise)} label="You owe, taken from your next payouts" />
+    : data.heldPaise > 0
+      ? <Stat value={formatPaise(data.heldPaise)} label="Held for you, paid to your account" />
+      : <Stat value={formatPaise(0)} label="Nothing owed" />;
+  return (
+    <Panel title="Balance with Bhava">
+      <div className="store-stats">{now}</div>
+      <ListCard aria-label="Balance movements">
+        {data.items.map((entry) => (
+          <ListRow
+            key={entry.id}
+            {...(entry.orderId ? { as: Link, to: `/orders/${entry.orderId}` } : {})}
+            title={BALANCE[entry.kind] ?? entry.kind}
+            meta={`${entry.orderNumber ? `Order ${entry.orderNumber} · ` : ''}${formatDateTime(entry.at)}`}
+            trailing={(
+              <span className="row-end">
+                <span className="row-money">{entry.amountPaise > 0 ? `+${formatPaise(entry.amountPaise)}` : `−${formatPaise(-entry.amountPaise)}`}</span>
+              </span>
+            )}
+          />
+        ))}
+      </ListCard>
+      <p className="field-hint">A refund is paid back to the shopper in full. What could not be taken back from your transfer for that order (such as the gateway fee) is kept back from your next payouts.</p>
+    </Panel>
+  );
+}
+
 export default function StatementPage() {
   const [params, setFilter] = useFilters();
   const from = DATE.test(params.get('from') ?? '') ? params.get('from') : '';
@@ -52,6 +88,7 @@ export default function StatementPage() {
         <TextField label="Until" type="date" value={to} onChange={(event) => setFilter('to', event.target.value)} />
       </div>
       <Summary from={from} to={to} />
+      <Balance />
       <StoreScreen query={lines} label="Loading your statement" errorTitle="We couldn’t load your statement">
         {() => (lines.items.length ? (
           <>

@@ -620,6 +620,7 @@ export function createApiClient({ baseUrl = '/api/v1', getToken, getTenantId, ap
     settlements: {
       list: (query) => get('/settlements', query),
       summary: (query) => get('/settlements/summary', query),
+      balance: (query) => get('/settlements/balance', query),
     },
     refunds: {
       forOrder: (orderId) => get(`/orders/${id(orderId)}/refunds`),

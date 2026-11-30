@@ -41,6 +41,7 @@ export const PLATFORM_ROUTES = Object.freeze({
   'platform.advanceOta': { method: 'POST', path: '/ota-releases/:id/advance', platformRoles: ['super_admin'] },
   'platform.rollBackOta': { method: 'POST', path: '/ota-releases/:id/roll-back', platformRoles: ['super_admin', 'support'] },
   'platform.otaHealth': { method: 'GET', path: '/ota-releases/:id/health', platformRoles: ['super_admin', 'support'] },
+  'platform.sellerBalance': { method: 'GET', path: '/tenants/:id/seller-balance', platformRoles: ['super_admin', 'support'] },
   'platform.billing': { method: 'GET', path: '/tenants/:id/billing', platformRoles: ['super_admin', 'support'] },
   'platform.overridePlan': { method: 'POST', path: '/tenants/:id/plan', platformRoles: ['super_admin'] },
   'platform.createCreditNote': { method: 'POST', path: '/tenants/:id/credit-notes', platformRoles: ['super_admin'] },

@@ -4,6 +4,7 @@ import { tenantId } from '../../tenancy.js';
 import { writeAudit } from '../audit/index.js';
 import { changeOrder, changeRow, holdOrder } from '../orders/state.js';
 import { createRefunds } from '../refunds/service.js';
+import { createBalance, deductFromTransfer, postLateReversal, postRefundShortfall } from './balance.js';
 import { createReconcile } from './reconcile.js';
 import { createSettings } from './settings.js';
 import { createStatement } from './statement.js';
@@ -53,6 +54,7 @@ export function createPayments(ctx) {
   const metrics = ctx.platform?.metrics;
   const settings = createSettings({ db, repos, config, providers, secrets });
   const statement = createStatement({ db });
+  const balance = createBalance({ db });
   const kick = () => ctx.orderEvents?.kick?.();
 
   async function sumCaptured(t, orderId) {
@@ -287,14 +289,41 @@ export function createPayments(ctx) {
   }
 
   /**
+   * Managed, before the gateway is first asked for a payment's transfer: what the seller owes on its balance (M-4) is kept
+   * back from it, once (balance_deducted_paise is set in the same transaction as the ledger row, and never worked out
+   * again, so a transfer asked again after a lost answer is never cut twice). A transfer the debt takes whole is
+   * 'withheld': nothing is sent. -> the payment row
+   */
+  async function keepBackOwed(row) {
+    return db.tx(async (t) => {
+      await lockOrder(t, row.order_id);
+      const [now] = await t.query('SELECT * FROM payments WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenantId(), row.id]);
+      if (now.transfer_id || now.needs_review || now.balance_deducted_paise !== null) return now;
+      const cut = await deductFromTransfer(t, { payment: now, actor: 'job:payment-transfer' });
+      const set = { balance_deducted_paise: cut.deductedPaise, transfer_paise: cut.transferPaise, ...(cut.transferPaise === 0 ? { transfer_status: 'withheld' } : {}) };
+      return (await changeRow(t, 'payments', now.id, now.status, { set })).row;
+    });
+  }
+
+  /**
    * Managed: the Route transfer of one captured payment to the seller's linked account, for transfer_paise (the sale less
-   * the gateway fee). Outside any transaction. The adapter answers a transfer already made from this payment instead of a
-   * second one, so calling this again after a lost answer never pays the seller twice. A payment held for review, or a
-   * second capture of the same part of an order (purpose duplicate), is left for a person. -> the payment row
+   * the gateway fee, less what the seller owed on its balance, keepBackOwed). Outside any transaction. The adapter answers
+   * a transfer already made from this payment instead of a second one, so calling this again after a lost answer never pays
+   * the seller twice. A payment held for review, or a second capture of the same part of an order (purpose duplicate), is
+   * left for a person. -> the payment row
    */
   async function sendTransfer(paymentId) {
-    const [row] = await db.query(`SELECT * FROM payments WHERE tenant_id = $1 AND id = $2 AND mode = 'managed' AND status = 'captured'`, [tenantId(), paymentId]);
-    if (!row || row.transfer_id || row.needs_review || !row.gateway_payment_id || row.purpose === 'duplicate') return row ?? null;
+    let [row] = await db.query(`SELECT * FROM payments WHERE tenant_id = $1 AND id = $2 AND mode = 'managed' AND status = 'captured'`, [tenantId(), paymentId]);
+    if (!row || row.transfer_id || row.needs_review || !row.gateway_payment_id || row.purpose === 'duplicate' || row.transfer_status === 'withheld') return row ?? null;
+    if (row.balance_deducted_paise === null) {
+      row = await keepBackOwed(row);
+      if (row.transfer_id || row.needs_review) return row;
+      if (row.transfer_status === 'withheld') {
+        // No payout to take a courier charge from: takeShipping makes it a gap for ops.
+        await takeShipping(row.order_id);
+        return row;
+      }
+    }
     const net = Number(row.transfer_paise);
     if (net < 100) return row; // Route moves at least a rupee
     let made;
@@ -349,7 +378,7 @@ export function createPayments(ctx) {
           await writeGap(t, { kind: 'settlement_missing', ref, details: { reason: 'shipping_uncollected', amountPaise: amount, noOnlinePayment: true } });
           return null;
         }
-        if (online.some((p) => !p.transfer_id && !p.needs_review)) return null; // taken once the transfer is made
+        if (online.some((p) => !p.transfer_id && !p.needs_review && p.transfer_status !== 'withheld')) return null; // taken once the transfer is made
         const p = online.find((x) => x.transfer_id && Number(x.transfer_paise) - Number(x.reversed_paise) >= amount);
         if (!p) {
           await writeGap(t, { kind: 'settlement_missing', ref, details: { reason: 'shipping_uncollected', amountPaise: amount } });
@@ -427,8 +456,12 @@ export function createPayments(ctx) {
           for (const refund of waiting) {
             const take = Math.min(Number(refund.amount_paise), unexplained);
             if (take <= 0) break;
-            await t.query(`UPDATE refunds SET reversal_status = 'reversed', reversal_paise = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2`, [tenantId(), refund.id, take]);
+            const [now] = await t.query(`UPDATE refunds SET reversal_status = 'reversed', reversal_paise = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2 RETURNING *`, [tenantId(), refund.id, take]);
             await writeLine(t, { orderId: row.order_id, kind: 'transfer_reversal', amountPaise: -take, ref: `refund:${refund.id}` });
+            // The seller's balance (M-4): a processed refund that waited for this owes what it did not bring back; one whose
+            // whole amount was already owed ('recover') gets back what it did. A requested one is posted when it is processed.
+            if (refund.reversal_status === 'recover') await postLateReversal(t, { refund: now, payment: row, reversedPaise: take, actor: 'webhook:razorpay' });
+            else await postRefundShortfall(t, { refund: now, payment: row, actor: 'webhook:razorpay' });
             unexplained -= take;
           }
         }
@@ -547,7 +580,7 @@ export function createPayments(ctx) {
     });
   }
 
-  const service = { settings, statement, start, retry, applyGatewayPayment, applyTransfer, sendTransfer, takeShipping, confirmReturn, recordCodCollected, voidCod, ensureLines, writeCaptureLines };
+  const service = { settings, statement, balance, start, retry, applyGatewayPayment, applyTransfer, sendTransfer, takeShipping, confirmReturn, recordCodCollected, voidCod, ensureLines, writeCaptureLines };
   service.refunds = createRefunds(ctx, service);
   service.webhooks = createWebhooks(ctx, service);
   service.reconcile = createReconcile(ctx, service);
