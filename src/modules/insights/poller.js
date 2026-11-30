@@ -67,14 +67,6 @@ export function contentRollupRow(media, day, metrics) {
   };
 }
 
-async function eachAtOnce(items, limit, fn) {
-  const queue = [...items];
-  const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
-    while (queue.length) await fn(queue.shift());
-  });
-  await Promise.all(workers);
-}
-
 /**
  * Fills the insights cache on the schedule of PRD 7.8. Every minute a tick finds what is due across businesses and leases it for 10 minutes; each business then runs
  * inside its own withTenant(), with its own token and its own rate guard, and every failure stops at that business. Nothing here can send a message, and every read of
@@ -136,19 +128,26 @@ export function createInsightsPoller(ctx) {
 
   /**
    * Leases what is due, story polls first (4.3's order), and at most CLAIM_PER_BUSINESS each, so one business with thousands of posts can't crowd out the others.
+   * `businesses` limits the claim to that many businesses, the most urgent first, leaving out `except` (the ones this worker is running): the tick claims one
+   * business at a time as it is about to run it, so a lease is held only while the poll runs (N-38), never while it waits behind other businesses.
    * This looks across businesses, so it goes through db.platform; everything after it is inside withTenant().
    */
-  function claim(at, { limit = CLAIM_LIMIT, perBusiness = CLAIM_PER_BUSINESS } = {}) {
+  function claim(at, { limit = CLAIM_LIMIT, perBusiness = CLAIM_PER_BUSINESS, businesses = null, except = [] } = {}) {
     const lockedBy = `${os.hostname()}:${process.pid}:${crypto.randomUUID().slice(0, 8)}`;
     return db.platform.query(
       `WITH due AS (
-         SELECT p.id, p.next_due_at, CASE p.call_class WHEN 'story_insights' THEN 0 WHEN 'insights' THEN 1 ELSE 2 END AS class_rank,
+         SELECT p.id, p.tenant_id, p.next_due_at, CASE p.call_class WHEN 'story_insights' THEN 0 WHEN 'insights' THEN 1 ELSE 2 END AS class_rank,
                 row_number() OVER (PARTITION BY p.tenant_id ORDER BY CASE p.call_class WHEN 'story_insights' THEN 0 WHEN 'insights' THEN 1 ELSE 2 END, p.next_due_at, p.id) AS n
          FROM insight_polls p JOIN tenants t ON t.id = p.tenant_id
          WHERE p.stopped_at IS NULL AND p.next_due_at <= $1::timestamptz AND (p.lease_until IS NULL OR p.lease_until <= $1::timestamptz)
-           AND t.status IN ('onboarding', 'active', 'paused')
+           AND t.status IN ('onboarding', 'active', 'paused') AND NOT (p.tenant_id = ANY($7::bigint[]))
        ),
-       picked AS (SELECT id, class_rank, next_due_at FROM due WHERE n <= $2 ORDER BY class_rank, next_due_at, id LIMIT $3),
+       chosen AS (SELECT tenant_id FROM due WHERE n = 1 ORDER BY class_rank, next_due_at, id LIMIT $6::int),
+       picked AS (
+         SELECT id, class_rank, next_due_at FROM due
+         WHERE n <= $2 AND ($6::int IS NULL OR tenant_id IN (SELECT tenant_id FROM chosen))
+         ORDER BY class_rank, next_due_at, id LIMIT $3
+       ),
        locked AS (
          SELECT p.id FROM insight_polls p JOIN picked USING (id)
          WHERE p.stopped_at IS NULL AND (p.lease_until IS NULL OR p.lease_until <= $1::timestamptz)
@@ -156,7 +155,7 @@ export function createInsightsPoller(ctx) {
        )
        UPDATE insight_polls p SET lease_until = $4::timestamptz, locked_by = $5, last_started_at = $1::timestamptz
        FROM locked WHERE p.id = locked.id RETURNING p.*`,
-      [new Date(at).toISOString(), perBusiness, limit, new Date(at + L.pollLeaseMs).toISOString(), lockedBy],
+      [new Date(at).toISOString(), perBusiness, limit, new Date(at + L.pollLeaseMs).toISOString(), lockedBy, businesses, except.map(String)],
     );
   }
 
@@ -487,11 +486,25 @@ export function createInsightsPoller(ctx) {
       const at = now();
       await enrolNew(at);
       await resumeBackfills(at);
-      const polls = await claim(at);
-      const byBusiness = new Map();
-      for (const poll of polls) byBusiness.set(poll.tenant_id, [...(byBusiness.get(poll.tenant_id) ?? []), poll]);
-      await eachAtOnce([...byBusiness.entries()], BUSINESSES_AT_ONCE, ([tenantId, businessPolls]) => runBusiness(tenantId, businessPolls));
-      return { claimed: polls.length };
+      // BUSINESSES_AT_ONCE lanes; each claims the next business only when it is free to run it, up to CLAIM_LIMIT polls a tick.
+      const running = new Set();
+      let claimed = 0;
+      const lane = async () => {
+        while (claimed < CLAIM_LIMIT) {
+          const polls = await claim(now(), { businesses: 1, except: [...running], limit: Math.min(CLAIM_PER_BUSINESS, CLAIM_LIMIT - claimed) });
+          if (!polls.length) return;
+          claimed += polls.length;
+          const tenantId = polls[0].tenant_id;
+          running.add(tenantId);
+          try {
+            await runBusiness(tenantId, polls);
+          } finally {
+            running.delete(tenantId);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: BUSINESSES_AT_ONCE }, lane));
+      return { claimed };
     },
   };
 }

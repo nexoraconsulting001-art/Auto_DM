@@ -680,3 +680,18 @@ test('a busy business can\'t take every slot in a tick, and stories go first', a
   assert.equal(mine(quiet).length, 1);
   assert.ok(mine(busy).some((p) => p.job === 'story'), 'the story was not crowded out');
 });
+
+test('N-38: a tick leases a business only when it is about to run it, so no lease runs out while its polls wait behind others', async (t) => {
+  const w = await world(t);
+  const first = await w.business();
+  const second = await w.business();
+  await w.enrol();
+  await first.only('account_daily');
+  await second.only('account_daily');
+  const one = await w.poller.claim(NOW + 2 * HOUR, { businesses: 1 });
+  assert.equal(new Set(one.map((p) => p.tenant_id)).size, 1, 'one business per claim');
+  const other = await w.poller.claim(NOW + 2 * HOUR, { businesses: 1, except: [one[0].tenant_id] });
+  assert.equal(other.length, 1);
+  assert.notEqual(other[0].tenant_id, one[0].tenant_id);
+  assert.deepEqual(await w.poller.claim(NOW + 2 * HOUR, { businesses: 1 }), [], 'both are leased now');
+});
