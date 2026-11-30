@@ -20,7 +20,7 @@ import {
   EMPTY_PAGE, addableBlocks, formToPage, formToSettings, layoutToRows, limitNote, newPageBody, newRow, pageLine, pageToForm, pageWarning, pickedProduct, productLimit, rowsToLayout,
   standardRows, templatePreview,
 } from '../../../console/src/features/pages/form.js';
-import { accentNote, lookStyles, lookWords, siteBody, siteReadView, textBody, themeToText } from '../../../console/src/features/themes/form.js';
+import { accentNote, lookFonts, lookStyles, lookWords, siteBody, siteReadView, textBody, themeToText } from '../../../console/src/features/themes/form.js';
 import {
   EMPTY_RULE, canMove, inShownOrder, moveReel, orderChanged, reelNotes, reelTitle, ruleBody, ruleText, sequenceBody, windowBody,
 } from '../../../console/src/features/categories/sequence.js';
@@ -386,6 +386,15 @@ test('F-107: a look is drawn from its slot names, and a name the console has nev
   assert.deepEqual(lookWords(look), { seal: 'Asli swad', ticker: ['Fresh', 'Hot'] });
   assert.deepEqual(lookWords(look, { sealText: 'Mine', tickerItems: ['Own'] }), { seal: 'Mine', ticker: ['Own'] });
   assert.deepEqual(lookWords(look, { sealText: '', tickerItems: [] }), { seal: 'Asli swad', ticker: ['Fresh', 'Hot'] });
+});
+
+test('F-75: the look’s own fonts are styles for the preview box only, and a name that is not plain words never reaches a style', () => {
+  assert.deepEqual(lookFonts({ headingFont: 'Playfair Display', bodyFont: 'Inter' }), {
+    heading: { fontFamily: '"Playfair Display", var(--font-display)' },
+    body: { fontFamily: '"Inter", var(--font-body)' },
+  });
+  assert.deepEqual(lookFonts({ headingFont: 'x"; background: url(y)', bodyFont: '' }), { heading: { fontFamily: 'var(--font-display)' }, body: { fontFamily: 'var(--font-body)' } });
+  assert.equal(Object.values(lookStyles({ headingFont: 'Playfair Display', bodyFont: 'Inter' })).some((style) => 'fontFamily' in style), false, 'the miniatures and the rest stay in Bhava’s fonts');
 });
 
 // ---- reel order ----------------------------------------------------------------------------------------------------------------

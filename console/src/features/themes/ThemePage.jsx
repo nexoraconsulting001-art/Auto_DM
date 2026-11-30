@@ -76,7 +76,7 @@ function ChooseLook({ theme, presets }) {
       </Panel>
       <Panel title="How shoppers see it">
         <LookPreview look={shown} own={own} />
-        <p className="field-hint">Headings in {shown.headingFont}, text in {shown.bodyFont}. {picked === theme.preset ? accentNote(theme) : ''}</p>
+        {picked === theme.preset && accentNote(theme) && <p className="field-hint">{accentNote(theme)}</p>}
         {look && (
           <>
             <Toggle label="Tune the accent colour from my logo" checked={tuneAccent} onChange={(event) => setTuneAccent(event.target.checked)} />
