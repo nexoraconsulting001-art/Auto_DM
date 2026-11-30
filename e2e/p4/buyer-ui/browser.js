@@ -35,7 +35,8 @@ export async function checkScreen(page, what, { axe = true } = {}) {
 /**
  * Answers the payment gateway's script, which a real phone would load from the gateway, with a stand-in that records the
  * options it was opened with in window.__gateway and hands them to onOpen(orderId, options), whose answer (the gateway's
- * signed result, or null) goes to the page's handler. Every other outside request (fonts) gets an empty answer.
+ * signed result, or null) goes to the page's handler; the answer 'close' is the shopper closing the screen unpaid. Every other
+ * outside request (fonts) gets an empty answer.
  */
 export async function standInGateway(page, { onOpen } = {}) {
   const outside = [];
@@ -51,7 +52,9 @@ export async function standInGateway(page, { onOpen } = {}) {
   this.on = function (name, fn) { (this._on = this._on || {})[name] = fn; };
   this.open = function () {
     window.__gateway = { key: o.key, order_id: o.order_id, amount: o.amount, currency: o.currency, name: o.name, description: o.description, image: o.image, prefill: o.prefill, theme: o.theme };
-    if (typeof window.__gatewayPaid === 'function') window.__gatewayPaid(o.order_id, window.__gateway).then(function (r) { if (r) o.handler(r); });
+    if (typeof window.__gatewayPaid === 'function') window.__gatewayPaid(o.order_id, window.__gateway).then(function (r) {
+      if (r === 'close') { if (o.modal && typeof o.modal.ondismiss === 'function') o.modal.ondismiss(); } else if (r) o.handler(r);
+    });
   };
 };`,
       });
