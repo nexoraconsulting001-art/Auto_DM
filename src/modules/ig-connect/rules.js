@@ -36,11 +36,16 @@ export function nextRefreshAt(issuedAtMs, expiresAt) {
 
 const WARNING_DAYS = Object.freeze([1, 3, 7, 14]);
 
-/** The warning a token this close to expiry is due, the most urgent only, or null (PRD 4.2). */
+/** The warning a token this close to expiry is due, the most urgent only, or null (PRD 4.2). The seller gets this one alert. */
 export function expiryWarning(expiresAt, nowMs) {
   const left = new Date(expiresAt).getTime() - nowMs;
   if (left <= 0) return null;
   return WARNING_DAYS.find((days) => left <= days * DAY) ?? null;
+}
+
+/** The less urgent thresholds a token has already passed when `days` is due (7 -> [14]). Recorded, never alerted (user decision 2026-11-30). */
+export function passedWarnings(days) {
+  return WARNING_DAYS.filter((d) => d > days).sort((a, b) => b - a);
 }
 
 /** The connection's colour (PRD 4.2): amber at 14 days or less or after a failed refresh, red at 3 days or less or once it has stopped working. */

@@ -316,10 +316,20 @@ export function igAccountsRepo(db, { secrets }) {
       });
     },
 
-    /** One expiry warning, the first time this token reaches `days` left (PRD 4.2). True when it was raised now. */
-    async warnExpiry(igUserId, tokenVersion, days) {
+    /**
+     * One expiry warning, the first time this token reaches `days` left (PRD 4.2). True when it was raised now.
+     * `passed` are less urgent thresholds already behind it (a token first seen with 6.99 days left has passed 14): they are
+     * recorded so they never fire later, but alert nobody - the seller gets one alert, the most urgent.
+     */
+    async warnExpiry(igUserId, tokenVersion, days, passed = []) {
       const id = String(igUserId);
       return db.tx(async (t) => {
+        for (const earlier of passed) {
+          await t.query(
+            `INSERT INTO token_alerts (tenant_id, channel, account_id, kind, token_version) VALUES ($1, 'instagram', $2, $3, $4) ON CONFLICT DO NOTHING`,
+            [tenantId(), id, `expiry_${earlier}d`, tokenVersion],
+          );
+        }
         const [fresh] = await t.query(
           `INSERT INTO token_alerts (tenant_id, channel, account_id, kind, token_version) VALUES ($1, 'instagram', $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id`,
           [tenantId(), id, `expiry_${days}d`, tokenVersion],

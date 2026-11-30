@@ -81,6 +81,23 @@ test('C-05: when refresh keeps failing the owner is warned at 14, 7, 3 and 1 day
   assert.equal((await alertsFor(slice, business.tenant.id)).filter((a) => a.kind === 'token.rejected').length, 1);
 });
 
+test('C-05: a token first seen with 6.99 days left gets one alert (7 days); the passed 14-day threshold is only recorded', async (t) => {
+  const slice = await startClocked(t);
+  const { business } = await connected(slice);
+  await slice.q('UPDATE ig_accounts SET token_expires_at = $1, next_refresh_at = NULL WHERE ig_user_id = $2', [new Date(slice.clock.now + 6.99 * DAY), IG_A]);
+
+  await slice.sweep();
+  await slice.advance(HOUR);
+  await slice.sweep();
+  assert.deepEqual(expiringKinds(await alertsFor(slice, business.tenant.id)), ['7']);
+  const kinds = (await slice.q('SELECT kind FROM token_alerts WHERE tenant_id = $1 ORDER BY id', [business.tenant.id])).map((r) => r.kind);
+  assert.deepEqual(kinds, ['expiry_14d', 'expiry_7d']);
+
+  await slice.advance(4.5 * DAY);
+  await slice.sweep();
+  assert.deepEqual(expiringKinds(await alertsFor(slice, business.tenant.id)), ['7', '3'], 'the next threshold still alerts, once');
+});
+
 test('a failed refresh is tried every 6 hours for 3 days, then daily', async (t) => {
   const slice = await startClocked(t);
   await connected(slice);
