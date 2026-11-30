@@ -164,9 +164,16 @@ describe('the showcase against the app', LONG, () => {
     assert.equal(sent.length, sentJobs, `the simulator received ${sent.length}, the queue says ${sentJobs} were sent`);
     assert.ok(sent.length >= 1, 'at least one DM was sent');
     for (const status of ['queued', 'sending']) assert.equal(jobs.find((j) => j.status === status)?.n ?? 0, 0, `nothing is left ${status}`);
-    const decisions = await one.world.sql(`SELECT decision, count(*)::int AS n FROM compliance_events WHERE kind IN ('private_reply', 'dm', 'public_reply') GROUP BY 1`);
-    const decidedSent = decisions.filter((d) => d.decision === 'sent').reduce((total, d) => total + d.n, 0);
-    assert.equal(decidedSent, sentJobs, 'one "sent" decision for every message that left');
+    // One "sent" decision for every message that left, on its own channel: a WhatsApp order update or login code is logged as a
+    // WhatsApp 'dm' (C-2) and is counted against what the WhatsApp simulator accepted, not against the Instagram queue.
+    const decided = await one.world.sql(`SELECT channel, count(*)::int AS n FROM compliance_events WHERE kind IN ('private_reply', 'dm', 'public_reply') AND decision = 'sent' GROUP BY 1`);
+    const decidedOn = (...channels) => decided.filter((d) => channels.includes(d.channel)).reduce((total, d) => total + d.n, 0);
+    const queued = await one.world.sql(`SELECT channel, count(*)::int AS n FROM outbound_jobs WHERE status IN ('sent', 'sent_fallback') GROUP BY 1`);
+    const queuedOn = (...channels) => queued.filter((j) => channels.includes(j.channel)).reduce((total, j) => total + j.n, 0);
+    assert.equal(decidedOn('instagram', 'facebook'), queuedOn('instagram', 'facebook'), 'one "sent" decision for every Instagram and Facebook message that left');
+    const { sent: whatsapp } = await one.world.sims.whatsapp.get('/sent');
+    assert.equal(decidedOn('whatsapp'), whatsapp.length, 'one "sent" decision for every WhatsApp message that left');
+    assert.equal(decided.reduce((total, d) => total + d.n, 0), decidedOn('instagram', 'facebook', 'whatsapp'), 'no "sent" decision on any other channel');
     // No Bhava text in what a shopper receives.
     for (const m of sent) assert.doesNotMatch(JSON.stringify(m.message), /bhava/i);
   });

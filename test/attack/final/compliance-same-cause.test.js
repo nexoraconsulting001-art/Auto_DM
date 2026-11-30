@@ -257,3 +257,20 @@ test('C-2: WhatsApp shopper messages count toward the 20%-of-50 error rule as ga
   const [{ logged }] = await w.db.platform.query(`SELECT count(*)::int AS logged FROM compliance_events WHERE tenant_id = $1 AND channel = 'whatsapp' AND decision IN ('sent', 'failed')`, [w.tenant.id]);
   assert.equal(logged, 50);
 });
+
+test('C-2: every WhatsApp shopper message that left is one "sent" decision on the WhatsApp channel, and a refused one is not "sent"', async () => {
+  let n = 0;
+  const { w, send } = await shopperWorld(() => {
+    n += 1;
+    if (n === 3) throw new ProviderError({ provider: 'whatsapp', kind: 'rejected', status: 400, code: '131000', delivery: 'none' });
+    return { messageId: `wamid.${n}` };
+  });
+  const outcomes = [];
+  for (let i = 0; i < 4; i++) outcomes.push((await send()).outcome);
+  assert.deepEqual(outcomes, ['sent', 'sent', 'failed', 'sent']);
+  assert.equal(n, 4, 'the provider was called once for each message');
+  const rows = await w.db.platform.query(`SELECT channel, kind, decision, count(*)::int AS n FROM compliance_events WHERE tenant_id = $1 AND kind IN ('private_reply', 'dm', 'public_reply') GROUP BY 1, 2, 3 ORDER BY 3`, [w.tenant.id]);
+  assert.deepEqual(rows, [{ channel: 'whatsapp', kind: 'dm', decision: 'failed', n: 1 }, { channel: 'whatsapp', kind: 'dm', decision: 'sent', n: 3 }]);
+  const [{ jobs }] = await w.db.platform.query('SELECT count(*)::int AS jobs FROM outbound_jobs WHERE tenant_id = $1', [w.tenant.id]);
+  assert.equal(jobs, 0, 'a shopper message never goes through the Instagram queue, so it is never logged by it as well');
+});
