@@ -140,7 +140,8 @@ test('P-66: Rewards shows the points balance and a referral link on the business
 });
 
 test('P-70: a shared-profile shopper signs in at a second brand’s app: saved addresses offered after consent, only that brand’s orders', async () => {
-  const w = await appWorld({ google: false });
+  // The shared profile is behind a feature flag, off by default (decided 2026-11-30): this is the feature itself, so it is on.
+  const w = await appWorld({ google: false, sharedProfile: true });
   try {
     const leaf = await w.addStore('leaf', 'Leaf and Clay');
     const { shared } = shopperServices(w.app.ctx);
@@ -183,6 +184,28 @@ test('P-70: a shared-profile shopper signs in at a second brand’s app: saved a
     const raviThere = await signedInApp(w, { phone: '9811111111', tenantId: leaf.tenant.id, host: leaf.host });
     assert.deepEqual((await json(await raviThere.fetch('/api/store/addresses'))).body.items, []);
     assert.deepEqual((await meOf(raviThere)).sharedProfile, { available: true, linked: false, consented: false });
+  } finally {
+    await w.close();
+  }
+});
+
+test('P-70 with the shared profile switched off (the default): the app offers none, signs in at each brand on its own, and links nothing', async () => {
+  const w = await appWorld({ google: false });
+  try {
+    const leaf = await w.addStore('leaf', 'Leaf and Clay');
+    const { shared } = shopperServices(w.app.ctx);
+    const asha = await signedInApp(w, { phone: PHONE, host: STORE_A });
+    assert.deepEqual((await meOf(asha)).sharedProfile, { available: false, linked: false, consented: false });
+    assert.equal((await json(await asha.fetch('/api/store/addresses', { method: 'POST', body: HOME }))).status, 201);
+    const notice = await shared.notice();
+    const yes = await json(await asha.fetch('/api/store/shared-profile', { method: 'POST', body: { noticeVersion: notice.version, agree: true } }));
+    assert.equal(yes.status, 409, yes.text);
+    assert.deepEqual(await w.app.db.platform.query('SELECT id FROM shared_profiles'), []);
+
+    const there = await signedInApp(w, { phone: PHONE, tenantId: leaf.tenant.id, host: leaf.host });
+    assert.deepEqual((await meOf(there)).sharedProfile, { available: false, linked: false, consented: false });
+    assert.deepEqual((await json(await there.fetch('/api/store/addresses'))).body.items, [], 'nothing from brand A');
+    assert.deepEqual(await w.app.db.platform.query('SELECT tenant_id FROM shared_profile_links'), []);
   } finally {
     await w.close();
   }

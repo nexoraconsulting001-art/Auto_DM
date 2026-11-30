@@ -248,6 +248,11 @@ test('P-66: after an order, Rewards shows the points balance and a referral link
 test('P-70: a shared-profile shopper signs in at a second brand\'s app with the same verified phone, sees saved addresses and none of the first brand\'s orders', async () => {
   const a = await appStore({ name: 'Leafy Corner' });
   const b = await appStore({ name: 'Brass Bazaar' });
+  // The shared profile is behind a feature flag, off by default (decided 2026-11-30): this is the feature itself, so it is on
+  // for the businesses here.
+  const sharedOn = (shop) => world.sql(`INSERT INTO tenant_flags (tenant_id, key, enabled) VALUES ($1, 'shoppers.shared_profile', true)`, [shop.tenantId]);
+  await sharedOn(a.shop);
+  await sharedOn(b.shop);
   const phone = newPhone();
   const atA = a.shop.app();
   await atA.signIn(phone);
@@ -284,6 +289,7 @@ test('P-70: a shared-profile shopper signs in at a second brand\'s app with the 
   assert.equal((await sneaky.get('/api/store/app/orders')).status, 401);
   // Without the consent a shopper at C with only the same phone typed in gets none of A's addresses.
   const c = await appStore({ name: 'Cedar Corner' });
+  await sharedOn(c.shop);
   const atC = c.shop.app();
   await atC.signIn(newPhone());
   assert.ok(!JSON.stringify((await atC.get('/api/store/addresses')).data).includes('12 Lake Road'));
