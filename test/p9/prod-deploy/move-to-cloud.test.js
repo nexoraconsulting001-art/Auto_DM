@@ -162,8 +162,8 @@ test('R-07 restore: a bad backup is refused first; a failure leaves the target e
   await target.query("DELETE FROM traffic_daily WHERE tenant_id = $1 AND day = '2026-10-01'", [ids[0]]);
   const missing = await verifyTarget({ fp, owner: target });
   assert.ok(missing.differences.includes(`table traffic_daily, business ${ids[0]}: 3 rows in the source, 2 in the target`), missing.differences.join('\n'));
-  // A newer migration run before verify is called out.
-  await target.query("INSERT INTO schema_migrations (version, applied_at) VALUES ('999', '2026-11-01T00:00:00Z')");
+  // A newer migration run before verify is called out. 9999 is past every shipped number (999 became a real migration).
+  await target.query("INSERT INTO schema_migrations (version, applied_at) VALUES ('9999', '2026-11-01T00:00:00Z')");
   const migrated = await verifyTarget({ fp, owner: target });
   assert.ok(migrated.differences.some((d) => /run verify before the schema step/.test(d)));
   await target.box.pg.close();
