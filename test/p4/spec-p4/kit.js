@@ -17,7 +17,7 @@ import { createShopify } from '../../../tools/sim/shopify/index.mjs';
 import { createWhatsApp } from '../../../tools/sim/whatsapp/index.mjs';
 import { createApp } from '../../../src/server.js';
 import { createPlatform } from '../../../src/platform/index.js';
-import { SHOPPER_COOKIE, SIGNATURE_HEADERS, STORE_PROVIDER_PATHS } from '../../../src/contracts/store-routes.js';
+import { SHARED_PROFILE_FLAG, SHOPPER_COOKIE, SIGNATURE_HEADERS, STORE_PROVIDER_PATHS } from '../../../src/contracts/store-routes.js';
 import { STORE_LIMITS } from '../../../src/contracts/orders.js';
 import { UA, addP3Shop, hit, need, noPlatformName, openP3World, pause, png, setFeature, unique } from '../../p3/spec-p3/kit.js';
 
@@ -72,7 +72,8 @@ export const address = (fields = {}) => ({ name: 'Asha Rao', phone: newPhone(), 
 
 // ---- the world ------------------------------------------------------------------------------------------------------------
 
-export async function openP4World({ overrides = {}, worker = true, defaultTenant = '', poolSize } = {}) {
+/** `sharedProfile: true` switches the shared shopper profile (9.22, SHARED_PROFILE_FLAG) on; it is off by default, as in production. */
+export async function openP4World({ overrides = {}, worker = true, defaultTenant = '', poolSize, sharedProfile = false } = {}) {
   const rzp = createRazorpay();
   const ship = createShiprocket();
   const wa = createWhatsApp();
@@ -133,6 +134,7 @@ export async function openP4World({ overrides = {}, worker = true, defaultTenant
   const closeWorld = world.close;
   const extra = [];
   const sql = (text, params = []) => world.rawDb.platform.query(text, params);
+  if (sharedProfile) await sql('UPDATE feature_flags SET enabled = true, updated_at = now() WHERE key = $1', [SHARED_PROFILE_FLAG]);
 
   return Object.assign(world, {
     rzp, ship, wa, mail, google, shopifyAdmin, sql,

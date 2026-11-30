@@ -109,7 +109,8 @@ export function mountAuthRoutes(app, ctx) {
       }
       const shopper = await service.shoppers.forVerifiedPhone(phone);
       const tokens = await sessions.startForShopper(shopper, { method, ...own(req) });
-      await sessions.afterSignIn(shopper, { method, phone });
+      // The App Review fixed code proves nothing about who holds the number, so it never reaches a shared profile (9.22).
+      await sessions.afterSignIn(shopper, { method, phone: method === 'review' ? null : phone });
       return { status: 201, body: asSession(tokens, await shopperRow(shopper.id)) };
     }
     // grant 'handoff': the code the system browser brought back from Google, for the PKCE verifier only this app holds.
@@ -176,8 +177,9 @@ export function mountAuthRoutes(app, ctx) {
   app.get(APP_ROUTES.appMe.path, appCall(async (req) => {
     const { shared } = services();
     const row = req.appSession.guest ? null : await shopperRow(req.appSession.shopperId);
-    const status = row && shared.available ? await shared.status(tenantId(), row.id) : { on: false, since: null };
-    return { body: { shopper: appShopper(row), sharedProfile: { available: shared.available, linked: Boolean(status.on), consented: Boolean(status.on && status.since) } } };
+    const offered = await shared.on(tenantId());
+    const status = row && offered ? await shared.status(tenantId(), row.id) : { on: false, since: null };
+    return { body: { shopper: appShopper(row), sharedProfile: { available: offered, linked: Boolean(status.on), consented: Boolean(status.on && status.since) } } };
   }));
 
   // ---- deleting the account (App Store 5.1.1(v)): Phase 4's erasure, exactly as the account page's ----

@@ -2,6 +2,7 @@ import { bindTenant } from '../../../src/repos/index.js';
 import { createSecrets } from '../../../src/platform/secrets.js';
 import { createGoogle } from '../../../tools/sim/google/index.mjs';
 import { createWhatsApp } from '../../../tools/sim/whatsapp/index.mjs';
+import { SHARED_PROFILE_FLAG } from '../../../src/contracts/store-routes.js';
 import { TEST_DATA_KEY, startApp } from '../../helpers.js';
 
 /**
@@ -20,7 +21,13 @@ export async function connectWhatsApp(db, tenantId) {
   await db.platform.query(`INSERT INTO whatsapp_templates (tenant_id, purpose, category, name, status) VALUES ($1, 'otp', 'authentication', 'login_code', 'approved')`, [tenantId]);
 }
 
-export async function world({ overrides = {}, google: withGoogle = true } = {}) {
+/** Switches the shared shopper profile (SHARED_PROFILE_FLAG, off by default) on or off for every business. */
+export async function setSharedProfile(app, enabled) {
+  await app.db.platform.query('UPDATE feature_flags SET enabled = $2, updated_at = now() WHERE key = $1', [SHARED_PROFILE_FLAG, enabled]);
+}
+
+/** `sharedProfile: true` switches the shared shopper profile on (9.22); it is off by default, as in production. */
+export async function world({ overrides = {}, google: withGoogle = true, sharedProfile = false } = {}) {
   const wa = createWhatsApp();
   await wa.start();
   const google = withGoogle ? createGoogle() : null;
@@ -34,6 +41,7 @@ export async function world({ overrides = {}, google: withGoogle = true } = {}) 
   });
   await connectWhatsApp(app.db, app.tenant.id);
   await app.repos.settings.update({ store_name: 'Test store' });
+  if (sharedProfile) await setSharedProfile(app, true);
   return {
     app,
     wa,

@@ -153,6 +153,27 @@ export const SIGNATURE_HEADERS = Object.freeze({
 /** The shopper's session cookie, on the seller's own domain. Separate from the seller session, so neither can act as the other. */
 export const SHOPPER_COOKIE = '_sid';
 
+/**
+ * The feature flag (PRD 5.7, feature_flags) for the shared shopper profile and sign-in across stores (9.22, S-97 to S-104).
+ * Off by default (decided 2026-11-30): a shopper then signs in at each store on their own, and no shared profile is made,
+ * linked, read or used for the cash-on-delivery risk label. Each store asks for itself; the platform host asks for the
+ * store a request or ticket names.
+ */
+export const SHARED_PROFILE_FLAG = 'shoppers.shared_profile';
+
+/**
+ * What proved the phone or Google account a shopper row is linked to a shared profile with (shared_profile_links.proof):
+ *   store_code     a sign-in code sent from the store's own WhatsApp number
+ *   google         Google sign-in, on the platform's own Google client
+ *   platform_code  a sign-in code sent from the platform's own WhatsApp number (not built yet: decision 2026-11-30 (a))
+ *   untrusted      a link made before migration 1005; never used until proved again by google or platform_code
+ * SHARED_PROOFS_IN_USE are the ones a link may be used with.
+ */
+export const SHARED_PROOFS = Object.freeze(['store_code', 'google', 'platform_code', 'untrusted']);
+export const SHARED_PROOFS_IN_USE = Object.freeze(['store_code', 'google', 'platform_code']);
+/** The proofs only the platform delivers: the ones that make an untrusted link usable again. */
+export const SHARED_PLATFORM_PROOFS = Object.freeze(['google', 'platform_code']);
+
 // ---- bodies of the JSON calls ----
 const id = z.number().int().positive().max(2147483647);
 const Pincode = z.string().regex(/^[1-9][0-9]{5}$/, PINCODE_MESSAGE);

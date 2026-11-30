@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DAY, address, addP4Shop, assertBuyerPageClean, assertSellerBrandOnly, buyer, digits, hit, need, newPhone, noPlatformName, ok, onLocalDomain, refused, textOf, unique, useP4World } from './kit.js';
 
-const world = useP4World();
+// The shared profile is behind a feature flag, off by default (decided 2026-11-30): these specs are the feature itself, so it is on.
+const world = useP4World({ sharedProfile: true });
 const line = (product, qty = 1) => ({ productId: product.id, variantId: null, qty });
 const sharedRows = async (table) => world.sql(`SELECT * FROM ${table}`);
 const ORDER_KEYS = new Set(['id', 'orderNumber', 'status', 'customerName', 'phone', 'email', 'address', 'city', 'state', 'pincode', 'subtotalPaise', 'shippingPaise', 'totalPaise', 'reelId', 'source', 'notes', 'createdAt', 'updatedAt', 'flow', 'fulfilmentStatus', 'paymentStatus', 'paymentMode', 'holdReason', 'cancelReason', 'discountPaise', 'loyaltyPaise', 'codFeePaise', 'taxPaise', 'advancePaise', 'balancePaise', 'paidPaise', 'refundedPaise', 'couponCode', 'codRisk', 'gatewayMode', 'nextFulfilment', 'canCancel', 'refundDuePaise', 'confirmedAt', 'shippedAt', 'deliveredAt', 'cancelledAt', 'items', 'itemCount']);
