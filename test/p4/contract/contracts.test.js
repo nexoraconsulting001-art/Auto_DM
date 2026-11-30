@@ -73,7 +73,8 @@ test('every Phase 4 route belongs to the module named for it, and every route in
     }
   }
   const phase4 = routeList.filter(isPhase4);
-  assert.equal(phase4.length, 97, `found ${phase4.length}`);
+  // 98: settlements.balance (M-4, user decision 2026-11-30) joined the 97 of the Phase 4 contract.
+  assert.equal(phase4.length, 98, `found ${phase4.length}`);
   for (const route of phase4) assert.equal(answers.get(route.id), OWNERS[route.id.split('.')[0]] ?? 'orders', route.id);
   for (const id of ['orders.list', 'orders.get', 'orders.setStatus']) assert.equal(answers.get(id), 'admin-api', `${id} stays with admin-api until the orders module takes it over`);
   for (const route of routeList) assert.ok(answers.has(route.id), `${route.id} has no module`);
