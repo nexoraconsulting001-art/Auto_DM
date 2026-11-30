@@ -1,6 +1,9 @@
 // money-2, money-3: pass-through charges are charged at the provider and invoiced by one path. The hourly usage job's rows
 // must not stop the provider charge (money-2), the current month is never frozen on an invoice part way through, and a
 // monthly-billed courier charge is charged and labelled as shipping, and not also taken off the payout (money-3).
+// M-2 (user decision 2026-11-30): these costs are charged on their own monthly bill (a one-off provider bill), no longer as an
+// add-on on the next renewal: the tests make the monthly bill and pay it where they made the renewal and charged it. What
+// they assert about rows, lines, labels, counts and totals is unchanged.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { usageFor } from '../../../src/modules/usage/index.js';
@@ -13,7 +16,7 @@ const passLines = async (shop) => {
 };
 const mismatches = (w) => w.one(`SELECT count(*)::int AS n FROM alerts WHERE kind = 'billing.amount_mismatch'`);
 
-test('money-2: rows the hourly usage job wrote are still charged at the provider, and this month waits for its own renewal', async (t) => {
+test('money-2: rows the hourly usage job wrote are still charged at the provider, and this month waits for its own bill', async (t) => {
   const w = await openBilling(t);
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
@@ -26,14 +29,13 @@ test('money-2: rows the hourly usage job wrote are still charged at the provider
   const written = await w.sql(`SELECT kind, source_ref, amount_paise FROM pass_through_charges WHERE tenant_id = $1 ORDER BY id`, [shop.tenant.id]);
   assert.equal(written.length, 2, JSON.stringify(written));
 
-  await w.sql(`UPDATE subscriptions SET current_period_end = now() + interval '1 hour' WHERE tenant_id = $1`, [shop.tenant.id]);
   const done = await w.billing.renewals();
   assert.equal(done.passThrough, 1, 'last month is charged at the provider; this month is not yet');
-  const addons = (await w.rzp.get('/state')).addons.filter((a) => /WhatsApp/i.test(a.item?.name ?? ''));
-  assert.equal(addons.length, 1, 'the provider was asked for last month’s WhatsApp cost');
+  const bills = (await w.rzp.get('/state')).bills.filter((b) => b.line_items.some((l) => /WhatsApp/i.test(l.name)));
+  assert.equal(bills.length, 1, 'the provider was asked for last month’s WhatsApp cost');
   assert.equal((await w.billing.renewals()).passThrough, 0, 'once');
 
-  const out = await shop.charge();
+  const out = await w.payBill(bills[0].id);
   const lines = await passLines(shop);
   assert.deepEqual(lines.map((l) => [l.code, Number(l.quantity), Number(l.gross_paise)]), [['whatsapp', 2000, 157000]], 'only the closed month is invoiced');
   assert.equal(Number((await shop.invoices()).at(-1).total_paise), out.payment.amount, 'the invoice is what the provider took');
@@ -49,10 +51,9 @@ test('money-3: a courier charge billed monthly is charged at the provider as shi
   await w.sql(`INSERT INTO pass_through_charges (tenant_id, kind, amount_paise, quantity, period, collected_by, source_ref) VALUES
     ($1, 'shipping', 8500, 1, date_trunc('month', now() - interval '1 month')::date, 'invoice', 'shipment:1'),
     ($1, 'shipping', 6000, 1, date_trunc('month', now() - interval '1 month')::date, 'invoice', 'shipment:2')`, [shop.tenant.id]);
-  await w.sql(`UPDATE subscriptions SET current_period_end = now() + interval '1 hour' WHERE tenant_id = $1`, [shop.tenant.id]);
   const done = await w.billing.renewals();
   assert.equal(done.passThrough, 1, 'one shipping line for the month');
-  const out = await shop.charge();
+  const out = await w.payBill((await shop.bills())[0].provider_invoice_id);
   const lines = await passLines(shop);
   assert.deepEqual(lines.map((l) => [l.code, Number(l.quantity), Number(l.gross_paise)]), [['shipping', 2, 14500]]);
   assert.match(lines[0].description, /^Shipping at cost/);
