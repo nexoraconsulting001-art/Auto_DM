@@ -1360,7 +1360,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     const made = await locked(async (t) => {
       const rows = await t.query(
         `SELECT id, kind, period, amount_paise, quantity FROM pass_through_charges
-         WHERE tenant_id = $1 AND collected_by = 'invoice' AND invoice_id IS NULL AND queued_at IS NULL AND kind = ANY($2::text[]) AND amount_paise > 0 AND (period < $3::date OR $4)
+         WHERE tenant_id = $1 AND collected_by = 'invoice' AND invoice_id IS NULL AND queued_at IS NULL AND kind = ANY($2::text[]) AND amount_paise > 0 AND (period < $3::date OR $4::boolean)
          ORDER BY id FOR UPDATE`,
         [tenantId(), Object.keys(INVOICED_PASS_THROUGH), thisMonth, final],
       );
