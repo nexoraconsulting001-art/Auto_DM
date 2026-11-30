@@ -40,6 +40,7 @@ export function cleanBillingEvent(body) {
   const entity = (name) => (p[name]?.entity && typeof p[name].entity === 'object' ? p[name].entity : null);
   const sub = entity('subscription');
   const pay = entity('payment');
+  const bill = entity('invoice');
   const tenant = sub?.notes && /^[0-9]{1,10}$/.test(String(sub.notes.tenant ?? '')) ? Number(sub.notes.tenant) : null;
   return {
     event: word(body?.event, 100),
@@ -54,6 +55,8 @@ export function cleanBillingEvent(body) {
       // The card's own id (not the per-customer token) or the UPI handle: an opaque id, noted only as a keyed hash (referrals.notePaymentMethod).
       methodMark: word(pay.card_id ?? pay.card?.id ?? pay.vpa, 120),
     },
+    // A one-off bill (invoice.paid): its ids, amount and status; a subscription's own invoice names its subscription.
+    invoice: bill && { id: pid(bill.id), status: word(bill.status, 30), paymentId: pid(bill.payment_id), subscriptionId: pid(bill.subscription_id), amountPaise: paise(bill.amount) },
   };
 }
 
@@ -151,6 +154,7 @@ export function createBillingWebhooks(ctx, service) {
     const ev = row.payload ?? {};
     const kind = BILLING_EVENTS[row.event_type];
     if (!kind) return { ignore: 'not_handled' };
+    if (kind === 'bill_paid') return routeBill(row);
     const subId = ev.subscription?.id;
     if (!subId) return { ignore: 'not_handled' };
     const [sub] = await platformDb.query('SELECT tenant_id, id FROM subscriptions WHERE provider_subscription_id = $1', [subId]);
@@ -172,11 +176,29 @@ export function createBillingWebhooks(ctx, service) {
     return { tenantId, run: () => service.applyPeriod({ ev, eventAtMs, lastMs }) };
   }
 
+  /**
+   * invoice.paid for one of our one-off bills (billing_charges, M-1/M-2), found by the provider's invoice id alone. A
+   * subscription's own invoice is paid with subscription.charged, which does that work: its invoice.paid is not handled.
+   */
+  async function routeBill(row) {
+    const ev = row.payload ?? {};
+    const billId = ev.invoice?.id;
+    if (!billId || ev.invoice.subscriptionId) return { ignore: 'not_handled' };
+    const [charge] = await platformDb.query('SELECT tenant_id FROM billing_charges WHERE provider_invoice_id = $1', [billId]);
+    if (!charge) return { ignore: 'unknown_bill' };
+    const tenantId = Number(charge.tenant_id);
+    if (!ev.payment?.id || ev.payment.status !== 'captured') return { ignore: 'not_handled', tenantId };
+    return { tenantId, run: () => service.applyBill({ ev }) };
+  }
+
   /** One claimed event (webhook-drain.js has it alone, and nothing of its subscription is ahead of it in another's hands). */
   async function processOne(row) {
     try {
       const routed = await route(row);
       if (routed.ignore) {
+        if (routed.ignore === 'unknown_bill' && row.payload?.payment?.status === 'captured') {
+          await opsAlert(platformDb, { tenantId: null, kind: 'billing.unknown_bill_paid', message: `Razorpay took payment ${row.payload.payment.id ?? ''} for invoice ${row.payload.invoice?.id ?? ''}, which no Bhava bill names. Check it in Razorpay and refund it (event ${row.id}).`, target: `webhook:${row.id}`, dedupeKey: `billing-unknown-bill:${row.id}` });
+        }
         if (routed.ignore === 'unknown_subscription' && BILLING_EVENTS[row.event_type] === 'charged' && row.payload?.payment?.status === 'captured') {
           // Money taken on a subscription no business holds (an old one Razorpay never cancelled, M-6): ops must refund or cancel it.
           await opsAlert(platformDb, { tenantId: null, kind: 'billing.unknown_subscription_charged', message: `Razorpay charged subscription ${row.payload.subscription?.id ?? ''} (payment ${row.payload.payment.id ?? ''}), which no business holds. Check it in Razorpay, cancel it and refund (event ${row.id}).`, target: `webhook:${row.id}`, dedupeKey: `billing-unknown-charged:${row.id}` });
@@ -201,7 +223,8 @@ export function createBillingWebhooks(ctx, service) {
     // 'in_hand' a later event went first and was counted by lastApplied, and the retried charge was then 'stale': paid, but
     // left in grace until graceSweep suspended the business.
     order: 'strict',
-    subjects: { sql: `array_remove(ARRAY[payload->'subscription'->>'id'], NULL)`, of: (row) => [row.payload?.subscription?.id] },
+    // A one-off bill's events are in order by the bill (M-1, M-2).
+    subjects: { sql: `array_remove(ARRAY[payload->'subscription'->>'id', payload->'invoice'->>'id'], NULL)`, of: (row) => [row.payload?.subscription?.id, row.payload?.invoice?.id] },
   });
 
   return { receive, store, dispatch, drain, kick, settle, route };

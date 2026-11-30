@@ -66,12 +66,32 @@ export async function openBilling(t, { settings = BHAVA, overrides = {} } = {}) 
       await world.settle();
       return out;
     };
+    /** The one-off bills of this business (M-1, M-2), oldest first. */
+    b.bills = () => world.sql('SELECT * FROM billing_charges WHERE tenant_id = $1 ORDER BY id', [b.tenant.id]);
+    /** The owner pays an add-on's bill on Razorpay's page (M-1): it is granted once the payment comes in. */
+    b.pay = async (itemId, options = {}) => {
+      const bill = await world.one(`SELECT provider_invoice_id FROM billing_charges WHERE tenant_id = $1 AND item_id = $2 ORDER BY id DESC LIMIT 1`, [b.tenant.id, itemId]);
+      return world.payBill(bill.provider_invoice_id, options);
+    };
+    /** Buys an add-on and pays for it: the 201 answer of POST /billing/items, once paid. */
+    b.buy = async (code, extra = {}) => {
+      const res = await b.api('POST', '/billing/items', item(code, extra));
+      if (res.status === 201 && res.json.checkoutUrl) await b.pay(res.json.item.id);
+      return res;
+    };
     /** A paid plan, charged once. */
     b.subscribe = async (plan = 't1', cycle = 'monthly') => {
       need({ status: (await b.change(plan, cycle)).status, text: '' }, 200, `change to ${plan}`);
       return b.charge();
     };
     return b;
+  };
+
+  /** A one-off bill paid on Razorpay's hosted page (invoice.paid). Options go to the simulator (outcome, duplicates, hold). */
+  world.payBill = async (providerInvoiceId, options = {}) => {
+    const out = await rzp.post('/invoices/pay', { id: providerInvoiceId, ...options });
+    await world.settle();
+    return out;
   };
 
   /** A billing webhook posted by hand with any signature. */

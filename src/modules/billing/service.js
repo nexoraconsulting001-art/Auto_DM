@@ -1,13 +1,15 @@
 import crypto from 'node:crypto';
 import { ProviderError } from '../../adapters/http.js';
 import { ApiError, planOff } from '../../contracts/api/index.js';
-import { financialYearOf, planRank, usageMonthOf } from '../../contracts/billing.js';
+import { financialYearOf, planRank, proratedPaise, usageMonthOf } from '../../contracts/billing.js';
 import { log, reportError } from '../../platform/log.js';
 import { tenantId, withTenant } from '../../tenancy.js';
 import { alertsRepo } from '../alerts/index.js';
 import { writeAudit } from '../audit/index.js';
 import { opsAlert } from '../payments/util.js';
 import { notePaymentMethod } from '../referrals/service.js';
+import { previousMonth } from '../usage/meter.js';
+import { createPassThrough, usageChargesSql } from '../usage/pass-through.js';
 import { creditLines, discountFor, taxedLine, totalsOf } from './money.js';
 
 /**
@@ -19,7 +21,9 @@ import { creditLines, discountFor, taxedLine, totalsOf } from './money.js';
  *   addItem({ code, quantity, requestKey }, user) / removeItem(id, user)
  *   invoices.list(query) / invoices.get(id)    Bhava's invoices and credit notes to this business
  *   applyCharge / applyFailure / ...           what the provider's webhooks do (webhooks.js routes them here)
- *   renewals()                                 queues the next period's add-on lines and the month's pass-through charges
+ *   renewals()                                 queues the next period's add-on lines; makes the monthly pass-through bills
+ *   applyBill / openBill / expireBill          one-off bills (billing_charges): an add-on charged when bought and granted
+ *                                              once paid (M-1), the monthly and the final pass-through bill (M-2)
  *   graceSweep()                               reminders during grace, then the owner-locked pause (or Free) after it
  *   platform.*                                 the Platform Console's view and overrides (platform.js)
  *
@@ -34,7 +38,12 @@ const DAY = 86_400_000;
 /** A recurring line is queued with the provider this long before the period it pays for starts. */
 export const QUEUE_AHEAD_MS = DAY;
 const LIVE = ['active', 'past_due', 'grace'];
-const PASS_THROUGH_METERS = Object.freeze({ whatsapp_messages: { kind: 'whatsapp', name: 'WhatsApp messages, at cost' }, ai_units: { kind: 'ai', name: 'AI usage, at cost' } });
+/** An add-on bought now is paid for on the provider's page within this long, or the purchase ends unpaid (M-1). */
+export const PAY_WINDOW_MS = 60 * 60_000;
+/** A recurring add-on is not bought this close to its plan's renewal (after the pay window), so the renewal can carry it. */
+const RENEWAL_MARGIN_MS = 30 * 60_000;
+/** The least the provider takes on one bill: a smaller pass-through total waits for the next bill. */
+export const MIN_BILL_PAISE = 100;
 /**
  * The pass-through kinds billed on Bhava's invoice (collected_by 'invoice'): the provider charge's name and the invoice line's
  * label. Shipping is here only for a seller billed monthly for its courier charges (shipping_settings.charge_billing).
@@ -47,11 +56,6 @@ const INVOICED_PASS_THROUGH = Object.freeze({
 
 const iso = (value) => (value ? new Date(value).toISOString() : null);
 const day = (value) => (value ? new Date(value).toISOString().slice(0, 10) : null);
-/** The moment a usage month ('YYYY-MM') closes, in India: the first instant of the next month. */
-const monthEnd = (month) => {
-  const [y, m] = month.split('-').map(Number);
-  return new Date(Date.UTC(y, m, 1) - 330 * 60_000);
-};
 const n = (value) => (value === null || value === undefined ? null : Number(value));
 const monthsOf = (cycle) => (cycle === 'yearly' ? 12 : 1);
 
@@ -274,7 +278,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     id: Number(row.id), code: row.addon_code, name: addons.get(row.addon_code)?.name ?? row.addon_code, kind: row.kind, cycle: row.cycle, quantity: Number(row.quantity),
     unitPricePaise: Number(row.unit_price_paise), startsAt: iso(row.starts_at), endsAt: iso(row.ends_at),
   });
-  const runningItems = (q) => q.query('SELECT * FROM subscription_items WHERE tenant_id = $1 AND (ends_at IS NULL OR ends_at > now()) ORDER BY id', [tenantId()]);
+  /** Lines that run now: granted (paid for, M-1) and not ended. A purchase waiting for its payment is not one. */
+  const runningItems = (q) => q.query('SELECT * FROM subscription_items WHERE tenant_id = $1 AND granted_at IS NOT NULL AND (ends_at IS NULL OR ends_at > now()) ORDER BY id', [tenantId()]);
 
   /** What the business is on, as billing.plan answers it. */
   async function plan(q = db) {
@@ -485,7 +490,10 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     }
 
     if (target === 'free' && result.effective === 'period_end') await endUnpaid(actor);
-    if (target === 'free' && result.effective === 'now') await endWithSubscription(actor);
+    if (target === 'free' && result.effective === 'now') {
+      await endWithSubscription(actor);
+      await finalBill();
+    }
     if (result.toFree) {
       // No subscription to end (a plan set by the console): the owner's own move to Free is recorded as theirs.
       await platformDb.query(
@@ -506,7 +514,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     if (addon.feature === 'staff.seats') {
       const [base] = await t.query(`SELECT limit_value FROM plan_features WHERE plan_code = $1 AND feature = 'staff.seats'`, [tenant.plan]);
       if (!base || base.limit_value === null) return; // no limit on this plan: a seat changes nothing yet
-      const [{ seats }] = await t.query(`SELECT COALESCE(sum(quantity), 0)::int AS seats FROM subscription_items WHERE tenant_id = $1 AND addon_code = $2 AND (ends_at IS NULL OR ends_at > now())`, [tenantId(), addon.code]);
+      const [{ seats }] = await t.query(`SELECT COALESCE(sum(quantity), 0)::int AS seats FROM subscription_items WHERE tenant_id = $1 AND addon_code = $2 AND granted_at IS NOT NULL AND (ends_at IS NULL OR ends_at > now())`, [tenantId(), addon.code]);
       await t.query(
         `INSERT INTO tenant_features (tenant_id, feature, enabled, limit_value) VALUES ($1, 'staff.seats', true, $2) ON CONFLICT (tenant_id, feature) DO UPDATE SET enabled = true, limit_value = EXCLUDED.limit_value`,
         [tenantId(), Number(base.limit_value) + Number(seats)],
@@ -520,12 +528,121 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
   async function switchOffEnded(t) {
     const ended = await t.query(
       `SELECT DISTINCT a.feature FROM subscription_items i JOIN addons a ON a.code = i.addon_code
-       WHERE i.tenant_id = $1 AND a.feature IS NOT NULL AND a.feature <> 'staff.seats' AND i.ends_at IS NOT NULL AND i.ends_at <= now()
-         AND NOT EXISTS (SELECT 1 FROM subscription_items j JOIN addons b ON b.code = j.addon_code WHERE j.tenant_id = i.tenant_id AND b.feature = a.feature AND (j.ends_at IS NULL OR j.ends_at > now()))`,
+       WHERE i.tenant_id = $1 AND a.feature IS NOT NULL AND a.feature <> 'staff.seats' AND i.granted_at IS NOT NULL AND i.ends_at IS NOT NULL AND i.ends_at <= now()
+         AND NOT EXISTS (SELECT 1 FROM subscription_items j JOIN addons b ON b.code = j.addon_code WHERE j.tenant_id = i.tenant_id AND b.feature = a.feature AND j.granted_at IS NOT NULL AND (j.ends_at IS NULL OR j.ends_at > now()))`,
       [tenantId()],
     );
     for (const { feature } of ended) await t.query('DELETE FROM tenant_features WHERE tenant_id = $1 AND feature = $2 AND enabled', [tenantId(), feature]);
     return ended.length;
+  }
+
+  // ---- one-off bills: an add-on bought now, the monthly pass-through bill (M-1, M-2; billing_charges) ----
+
+  const receiptOf = (bill) => `bhava-bill-${bill.id}`;
+  const billingNotReady = () => {
+    const err = new Error('Bhava’s legal name, state and SAC are not set: no invoice can be issued');
+    err.code = 'billing_not_ready';
+    return err;
+  };
+
+  /** The provider's customer for this business: its subscription's, else one made now (and kept on the subscription). */
+  async function customerOf(t) {
+    const s = await subOf(t);
+    if (s?.provider_customer_id) return s.provider_customer_id;
+    const tNow = await tenantOf(t);
+    const [owner] = await t.query(`SELECT name, phone, email FROM users WHERE tenant_id = $1 AND role = 'owner' ORDER BY id LIMIT 1`, [tenantId()]);
+    const made = await provider().createCustomer({ name: tNow.legal_name || tNow.name, email: owner?.email ?? '', phone: owner?.phone ?? '', reference: `tenant:${tenantId()}` });
+    if (s) await t.query('UPDATE subscriptions SET provider_customer_id = $2, updated_at = now() WHERE id = $1 AND provider_customer_id IS NULL', [s.id, made.id]);
+    return made.id;
+  }
+
+  /**
+   * Makes the bill at the provider, under the billing lock, once: the row was written first and its receipt is the
+   * provider's key, so a call whose answer was lost is answered with the same bill when asked again. A bill no longer open,
+   * or past its pay window, is not made. -> the provider's page to pay it on, or null
+   */
+  async function openBill(id) {
+    return locked(async (t) => {
+      const [bill] = await t.query('SELECT * FROM billing_charges WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenantId(), id]);
+      if (!bill || bill.status !== 'open') return null;
+      if (bill.provider_invoice_id) return bill.provider_url || null;
+      if (bill.expires_at && new Date(bill.expires_at) <= at()) return null;
+      const customerId = await customerOf(t);
+      const made = await provider().createBill({
+        customerId, receipt: receiptOf(bill), description: bill.kind === 'item' ? 'Bhava add-on' : 'Bhava: WhatsApp, AI and courier costs',
+        lines: bill.lines.map((l) => ({ name: l.description, amountPaise: Number(l.totalPaise) })), expireBy: bill.expires_at, notes: { tenant: String(tenantId()) },
+      });
+      await t.query('UPDATE billing_charges SET provider_invoice_id = $3, provider_url = $4 WHERE tenant_id = $1 AND id = $2', [tenantId(), bill.id, made.id, String(made.shortUrl ?? '').slice(0, 300)]);
+      return made.shortUrl || null;
+    });
+  }
+
+  /**
+   * Ends an open bill so it can no longer be paid: at the provider first (found by its receipt when its id was never
+   * stored), then here. A bill the provider has paid, or could not be asked about, stays open: its payment is applied when
+   * it comes (webhook or reconcile). -> true once it is cancelled
+   */
+  async function closeBill(t, bill) {
+    try {
+      const providerId = bill.provider_invoice_id ?? (await provider().findBill(receiptOf(bill)))?.id ?? null;
+      if (providerId) {
+        try {
+          await provider().cancelBill(providerId);
+        } catch (err) {
+          if (!(err instanceof ProviderError)) throw err;
+          const now = await provider().fetchBill(providerId);
+          if (!['cancelled', 'expired'].includes(now?.status)) return false;
+        }
+      }
+    } catch (err) {
+      if (!(err instanceof ProviderError)) throw err;
+      log.warn('billing.bill_cancel_deferred', { bill: Number(bill.id), kind: err.kind, delivery: err.delivery });
+      return false;
+    }
+    await t.query(`UPDATE billing_charges SET status = 'cancelled', cancelled_at = now() WHERE tenant_id = $1 AND id = $2 AND status = 'open'`, [tenantId(), bill.id]);
+    return true;
+  }
+
+  /** Grants a bought line once it is paid (M-1): it runs from now, paid through `billedThrough`. -> the line, or null when it ended unpaid */
+  async function grant(t, itemId, { billedThrough }) {
+    const [row] = await t.query(
+      `UPDATE subscription_items SET granted_at = now(), starts_at = now(), billed_through = COALESCE($3::timestamptz, now())
+       WHERE tenant_id = $1 AND id = $2 AND granted_at IS NULL AND ends_at IS NULL RETURNING *`,
+      [tenantId(), itemId, billedThrough ? iso(billedThrough) : null],
+    );
+    if (!row) return null;
+    const addon = (await addonsByCode(t)).get(row.addon_code);
+    if (addon) await switchOn(t, addon, await tenantOf(t));
+    return row;
+  }
+
+  /**
+   * What buying a line now charges, and the period it pays for (M-1): a one-time purchase its price; a monthly one the rest
+   * of the plan's current period. With billing_settings.proration 'daily' an add-on or a service is charged for the days
+   * left; otherwise, and always for a pack (its units are a whole month's), each month begun is a month charged.
+   */
+  function firstLine(item, addon, { s, offer, settings, placeOfSupply }) {
+    if (item.cycle !== 'monthly') return { line: itemLine(item, addon, { offer, settings, placeOfSupply }), periodEnd: null };
+    const months = monthsOf(s.cycle);
+    const end = +new Date(s.current_period_end);
+    const start = s.current_period_start ? +new Date(s.current_period_start) : end - months * 30 * DAY;
+    const left = Math.max(0, end - +at());
+    if (settings.proration === 'daily' && item.kind !== 'pack') {
+      const full = Number(item.unit_price_paise) * Number(item.quantity) * months;
+      const daysInCycle = Math.max(1, Math.round((end - start) / DAY));
+      const daysLeft = Math.min(daysInCycle, Math.max(1, Math.ceil(left / DAY)));
+      const gross = proratedPaise(full, { rule: 'daily', daysLeft, daysInCycle });
+      const discount = offer?.appliesTo === 'plan_and_addons' ? discountFor(gross, offer) : 0;
+      return {
+        line: taxedLine({
+          kind: item.kind, code: item.addon_code, description: `${addon?.name ?? item.addon_code}, ${daysLeft} of ${daysInCycle} days`, sac: settings.sac, quantity: Number(item.quantity),
+          unitPaise: Number(item.unit_price_paise), grossPaise: gross, discountPaise: discount, rateBp: settings.tax_rate_bp, sellerState: settings.state_code, placeOfSupply,
+        }),
+        periodEnd: new Date(end),
+      };
+    }
+    const monthsLeft = Math.min(months, Math.max(1, Math.ceil(left / ((end - start) / months))));
+    return { line: itemLine(item, addon, { offer, settings, placeOfSupply, months: monthsLeft }), periodEnd: new Date(end) };
   }
 
   /**
@@ -548,7 +665,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       // row) would never hold, and the line would never be charged again.
       const [now] = await t.query(
         `SELECT * FROM subscription_items WHERE tenant_id = $1 AND id = $2 AND provider_item_id IS NULL AND date_trunc('milliseconds', billed_through) IS NOT DISTINCT FROM $3::timestamptz
-           AND ends_at IS NULL`,
+           AND ends_at IS NULL AND granted_at IS NOT NULL`,
         [tenantId(), item.id, iso(item.billed_through)],
       );
       if (!now) return null;
@@ -580,6 +697,14 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       if (!line) return true;
       const pid = line.provider_item_id;
       if (pid?.startsWith('free:')) return true;
+      if (!line.granted_at) {
+        // A purchase that ended before it was paid (M-1): its bill is ended so it can no longer be paid. One the provider has
+        // already paid stays open; its payment is applied when it comes, and ops is told the line had ended (applyBill).
+        const [bill] = await t.query(`SELECT * FROM billing_charges WHERE tenant_id = $1 AND item_id = $2 AND status = 'open' FOR UPDATE`, [tenantId(), line.id]);
+        if (bill && !(await closeBill(t, bill))) return false;
+        await t.query('UPDATE subscription_items SET provider_item_id = $3 WHERE tenant_id = $1 AND id = $2 AND provider_item_id IS NULL', [tenantId(), line.id, `free:${line.id}`]);
+        return true;
+      }
       if (!pid && line.billed_through) return true; // charged already, and nothing queued since
       if (s?.provider_subscription_id) {
         try {
@@ -625,34 +750,56 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
         if (why === 'already_has') throw new ApiError('conflict', 'You already have this.', { reason: 'already_has' });
         if (!s?.provider_subscription_id || s.status === 'cancelled') throw new ApiError('conflict', 'Pick a paid plan first.', { reason: 'needs_subscription' });
         if (s.status === 'suspended') throw new ApiError('conflict', 'Pay what is due first.', { reason: 'suspended' });
-        // Granted at once but charged with the next subscription charge, so only on a paid subscription that has one coming (money-10).
+        // A monthly line renews with the subscription's charges, so only on a paid subscription that has one coming (money-10).
         if (!s.current_period_end) throw new ApiError('conflict', 'Finish paying for your plan first.', { reason: 'needs_subscription' });
         if (s.next_plan === 'free') throw new ApiError('conflict', 'Your plan ends when this period does, so nothing more can be added.', { reason: 'ending' });
+        if (!addon.many) {
+          // The same add-on already being bought: its bill is the one to pay.
+          const [waiting] = await t.query('SELECT * FROM subscription_items WHERE tenant_id = $1 AND addon_code = $2 AND granted_at IS NULL AND ends_at IS NULL', [tenantId(), addon.code]);
+          if (waiting) return { row: waiting, fresh: false };
+        }
+        if (addon.cycle === 'monthly' && +new Date(s.current_period_end) - +at() < PAY_WINDOW_MS + RENEWAL_MARGIN_MS) {
+          throw new ApiError('conflict', 'Your plan renews within the next two hours. Add this after it renews.', { reason: 'renewing' });
+        }
+        // Charged now, on its own bill, and granted only once that is paid (M-1, user decision 2026-11-30).
         const [row] = await t.query(
-          `INSERT INTO subscription_items (tenant_id, subscription_id, addon_code, kind, quantity, unit_price_paise, cycle, created_by, request_key)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+          `INSERT INTO subscription_items (tenant_id, subscription_id, addon_code, kind, quantity, unit_price_paise, cycle, created_by, request_key, granted_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL) RETURNING *`,
           [tenantId(), s.id, addon.code, addon.kind, quantity, addon.price_paise, addon.cycle, `user:${user.id}`, requestKey],
         );
-        await switchOn(t, addon, tenant);
-        await writeAudit(t, { actor: `user:${user.id}`, action: 'billing.item_added', target: `item:${row.id}`, details: { code: addon.code, quantity } });
-        return { row, fresh: true, cycle: s.cycle };
+        const buyer = await buyerOf(t, settings);
+        const placeOfSupply = buyer.stateCode || settings.state_code;
+        const { line, periodEnd } = firstLine(row, addon, { s, offer: asOffer(await offerRow(t, s.offer_code)), settings, placeOfSupply });
+        await writeAudit(t, { actor: `user:${user.id}`, action: 'billing.item_added', target: `item:${row.id}`, details: { code: addon.code, quantity, chargePaise: line.totalPaise } });
+        if (line.totalPaise <= 0) {
+          // Nothing to pay (an offer took it all): granted now.
+          await grant(t, row.id, { billedThrough: periodEnd });
+          return { row, fresh: true, granted: true };
+        }
+        await t.query(
+          `INSERT INTO billing_charges (tenant_id, kind, charge_key, item_id, amount_paise, lines, place_of_supply, period_end, expires_at)
+           VALUES ($1, 'item', $2, $3, $4, $5::jsonb, $6, $7::timestamptz, $8::timestamptz)`,
+          [tenantId(), `item:${row.id}`, row.id, line.totalPaise, JSON.stringify([line]), placeOfSupply, periodEnd ? iso(periodEnd) : null, iso(+at() + PAY_WINDOW_MS)],
+        );
+        return { row, fresh: true };
       });
     } catch (err) {
       throw providerFailure(err);
     }
-    if (created.fresh || !created.row.provider_item_id) {
+    if (created.granted && addon.kind === 'pack') await Promise.resolve(ctx.compliance?.releaseDmLimit?.()).catch((err) => reportError(err, { msg: 'billing.release_dm_limit' }));
+    // The provider's page to pay on. With its answer lost the purchase waits unpaid; the same request again asks with the same receipt.
+    const [bill] = await db.query(`SELECT id FROM billing_charges WHERE tenant_id = $1 AND item_id = $2 AND status = 'open'`, [tenantId(), created.row.id]);
+    let checkoutUrl = null;
+    if (bill) {
       try {
-        await queueItem(created.row, `item:${created.row.id}:first`, { settings, months: monthsOf(created.cycle ?? 'monthly') });
+        checkoutUrl = await openBill(bill.id);
       } catch (err) {
-        // The line is retried by the renewals job with the same key; the purchase stands.
-        if (!(err instanceof ProviderError)) throw err;
-        log.warn('billing.queue_deferred', { item: Number(created.row.id), kind: err.kind, delivery: err.delivery });
+        throw providerFailure(err);
       }
-      if (addon.kind === 'pack') await Promise.resolve(ctx.compliance?.releaseDmLimit?.()).catch((err) => reportError(err, { msg: 'billing.release_dm_limit' }));
     }
     const addons = await addonsByCode(db);
     const [row] = await db.query('SELECT * FROM subscription_items WHERE tenant_id = $1 AND id = $2', [tenantId(), created.row.id]);
-    return { item: toItem(row, addons), checkoutUrl: null };
+    return { item: toItem(row, addons), checkoutUrl };
   }
 
   async function removeItem(id, user) {
@@ -775,7 +922,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
   async function lastApplied(business) {
     const [row] = await platformDb.query(
       `SELECT max((payload->>'createdAt')::bigint) AS at FROM provider_webhook_events
-       WHERE provider = 'razorpay' AND scope = 'billing' AND tenant_id = $1 AND status = 'processed' AND outcome = 'processed'`,
+       WHERE provider = 'razorpay' AND scope = 'billing' AND tenant_id = $1 AND status = 'processed' AND outcome = 'processed' AND event_type NOT LIKE 'invoice.%'`,
       [business],
     );
     return row?.at === null || row?.at === undefined ? null : Number(row.at) * 1000;
@@ -822,10 +969,11 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       if (planInfo && planInfo.plan_code !== 'free') lines.push(await planLine(t, { plan: planInfo.plan_code, cycle: planInfo.cycle, offer, settings, placeOfSupply: pos, periodStart, periodEnd }));
       const queued = await t.query(`SELECT * FROM subscription_items WHERE tenant_id = $1 AND provider_item_id IS NOT NULL AND provider_item_id NOT LIKE 'free:%' ORDER BY id`, [business]);
       for (const item of queued) lines.push(itemLine(item, addons.get(item.addon_code), { offer, settings, placeOfSupply: pos, months }));
-      // Only what queuePassThrough asked the provider to charge, one line per kind and month, as it was asked for.
+      // Pass-through rows queued on this subscription before M-2 (renewals used to ask the provider to add them to the next
+      // charge), one line per kind and month, as they were asked for. Since M-2 they go on their own bill (billing_charge_id).
       const passing = await t.query(
         `SELECT kind, period, array_agg(id ORDER BY id) AS ids, sum(amount_paise)::bigint AS amount, sum(quantity)::bigint AS quantity FROM pass_through_charges
-         WHERE tenant_id = $1 AND collected_by = 'invoice' AND invoice_id IS NULL AND queued_at IS NOT NULL AND kind = ANY($2::text[]) GROUP BY kind, period ORDER BY period, kind`,
+         WHERE tenant_id = $1 AND collected_by = 'invoice' AND invoice_id IS NULL AND queued_at IS NOT NULL AND billing_charge_id IS NULL AND kind = ANY($2::text[]) GROUP BY kind, period ORDER BY period, kind`,
         [business, Object.keys(INVOICED_PASS_THROUGH)],
       );
       for (const charge of passing) {
@@ -898,6 +1046,81 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     return outcome.outcome;
   }
 
+  /**
+   * invoice.paid for one of our one-off bills (M-1, M-2): one billing_payments row and one invoice per provider payment id,
+   * whatever the order or the number of deliveries (webhook and reconcile share it). The invoice is the lines the bill was
+   * made with, so it lists what the provider took. A purchase is granted now; a pass-through bill marks its cost rows billed.
+   * A purchase that ended before its payment came is not granted, and ops is told to refund it.
+   */
+  async function applyBill({ ev }) {
+    const business = tenantId();
+    const settings = await settingsOf(db);
+    if (!complete(settings)) throw billingNotReady();
+    const out = await locked(async (t) => {
+      const [bill] = await t.query('SELECT * FROM billing_charges WHERE tenant_id = $1 AND provider_invoice_id = $2 FOR UPDATE', [business, ev.invoice?.id ?? '']);
+      if (!bill) return { outcome: 'unknown_bill' };
+      if (await seenPayment(t, ev.payment.id)) return { outcome: 'duplicate' };
+      const buyer = await buyerOf(t, settings);
+      const lines = bill.lines.map((l) => ({ ...l, periodStart: l.periodStart ?? null, periodEnd: l.periodEnd ?? null }));
+      const invoice = await issue(t, { sourceRef: `charge:${ev.payment.id}`, lines, settings, buyer, placeOfSupply: bill.place_of_supply || buyer.stateCode || settings.state_code });
+      await notePaymentMethod(t, { tenantId: business, fingerprint: ev.payment.methodMark });
+      await recordPayment(t, { s: { provider_subscription_id: null }, payment: { ...ev.payment, invoiceId: ev.invoice.id }, status: 'captured', invoiceId: invoice.id });
+      const paidTwice = bill.status === 'paid';
+      let endedUnpaid = false;
+      let granted = null;
+      if (!paidTwice) {
+        await t.query(`UPDATE billing_charges SET status = 'paid', provider_payment_id = $3, invoice_id = $4, paid_at = now() WHERE tenant_id = $1 AND id = $2`, [business, bill.id, ev.payment.id, invoice.id]);
+        if (bill.kind === 'item') {
+          granted = await grant(t, bill.item_id, { billedThrough: bill.period_end });
+          endedUnpaid = !granted;
+        } else {
+          await t.query('UPDATE pass_through_charges SET invoice_id = $3 WHERE tenant_id = $1 AND billing_charge_id = $2 AND invoice_id IS NULL', [business, bill.id, invoice.id]);
+        }
+      }
+      await writeAudit(t, { actor: 'billing', action: 'billing.bill_paid', target: `invoice:${invoice.id}`, details: { bill: Number(bill.id), kind: bill.kind, amountPaise: ev.payment.amountPaise ?? 0, invoice: invoice.number } });
+      const expected = Number(bill.amount_paise);
+      return {
+        outcome: 'processed', bill, invoiceId: invoice.id, granted, endedUnpaid, paidTwice,
+        mismatch: expected !== Number(ev.payment.amountPaise ?? 0) ? { expected, got: Number(ev.payment.amountPaise ?? 0) } : null,
+      };
+    });
+    if (out.outcome !== 'processed') return out.outcome;
+    if (out.endedUnpaid || out.paidTwice) {
+      await opsAlert(platformDb, {
+        tenantId: business, kind: out.paidTwice ? 'billing.bill_paid_twice' : 'billing.ended_item_paid', target: `invoice:${out.invoiceId}`, dedupeKey: `billing-bill-paid:${ev.payment.id}`,
+        message: out.paidTwice
+          ? `Bhava bill ${out.bill.id} was paid a second time (payment ${ev.payment.id}, invoice ${out.invoiceId}). Refund the second payment and issue a credit note.`
+          : `A business paid for an add-on that had already ended unpaid (bill ${out.bill.id}, payment ${ev.payment.id}, invoice ${out.invoiceId}). Refund it and issue a credit note, or grant it by hand.`,
+      });
+    }
+    if (out.mismatch) {
+      log.warn('billing.amount_mismatch', { tenantId: business, invoice: out.invoiceId, expected: out.mismatch.expected, got: out.mismatch.got });
+      await opsAlert(platformDb, { tenantId: business, kind: 'billing.amount_mismatch', message: `A Bhava bill payment of ${out.mismatch.got} paise does not match the ${out.mismatch.expected} paise its invoice lists (invoice ${out.invoiceId}). Check it and issue a credit note if needed.`, target: `invoice:${out.invoiceId}`, dedupeKey: `billing-mismatch:${out.invoiceId}` });
+    }
+    if (out.granted?.kind === 'pack') await Promise.resolve(ctx.compliance?.releaseDmLimit?.()).catch((err) => reportError(err, { msg: 'billing.release_dm_limit' }));
+    return 'processed';
+  }
+
+  /**
+   * An add-on purchase still unpaid when its pay window ran out (M-1): its bill is ended at the provider, and the line ends
+   * never granted. A bill the provider has paid in the meantime is left for its payment. -> true when it was ended
+   */
+  async function expireBill(id) {
+    return locked(async (t) => {
+      const [bill] = await t.query('SELECT * FROM billing_charges WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenantId(), id]);
+      if (!bill || bill.status !== 'open' || !bill.expires_at || new Date(bill.expires_at) > at()) return false;
+      if (!(await closeBill(t, bill))) return false;
+      if (bill.kind === 'item') {
+        const ended = await t.query(
+          `UPDATE subscription_items SET ends_at = GREATEST(starts_at, now()), provider_item_id = 'free:' || id WHERE tenant_id = $1 AND id = $2 AND granted_at IS NULL AND ends_at IS NULL RETURNING id`,
+          [tenantId(), bill.item_id],
+        );
+        if (ended.length) await writeAudit(t, { actor: 'billing', action: 'billing.items_ended', target: `item:${bill.item_id}`, details: { items: [Number(bill.item_id)], reason: 'unpaid' } });
+      }
+      return true;
+    });
+  }
+
   /** A failed charge, or the provider giving up: grace until grace_until, with the owner told (F-53). */
   async function applyFailure({ ev, eventAtMs, lastMs, halted = false }) {
     const settings = await settingsOf(db);
@@ -944,6 +1167,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     if (outcome === 'processed') {
       await endWithSubscription();
       await syncPlan(tenantId());
+      // Its pass-through costs so far are billed now, not left for a renewal that will never come (M-2).
+      await finalBill();
     }
     return outcome;
   }
@@ -1005,7 +1230,11 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     let moved = 0;
     for (const { tenant_id: business } of rows) {
       try {
-        if (await withTenant(business, () => syncPlan(business))) moved += 1;
+        if (await withTenant(business, () => syncPlan(business))) {
+          moved += 1;
+          // Moved to Free: its pass-through costs so far are billed now (M-2).
+          await withTenant(business, () => finalBill());
+        }
       } catch (err) {
         done.failed += 1;
         reportError(err, { msg: 'billing.fall_back_failed', tenantId: business });
@@ -1049,10 +1278,10 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
   }
 
   /**
-   * Queues what the next charge must carry, for every live subscription: each new add-on line not yet queued (the retry of a
-   * line whose provider answer was lost: always with its first key), each running monthly line once its period is within a
-   * day of renewing, and the last months' WhatsApp and AI costs at cost with their counts (F-114). Ended add-ons lose their
-   * feature. Safe to run any number of times.
+   * Queues what the next charge must carry, for every live subscription: each add-on line granted before M-1 and not yet
+   * queued (the retry of a line whose provider answer was lost: always with its first key), and each running monthly line once
+   * its period is within a day of renewing. Ended add-ons lose their feature. Then the monthly pass-through bills, for every
+   * business (passThroughBills, M-2). Safe to run any number of times.
    */
   async function renewals() {
     const settings = await settingsOf(platformDb);
@@ -1080,7 +1309,9 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
           const s = await subOf(db);
           const months = monthsOf(s.cycle);
           for (const item of await pendingEnded(db)) await dropPending(item, s);
-          const fresh = await db.query(`SELECT * FROM subscription_items WHERE tenant_id = $1 AND provider_item_id IS NULL AND billed_through IS NULL AND ends_at IS NULL ORDER BY id`, [tenantId()]);
+          // Lines granted before M-1 and not yet charged (bought before purchases were charged at once): their first charge still
+          // rides on the next renewal. A purchase made since is charged on its own bill and granted only once paid.
+          const fresh = await db.query(`SELECT * FROM subscription_items WHERE tenant_id = $1 AND provider_item_id IS NULL AND billed_through IS NULL AND ends_at IS NULL AND granted_at IS NOT NULL ORDER BY id`, [tenantId()]);
           for (const item of fresh) if (await queueItem(item, `item:${item.id}:first`, { settings, months })) done.queued += 1;
           const end = s.current_period_end ? new Date(s.current_period_end) : null;
           if (end && end - at() <= QUEUE_AHEAD_MS) {
@@ -1093,7 +1324,6 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
               [tenantId()],
             );
             for (const item of due) if (await queueItem(item, `item:${item.id}:${+end}`, { settings, months, since: new Date(+end - QUEUE_AHEAD_MS) })) done.queued += 1;
-            done.passThrough += await queuePassThrough(s, settings);
           }
         } catch (err) {
           done.failed += 1;
@@ -1101,61 +1331,116 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
         }
       });
     }
+    // Pass-through costs are billed on their own monthly bill, never on a renewal (M-2).
+    done.passThrough = await passThroughBills(done);
     return done;
   }
 
   /**
-   * The one writer of pass-through charges to the provider (F-114, 9.10). For every closed month (never this one, which is
-   * still counting): the WhatsApp and AI cost rows, written here from usage_months when the hourly usage job has not yet,
-   * and every invoice-billed row not yet queued (WhatsApp, AI, and courier charges of a seller billed monthly) are charged
-   * at the provider as one line per kind and month, and marked queued_at. Only queued rows go on the invoice (applyCharge),
-   * so the invoice lists exactly what the provider takes. The rows are claimed before the provider is asked and released
-   * if it fails, so the next run asks again with the same key, which the provider answers with the same line.
+   * The one writer of pass-through charges to the provider (F-114, 9.10; M-2, user decision 2026-11-30). WhatsApp, AI and
+   * monthly-billed courier costs are billed on a bill of their own, never on a subscription charge, so a business on a
+   * yearly plan, on Free, or whose subscription has ended is billed for them like any other:
+   *   monthly  once a month, everything not yet billed from closed months (never this month, which is still counting)
+   *   final    when a paid subscription ends (cancelled, moved to Free), everything not yet billed, this month so far too;
+   *            what this month counts after it goes on the next monthly bill (usageChargesSql keeps the rest apart)
+   * The rows are claimed for the bill (queued_at, billing_charge_id) in the same transaction that writes it, so a row is on
+   * one bill only, and the usage job no longer changes it. The bill is then made at the provider (openBill); a failure there
+   * leaves it open with no provider id, and the billing reconcile asks again with the same receipt. A total under the
+   * provider's least (MIN_BILL_PAISE) waits for the next bill. One monthly bill per business and month (charge_key pt:<month>).
+   * -> the bill's id, or null when nothing was billed
    */
-  async function queuePassThrough(s, settings) {
+  async function billPassThrough({ final = false } = {}) {
+    const settings = await settingsOf(db);
+    if (!complete(settings)) return null;
     const thisMonth = usageMonthOf(at());
-    await db.query(
-      `INSERT INTO pass_through_charges (tenant_id, kind, amount_paise, quantity, period, collected_by, source_ref)
-       SELECT tenant_id, CASE meter WHEN 'whatsapp_messages' THEN 'whatsapp' ELSE 'ai' END, cost_paise, used, month, 'invoice', 'usage:' || meter || ':' || to_char(month, 'YYYY-MM')
-       FROM usage_months WHERE tenant_id = $1 AND meter = ANY($2::text[]) AND month < $3::date AND cost_paise > 0
-       ON CONFLICT (tenant_id, kind, source_ref) DO UPDATE SET amount_paise = EXCLUDED.amount_paise, quantity = EXCLUDED.quantity
-         WHERE pass_through_charges.invoice_id IS NULL AND pass_through_charges.queued_at IS NULL
-           AND (pass_through_charges.amount_paise, pass_through_charges.quantity) IS DISTINCT FROM (EXCLUDED.amount_paise, EXCLUDED.quantity)`,
-      [tenantId(), Object.keys(PASS_THROUGH_METERS), thisMonth],
-    );
-    const buyer = await buyerOf(db, settings);
-    let count = 0;
-    const due = await db.query(
-      `SELECT kind, period, array_agg(id ORDER BY id) AS ids, max(id) AS last FROM pass_through_charges
-       WHERE tenant_id = $1 AND collected_by = 'invoice' AND invoice_id IS NULL AND queued_at IS NULL AND period < $2::date AND kind = ANY($3::text[]) AND amount_paise > 0
-       GROUP BY kind, period ORDER BY period, kind`,
-      [tenantId(), thisMonth, Object.keys(INVOICED_PASS_THROUGH)],
-    );
-    for (const group of due) {
-      const { kind } = group;
-      const month = day(group.period).slice(0, 7);
-      const claimed = await db.query(
-        `UPDATE pass_through_charges SET queued_at = now() WHERE tenant_id = $1 AND id = ANY($2::bigint[]) AND queued_at IS NULL AND invoice_id IS NULL RETURNING id, amount_paise, quantity`,
-        [tenantId(), group.ids.map(Number)],
+    const passThrough = createPassThrough({ db });
+    await passThrough.collect(previousMonth(thisMonth));
+    if (final) await passThrough.collect(thisMonth);
+    await db.query(usageChargesSql(final ? 'u.month <= $2::date' : 'u.month < $2::date'), [tenantId(), thisMonth]);
+    const made = await locked(async (t) => {
+      const rows = await t.query(
+        `SELECT id, kind, period, amount_paise, quantity FROM pass_through_charges
+         WHERE tenant_id = $1 AND collected_by = 'invoice' AND invoice_id IS NULL AND queued_at IS NULL AND kind = ANY($2::text[]) AND amount_paise > 0 AND (period < $3::date OR $4)
+         ORDER BY id FOR UPDATE`,
+        [tenantId(), Object.keys(INVOICED_PASS_THROUGH), thisMonth, final],
       );
-      if (!claimed.length) continue;
-      const gross = claimed.reduce((sum, r) => sum + Number(r.amount_paise), 0);
-      const quantity = claimed.reduce((sum, r) => sum + Number(r.quantity), 0);
-      const { name } = INVOICED_PASS_THROUGH[kind];
-      const line = taxedLine({ kind: 'pass_through', code: kind, description: name, grossPaise: gross, quantity, rateBp: settings.tax_rate_bp, sellerState: settings.state_code, placeOfSupply: buyer.stateCode || settings.state_code });
-      // WhatsApp and AI keep the key they always had (one per kind and month); a month's courier charges are named by their last row.
-      const key = kind === 'shipping' ? `pt:${tenantId()}:shipping:${month}:${group.last}` : `pt:${tenantId()}:${kind}:${month}`;
-      try {
-        // A closed month is charged only once it has closed, so no line for it can be older than the month's end (money-6).
-        const made = await provider().addCharge(s.provider_subscription_id, { name, amountPaise: line.totalPaise, quantity: 1, idempotencyKey: key, since: monthEnd(month) });
-        await db.query('UPDATE pass_through_charges SET provider_charge_id = $3 WHERE tenant_id = $1 AND id = ANY($2::bigint[])', [tenantId(), claimed.map((r) => Number(r.id)), made?.id ? String(made.id).slice(0, 80) : null]);
-      } catch (err) {
-        await db.query('UPDATE pass_through_charges SET queued_at = NULL WHERE tenant_id = $1 AND id = ANY($2::bigint[]) AND invoice_id IS NULL', [tenantId(), claimed.map((r) => Number(r.id))]);
-        throw err;
+      if (!rows.length) return null;
+      const buyer = await buyerOf(t, settings);
+      const placeOfSupply = buyer.stateCode || settings.state_code;
+      const groups = new Map();
+      for (const r of rows) {
+        const key = `${day(r.period)}|${r.kind}`;
+        const g = groups.get(key) ?? { kind: r.kind, month: day(r.period).slice(0, 7), amount: 0, quantity: 0 };
+        g.amount += Number(r.amount_paise);
+        g.quantity += Number(r.quantity);
+        groups.set(key, g);
       }
-      count += 1;
+      const lines = [...groups.keys()].sort().map((k) => groups.get(k)).map((g) => taxedLine({
+        kind: 'pass_through', code: g.kind, description: `${INVOICED_PASS_THROUGH[g.kind].label} at cost, ${g.month}`, sac: settings.sac,
+        quantity: g.quantity, unitPaise: 0, grossPaise: g.amount, rateBp: settings.tax_rate_bp, sellerState: settings.state_code, placeOfSupply,
+      }));
+      const total = totalsOf(lines).totalPaise;
+      if (total < MIN_BILL_PAISE) return null;
+      const key = final ? `pt-final:${rows[0].id}` : `pt:${thisMonth.slice(0, 7)}`;
+      const [bill] = await t.query(
+        `INSERT INTO billing_charges (tenant_id, kind, charge_key, amount_paise, lines, place_of_supply) VALUES ($1, 'pass_through', $2, $3, $4::jsonb, $5)
+         ON CONFLICT (tenant_id, charge_key) DO NOTHING RETURNING *`,
+        [tenantId(), key, total, JSON.stringify(lines), placeOfSupply],
+      );
+      // This month's bill is made already: what came in since waits for the next one.
+      if (!bill) return null;
+      await t.query('UPDATE pass_through_charges SET queued_at = now(), billing_charge_id = $3 WHERE tenant_id = $1 AND id = ANY($2::bigint[])', [tenantId(), rows.map((r) => Number(r.id)), bill.id]);
+      await writeAudit(t, { actor: 'billing', action: 'billing.pass_through_billed', target: `bill:${bill.id}`, details: { final, totalPaise: total, rows: rows.length } });
+      await tell(t, {
+        kind: 'billing.bill_due', key: `billing:bill:${bill.id}`, data: { billId: Number(bill.id), totalPaise: total },
+        message: `Your Bhava bill for WhatsApp, AI and courier costs (Rs ${(total / 100).toFixed(2)}) is ready. Pay it from the link Razorpay sent you.`,
+      });
+      return bill;
+    });
+    if (!made) return null;
+    try {
+      await openBill(made.id);
+    } catch (err) {
+      if (!(err instanceof ProviderError)) throw err;
+      log.warn('billing.bill_open_deferred', { bill: Number(made.id), kind: err.kind, delivery: err.delivery });
     }
-    return count;
+    return Number(made.id);
+  }
+
+  /**
+   * The final pass-through bill of a business whose paid subscription has ended (M-2). Never stops what called it: costs it
+   * could not bill now are still on the next monthly bill.
+   */
+  async function finalBill() {
+    try {
+      return await billPassThrough({ final: true });
+    } catch (err) {
+      reportError(err, { msg: 'billing.final_bill_failed', tenantId: tenantId() });
+      return null;
+    }
+  }
+
+  /** The monthly pass-through bills (M-2): every business with costs not yet billed from a closed month, on any plan. */
+  async function passThroughBills(done) {
+    const thisMonth = usageMonthOf(at());
+    const rows = await platformDb.query(
+      `SELECT DISTINCT x.tenant_id FROM (
+         SELECT tenant_id FROM pass_through_charges WHERE collected_by = 'invoice' AND invoice_id IS NULL AND queued_at IS NULL AND period < $1::date AND amount_paise > 0
+         UNION SELECT tenant_id FROM usage_months WHERE month = $2::date AND meter IN ('whatsapp_messages', 'ai_units') AND cost_paise > 0
+       ) x WHERE NOT EXISTS (SELECT 1 FROM billing_charges c WHERE c.tenant_id = x.tenant_id AND c.charge_key = $3)
+       ORDER BY x.tenant_id`,
+      [thisMonth, previousMonth(thisMonth), `pt:${thisMonth.slice(0, 7)}`],
+    );
+    let made = 0;
+    for (const { tenant_id: business } of rows) {
+      try {
+        if (await withTenant(business, () => billPassThrough())) made += 1;
+      } catch (err) {
+        done.failed += 1;
+        reportError(err, { msg: 'billing.pass_through_bill_failed', tenantId: business });
+      }
+    }
+    return made;
   }
 
   /**
@@ -1204,6 +1489,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
             await syncPlan(tenantId());
             // Owed until Razorpay has it ended; the billing reconcile tries again (M-6).
             await settleProviderCancel();
+            await finalBill();
           } else {
             done.suspended += 1;
             await syncStatus(tenantId());
@@ -1319,7 +1605,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
 
   return {
     plan, catalog, change, addItem, removeItem, invoices, issue, syncPlan, renewals, graceSweep, platform, settingsOf, complete, planByProviderId, lastApplied,
-    applyCharge, applyFailure, applyCancel, applyPeriod, settleProviderCancel, queueItem, holdSends, releaseSends, financialYearOf, buyerOf, sellerOf, at,
+    applyCharge, applyFailure, applyCancel, applyPeriod, settleProviderCancel, queueItem, applyBill, openBill, expireBill, billPassThrough, finalBill, passThroughBills, holdSends, releaseSends, financialYearOf, buyerOf, sellerOf, at,
     newRequestKey: () => crypto.randomUUID(),
   };
 }

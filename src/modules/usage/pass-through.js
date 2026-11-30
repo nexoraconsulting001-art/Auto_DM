@@ -3,10 +3,10 @@ import { monthBounds } from './meter.js';
 
 /**
  * Charges Bhava passes through at cost, with no markup (PRD 5.12, F-84, F-113, F-114): one pass_through_charges row per
- * source, which the billing track charges at the provider and puts on the invoice (collected_by 'invoice': billing's
- * queuePassThrough is the only writer to the provider, for closed months) or which the payout already took (collected_by
+ * source, which the billing track charges on its own monthly pass-through bill (collected_by 'invoice': billing's
+ * passThroughBills and finalBill are the only writers to the provider, M-2) or which the payout already took (collected_by
  * 'payout', shown on the settlement statement). (kind, source_ref) is unique per business, so running this again never
- * charges twice; a row may still change until billing queues it at the provider (queued_at), and never after.
+ * charges twice; a row may still change until a bill claims it (queued_at), and never after.
  *
  *   gateway_fee  one per payment on Bhava's default path (payments.mode 'managed'): the fee and its GST, from Phase 4's
  *                statement lines. Taken at payout.
@@ -17,6 +17,29 @@ import { monthBounds } from './meter.js';
  * A seller on its own Razorpay and own Shiprocket has no managed payment and no shipping_charge line, so no rows of those
  * kinds: it pays its providers directly (F-84).
  */
+/**
+ * Writes a business's WhatsApp and AI cost rows from usage_months for the months `where` picks (an SQL condition on u.month,
+ * with the business as $1 and a month as $2). A month's row changes with its counts until a bill claims it (queued_at); after
+ * that, what the month counts beyond the claimed rows goes on a new row of its own, 'usage:<meter>:<month>:<n>' (M-2: a final
+ * bill part way through a month, then more use in the same month), so nothing counted is ever billed twice or left out.
+ */
+export const usageChargesSql = (where) => `
+  INSERT INTO pass_through_charges (tenant_id, kind, amount_paise, quantity, period, collected_by, source_ref)
+  SELECT u.tenant_id, k.kind, GREATEST(0, u.cost_paise - f.amount), GREATEST(0, u.used - f.quantity), u.month, 'invoice',
+         'usage:' || u.meter || ':' || to_char(u.month, 'YYYY-MM') || CASE WHEN f.n = 0 THEN '' ELSE ':' || (f.n + 1) END
+  FROM usage_months u
+  CROSS JOIN LATERAL (SELECT CASE u.meter WHEN 'whatsapp_messages' THEN 'whatsapp' ELSE 'ai' END AS kind) k
+  CROSS JOIN LATERAL (
+    SELECT count(*)::int AS n, COALESCE(sum(p.amount_paise), 0) AS amount, COALESCE(sum(p.quantity), 0) AS quantity FROM pass_through_charges p
+    WHERE p.tenant_id = u.tenant_id AND p.kind = k.kind AND p.period = u.month AND p.collected_by = 'invoice' AND p.source_ref LIKE 'usage:%'
+      AND (p.queued_at IS NOT NULL OR p.invoice_id IS NOT NULL)
+  ) f
+  WHERE u.tenant_id = $1 AND (${where}) AND u.meter IN ('whatsapp_messages', 'ai_units') AND (u.used > f.quantity OR u.cost_paise > f.amount)
+  ON CONFLICT (tenant_id, kind, source_ref) DO UPDATE SET amount_paise = EXCLUDED.amount_paise, quantity = EXCLUDED.quantity
+    WHERE pass_through_charges.invoice_id IS NULL AND pass_through_charges.queued_at IS NULL
+      AND (pass_through_charges.amount_paise, pass_through_charges.quantity) IS DISTINCT FROM (EXCLUDED.amount_paise, EXCLUDED.quantity)
+  RETURNING id`;
+
 const PAYMENT_ID = `(CASE WHEN l.ref ~ '^payment:[0-9]{1,18}$' THEN substring(l.ref from 9)::bigint END)`;
 
 export function createPassThrough({ db }) {
@@ -46,15 +69,7 @@ export function createPassThrough({ db }) {
        RETURNING id`,
       [tid, start, end, month],
     );
-    const usage = await db.query(
-      `INSERT INTO pass_through_charges (tenant_id, kind, amount_paise, quantity, period, collected_by, source_ref)
-       SELECT tenant_id, CASE meter WHEN 'whatsapp_messages' THEN 'whatsapp' ELSE 'ai' END, cost_paise, used, month, 'invoice', 'usage:' || meter || ':' || to_char(month, 'YYYY-MM')
-       FROM usage_months WHERE tenant_id = $1 AND month = $2::date AND meter IN ('whatsapp_messages', 'ai_units') AND used > 0
-       ON CONFLICT (tenant_id, kind, source_ref) DO UPDATE SET amount_paise = EXCLUDED.amount_paise, quantity = EXCLUDED.quantity
-         WHERE pass_through_charges.invoice_id IS NULL AND pass_through_charges.queued_at IS NULL AND (pass_through_charges.amount_paise, pass_through_charges.quantity) IS DISTINCT FROM (EXCLUDED.amount_paise, EXCLUDED.quantity)
-       RETURNING id`,
-      [tid, month],
-    );
+    const usage = await db.query(usageChargesSql('u.month = $2::date'), [tid, month]);
     return fees.length + shipping.length + usage.length;
   }
 
