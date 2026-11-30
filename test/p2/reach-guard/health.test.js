@@ -240,13 +240,26 @@ test('history stops at 90 days and old call stats are purged', async () => {
   assert.equal((await w.db.platform.query('SELECT 1 FROM meta_call_stats')).length, 0);
 });
 
+// Reuse is for what is counted (call stats, reach, webhooks). What the stored connection alone says (token, expiry, scopes) is checked on every
+// read and shows at once (R7-COMP-4, e2e N-31), so this uses the error rate to show the 10 minutes.
 test('a score is reused for 10 minutes, then worked out again', async () => {
   const w = await world();
   await w.inside(() => w.guard.health());
-  await setToken(w, { expiresAt: new Date(w.clock.t + 10 * DAY) });
+  await record(w, [...pass(94), ...fail(6)]);
   assert.equal((await w.inside(() => w.guard.health())).score, 100);
   w.clock.t += 10 * 60_000;
-  assert.equal((await w.inside(() => w.guard.health())).score, 90);
+  const r = await w.inside(() => w.guard.health());
+  assert.equal(r.score, 85);
+  assert.deepEqual(codes(r), ['api_errors_5']);
+});
+
+test('a change in the stored connection is not hidden by a reused score', async () => {
+  const w = await world();
+  await w.inside(() => w.guard.health());
+  await setToken(w, { expiresAt: new Date(w.clock.t + 10 * DAY) });
+  const r = await w.inside(() => w.guard.health());
+  assert.equal(r.score, 90);
+  assert.deepEqual(codes(r), ['token_14d']);
 });
 
 test('a connected account with no analytics row yet still gets its checks, with nothing stored', async () => {
