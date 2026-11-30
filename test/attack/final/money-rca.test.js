@@ -3,6 +3,8 @@
 //   atk-money-2: a second attempt's own payment row captured after the sale (not only a second payment on the sale's row).
 //   atk-money-4: the gateway's own answer to our refund (not a webhook) names another amount.
 // Real app, real HTTP, the Razorpay simulator for the gateway.
+// M-1 (user decision 2026-11-30): a purchase is charged at once on its own provider bill, no longer queued as an add-on line
+// for the next renewal; the atk-money-1 test counts bills where it counted lines.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { item, openBilling } from '../../p7/billing/support.js';
@@ -20,7 +22,7 @@ async function gateway(world, method, path, body, headers = {}) {
   return json;
 }
 
-test('atk-money rca: the renewals job running while one add-on request is sent four times at once still queues one provider line', async (t) => {
+test('atk-money rca: the renewals job running while one add-on request is sent four times at once still makes one provider bill', async (t) => {
   const w = await openBilling(t);
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
@@ -33,11 +35,12 @@ test('atk-money rca: the renewals job running while one add-on request is sent f
   for (const a of answers) assert.ok(a.status === 201 || a.status === 200, `${a.status} ${a.text.slice(0, 200)}`);
   await w.billing.renewals();
   const s = await shop.sub();
-  const queued = (await w.rzp.get('/state')).addons.filter((a) => a.subscription_id === s.provider_subscription_id);
-  const [row] = await w.sql(`SELECT provider_item_id FROM subscription_items WHERE tenant_id = $1 AND addon_code = 'extra_seat'`, [shop.tenant.id]);
-  assert.equal(queued.length, 1, 'one line at the provider');
-  assert.equal(row.provider_item_id, queued[0].id, 'and it is the line Bhava knows');
-  const out = await shop.charge();
+  const queued = (await w.rzp.get('/state')).bills;
+  const [row] = await w.sql(`SELECT i.id, c.provider_invoice_id FROM subscription_items i JOIN billing_charges c ON c.item_id = i.id WHERE i.tenant_id = $1 AND i.addon_code = 'extra_seat'`, [shop.tenant.id]);
+  assert.equal(queued.length, 1, 'one bill at the provider');
+  assert.equal(row.provider_invoice_id, queued[0].id, 'and it is the bill Bhava knows');
+  assert.equal((await w.rzp.get('/state')).addons.filter((a) => a.subscription_id === s.provider_subscription_id).length, 0, 'nothing queued on the renewal');
+  const out = await shop.pay(row.id);
   const invoice = (await shop.invoices()).at(-1);
   assert.equal(out.payment.amount, Number(invoice.total_paise), 'the seller is charged what the invoice says');
 });
