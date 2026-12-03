@@ -695,3 +695,37 @@ test('N-38: a tick leases a business only when it is about to run it, so no leas
   assert.notEqual(other[0].tenant_id, one[0].tenant_id);
   assert.deepEqual(await w.poller.claim(NOW + 2 * HOUR, { businesses: 1 }), [], 'both are leased now');
 });
+
+test('the lanes of a tick claim one at a time, so one business never runs in two lanes at once', async (t) => {
+  const w = await world(t);
+  const first = await w.business();
+  const second = await w.business();
+  await w.enrol();
+  await first.only('story_list');
+  await second.only('story_list');
+  // Each claim is held a little on its way to the database, as a pooled Postgres holds it: claims in flight together would show here.
+  let inFlight = 0;
+  let peak = 0;
+  const platformDb = new Proxy(w.db.platform, {
+    get(target, key) {
+      if (key !== 'query') return Reflect.get(target, key, target);
+      return async (text, params) => {
+        if (!/SKIP LOCKED/.test(text)) return target.query(text, params);
+        peak = Math.max(peak, ++inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          return await target.query(text, params);
+        } finally {
+          inFlight -= 1;
+        }
+      };
+    },
+  });
+  const db = new Proxy(w.db, { get: (target, key) => (key === 'platform' ? platformDb : Reflect.get(target, key, target)) });
+  const asked = [];
+  const reader = (ig) => ({ storiesPage: async () => { asked.push(ig.igUserId); return { available: true, next: null, items: [] }; } });
+  const poller = createInsightsPoller({ db, repos: w.platform, meta: { client: { insightsFor: reader } }, compliance: w.compliance, platform: w.drivers, config: { complianceNow: () => w.clock.t } });
+  await poller.tick();
+  assert.equal(peak, 1, 'a second claim was in flight before the first had named its business');
+  assert.deepEqual(asked.sort(), [first.igUserId, second.igUserId].sort(), 'each business ran once');
+});

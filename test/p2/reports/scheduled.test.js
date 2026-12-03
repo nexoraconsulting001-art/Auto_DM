@@ -165,20 +165,23 @@ test('7.13: scheduled reports stop while the business is paused or closed, and a
   const shop = await w.addShop();
   const made = await schedule(shop, (await newView(shop)).id);
   await shop.json(`/scheduled-reports/${made.id}/recipients`, { method: 'POST', body: { email: 'paused@firm.example' } }, 201);
+  // This schedule's deliveries: on a Monday after 09:00 (or a 1st) the real clock also has the business's weekly (monthly) report due, which is
+  // not this schedule's and whose pausing periodic.test.js N-41 covers.
+  const sent = () => shop.deliveries('report_run_id IN (SELECT id FROM report_runs WHERE scheduled_report_id = $2)', [made.id]);
   for (const status of ['paused', 'closed', 'suspended']) {
     await shop.sql('UPDATE tenants SET status = $2 WHERE id = $1', [shop.tenantId, status]);
     await due(shop, made.id);
     await w.runJobs();
-    assert.deepEqual(await shop.deliveries(), [], status);
+    assert.deepEqual(await sent(), [], status);
   }
   await shop.sql(`UPDATE tenants SET status = 'active' WHERE id = $1`, [shop.tenantId]);
   await shop.sql(`UPDATE scheduled_reports SET next_run_at = now() - interval '3 days' WHERE id = $1`, [made.id]);
   await w.runJobs();
-  assert.deepEqual(await shop.deliveries(), [], 'Three days late is not sent');
+  assert.deepEqual(await sent(), [], 'Three days late is not sent');
   const [row] = await shop.sql('SELECT next_run_at FROM scheduled_reports WHERE id = $1', [made.id]);
   assert.ok(new Date(row.next_run_at) > new Date(), 'It is set for its next time instead');
   await shop.json(`/scheduled-reports/${made.id}`, { method: 'PATCH', body: { enabled: false } });
   await due(shop, made.id);
   await w.runJobs();
-  assert.deepEqual(await shop.deliveries(), [], 'A disabled schedule sends nothing');
+  assert.deepEqual(await sent(), [], 'A disabled schedule sends nothing');
 });

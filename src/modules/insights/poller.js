@@ -487,15 +487,29 @@ export function createInsightsPoller(ctx) {
       await enrolNew(at);
       await resumeBackfills(at);
       // BUSINESSES_AT_ONCE lanes; each claims the next business only when it is free to run it, up to CLAIM_LIMIT polls a tick.
+      // The lanes claim one at a time: two claims in flight at once would both miss the other's business in `running`, and SKIP LOCKED
+      // could then split one business's polls between two lanes (a denied account asked twice, stories-first and stop-on-failure lost).
       const running = new Set();
       let claimed = 0;
+      let turn = Promise.resolve();
+      const claimNext = () => {
+        const mine = turn.then(async () => {
+          if (claimed >= CLAIM_LIMIT) return [];
+          const polls = await claim(now(), { businesses: 1, except: [...running], limit: Math.min(CLAIM_PER_BUSINESS, CLAIM_LIMIT - claimed) });
+          if (polls.length) {
+            claimed += polls.length;
+            running.add(polls[0].tenant_id);
+          }
+          return polls;
+        });
+        turn = mine.catch(() => {});
+        return mine;
+      };
       const lane = async () => {
         while (claimed < CLAIM_LIMIT) {
-          const polls = await claim(now(), { businesses: 1, except: [...running], limit: Math.min(CLAIM_PER_BUSINESS, CLAIM_LIMIT - claimed) });
+          const polls = await claimNext();
           if (!polls.length) return;
-          claimed += polls.length;
           const tenantId = polls[0].tenant_id;
-          running.add(tenantId);
           try {
             await runBusiness(tenantId, polls);
           } finally {
