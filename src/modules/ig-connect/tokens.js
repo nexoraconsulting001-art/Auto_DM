@@ -1,6 +1,6 @@
 import { log, reportError } from '../../platform/log.js';
 import { withTenant } from '../../tenancy.js';
-import { DAY, REFRESH_MIN_AGE_MS, REFRESH_WITHIN_MS, expiryWarning, nextRefreshAt } from './rules.js';
+import { DAY, REFRESH_MIN_AGE_MS, REFRESH_WITHIN_MS, expiryWarning, nextRefreshAt, passedWarnings } from './rules.js';
 
 const REFRESH_LEASE_MS = 10 * 60_000;
 const ACTOR = 'system:token-keeper';
@@ -95,7 +95,7 @@ export function createTokenKeeper({ db, repos, meta, now = Date.now, batch = 200
     await forEachAccount(rows, async (row) => {
       const days = expiryWarning(row.token_expires_at, nowMs);
       if (!days) return null;
-      return (await repos.igAccounts.warnExpiry(row.ig_user_id, row.token_version, days)) ? 'warned' : null;
+      return (await repos.igAccounts.warnExpiry(row.ig_user_id, row.token_version, days, passedWarnings(days))) ? 'warned' : null;
     }, tally);
   }
 

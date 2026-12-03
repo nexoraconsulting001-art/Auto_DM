@@ -48,7 +48,13 @@ test('F-75: the web admin stays platform-branded and shows the seller\'s logo on
     expect(outside, `${href}: the seller's logo outside the workspace identity`).toBe(0);
     const html = await page.content();
     expect(html.toLowerCase(), `${href}: the seller's colour in the page`).not.toContain(SELLER_PRIMARY.toLowerCase());
-    expect(html, `${href}: the seller's font in the page`).not.toContain('Playfair');
+    // The store's own font is allowed inside the Looks preview box only (user decision 2026-11-30); everywhere else, Bhava's fonts.
+    const outsidePreview = await page.evaluate(() => {
+      const copy = document.documentElement.cloneNode(true);
+      copy.querySelectorAll('.p3-preview').forEach((box) => box.remove());
+      return copy.outerHTML;
+    });
+    expect(outsidePreview, `${href}: the seller's font outside the Looks preview box`).not.toContain('Playfair');
     const paintedInSellerColour = await page.locator('button, a, h1, h2').evaluateAll((elements, rgb) =>
       elements.filter((e) => [getComputedStyle(e).backgroundColor, getComputedStyle(e).color].includes(rgb)).length, SELLER_PRIMARY_RGB);
     expect(paintedInSellerColour, `${href}: elements in the seller's colour`).toBe(0);

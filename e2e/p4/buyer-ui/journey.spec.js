@@ -62,7 +62,9 @@ async function reelToBag(page) {
 test('a shopper from a reel pays by UPI, sees the order confirmed and follows the parcel to the door', async ({ page }) => {
   const { world, shop } = store;
   const phone = newPhone();
-  const outside = await standInGateway(page);
+  const screens = [];
+  // The shopper closes the payment screen for now (they will pay in their UPI app).
+  const outside = await standInGateway(page, { onOpen: async (orderId, options) => { screens.push(options); return 'close'; } });
   await reelToBag(page);
 
   await page.getByRole('link', { name: 'Checkout' }).click();
@@ -82,6 +84,11 @@ test('a shopper from a reel pays by UPI, sees the order confirmed and follows th
   await checkScreen(page, 'Checkout, filled in');
   await page.getByRole('button', { name: 'Place order' }).click();
 
+  // Placing an online order opens the payment screen at once, in the seller's name (276dfc1; user decision 2026-11-30). Closed
+  // unpaid, it lands on the order's own page, which waits for the payment.
+  await expect.poll(() => screens.length, { message: 'The payment screen never opened', timeout: 8000 }).toBe(1);
+  expect(screens[0].name).toBe(SHOP_NAME);
+  expect(JSON.stringify(screens[0])).not.toMatch(PLATFORM_NAME);
   await expect(page).toHaveURL(/\/order\/[A-Za-z0-9_-]+$/);
   await expect(page.getByRole('heading', { name: 'Waiting for payment' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Pay now' })).toBeVisible();
@@ -95,6 +102,7 @@ test('a shopper from a reel pays by UPI, sees the order confirmed and follows th
   // The shopper pays in their UPI app; the gateway tells the store by its signed webhook.
   const gatewayOrderId = await gatewayOrderOf(shop, order.order_number);
   expect(gatewayOrderId, 'The order has a payment waiting at the gateway').toBeTruthy();
+  expect(screens[0].order_id, 'The payment screen opened for this order').toBe(gatewayOrderId);
   await world.rzp.post('/pay', { orderId: gatewayOrderId, webhook: true });
   await shop.orderWhen(order.order_number, (o) => o.payment_status === 'paid');
   await page.reload();
@@ -183,9 +191,11 @@ test('"Pay now" on the order page opens the payment screen in the seller’s nam
   const phone = newPhone();
   const screens = [];
   await standInGateway(page, {
-    // The shopper approves the payment on the gateway's screen; the gateway hands the page its signed answer.
+    // Checkout opens the payment screen at once (276dfc1; user decision 2026-11-30); the shopper closes it there. From "Pay now"
+    // they approve the payment on the gateway's screen, and the gateway hands the page its signed answer.
     onOpen: async (orderId, options) => {
       screens.push(options);
+      if (screens.length === 1) return 'close';
       const paid = await world.rzp.post('/pay', { orderId });
       return { razorpay_payment_id: paid.payment.id, razorpay_order_id: orderId, razorpay_signature: paid.signature };
     },
@@ -196,14 +206,16 @@ test('"Pay now" on the order page opens the payment screen in the seller’s nam
   await page.getByRole('radio', { name: /UPI, card or netbanking/ }).check();
   await page.getByRole('checkbox', { name: /I accept the/ }).check();
   await page.getByRole('button', { name: 'Place order' }).click();
+  await expect.poll(() => screens.length, { message: 'Checkout never opened the payment screen', timeout: 8000 }).toBe(1);
   await expect(page.getByRole('heading', { name: 'Waiting for payment' })).toBeVisible();
 
   await page.getByRole('button', { name: 'Pay now' }).click();
   await expect(page.locator('[data-pay-error]'), 'Pay now answered with an error instead of opening the payment screen').toBeHidden();
-  await expect.poll(() => screens.length, { message: 'The payment screen never opened', timeout: 8000 }).toBe(1);
-  const [opened] = screens;
-  expect(opened.name).toBe(SHOP_NAME);
-  expect(JSON.stringify(opened)).not.toMatch(PLATFORM_NAME);
+  await expect.poll(() => screens.length, { message: 'The payment screen never opened from Pay now', timeout: 8000 }).toBe(2);
+  for (const opened of screens) {
+    expect(opened.name).toBe(SHOP_NAME);
+    expect(JSON.stringify(opened)).not.toMatch(PLATFORM_NAME);
+  }
   await expect(page.getByRole('heading', { name: 'Order confirmed' })).toBeVisible({ timeout: 10_000 });
   const [order] = await shop.orders();
   expect(order.payment_status).toBe('paid');

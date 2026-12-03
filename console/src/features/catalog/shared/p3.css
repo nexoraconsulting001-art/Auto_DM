@@ -353,6 +353,9 @@
   font-size: var(--text-caption);
   font-weight: 700;
 }
+.p3-preview-fonts {
+  font-size: var(--text-caption);
+}
 
 /* ---- Reel order ---- */
 .p3-seq-row {

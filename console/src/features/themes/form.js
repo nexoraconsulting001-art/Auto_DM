@@ -75,6 +75,19 @@ export function lookStyles(look) {
   };
 }
 
+/**
+ * The look's own fonts, for the preview box on the Looks screen and nowhere else in the console (F-75, user decision 2026-11-30):
+ * the rest of the console keeps Bhava's fonts. Only names that are plain words reach a style; the console's own font is the fallback.
+ */
+const fontFamily = (name, fallback) => (/^[A-Za-z0-9 ]{1,60}$/.test(String(name ?? '')) ? `"${name}", ${fallback}` : fallback);
+
+export function lookFonts(look) {
+  return {
+    heading: { fontFamily: fontFamily(look.headingFont, 'var(--font-display)') },
+    body: { fontFamily: fontFamily(look.bodyFont, 'var(--font-body)') },
+  };
+}
+
 /** The words a look shows: the seller's own where set, the preset's otherwise. */
 export function lookWords(look, own = {}) {
   const slots = look.slots ?? {};
