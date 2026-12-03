@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { MIGRATIONS_DIR, runMigrations } from '../src/db/index.js';
+import { migrationFiles } from '../src/db/migration-files.js';
 import { bindTenant, createRepos } from '../src/repos/index.js';
 import { NoTenantError, createTenantResolver } from '../src/tenancy.js';
 import { OWNER, REEL_ID, login, openTestDb, seedReel, setup, startApp } from './helpers.js';
@@ -27,7 +28,10 @@ test('migrations run once and are safe to run again', async () => {
   const db = await openTestDb();
   assert.deepEqual(await runMigrations(db), []);
   const rows = await db.platform.query('SELECT version FROM schema_migrations');
-  const expected = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).map((f) => f.slice(0, 3)).sort();
+  // Every .sql file is a migration with a 3- or 4-digit number (1000 on); the version is the number as written.
+  const sqlFiles = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql'));
+  const expected = migrationFiles(MIGRATIONS_DIR).map((m) => m.version).sort();
+  assert.equal(expected.length, sqlFiles.length, 'every .sql file in the migrations folder is a migration the runner reads');
   assert.deepEqual(rows.map((r) => r.version).sort(), expected);
   assert.ok(expected.includes('001') && expected.includes('002'));
 });
