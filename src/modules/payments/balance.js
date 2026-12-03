@@ -133,3 +133,47 @@ export function createBalance({ db }) {
     },
   };
 }
+
+/**
+ * The balance over a period [start, end), from the ledger alone: what it was when the period began, each movement in it,
+ * and what it was when it ended (the settlement statements show exactly this; M-4 follow-up R9-M4-F1). A movement belongs
+ * to the period by its place in the ledger: the period ends after the last row written before `end`, so every row is in
+ * exactly one period, even when two writers' created_at times cross a boundary out of ledger order, and the closing figure
+ * is always the opening figure plus the movements. -> { openingPaise, closingPaise, movementsPaise, movements }
+ */
+export async function balanceOver(runner, { start, end }) {
+  const rows = await runner.query(
+    `WITH cut AS (
+       SELECT COALESCE(max(id) FILTER (WHERE created_at < $2::timestamptz), 0) AS a, COALESCE(max(id) FILTER (WHERE created_at < $3::timestamptz), 0) AS b
+       FROM seller_balance_entries WHERE tenant_id = $1
+     )
+     SELECT e.id, e.kind, e.amount_paise, e.balance_after_paise, e.ref, e.order_id, e.created_at, o.order_number, e.id <= cut.a AS before
+     FROM seller_balance_entries e CROSS JOIN cut LEFT JOIN orders o ON o.tenant_id = e.tenant_id AND o.id = e.order_id
+     WHERE e.tenant_id = $1 AND e.id >= cut.a AND e.id <= cut.b AND e.id > 0
+     ORDER BY e.id`,
+    [tenantId(), start, end],
+  );
+  const opening = rows.find((r) => r.before);
+  const movements = rows.filter((r) => !r.before).map(toEntry);
+  const openingPaise = opening ? Number(opening.balance_after_paise) : 0;
+  const movementsPaise = movements.reduce((sum, m) => sum + m.amountPaise, 0);
+  const closingPaise = movements.length ? movements.at(-1).balanceAfterPaise : openingPaise;
+  // The ledger is a running sum written under one lock (post_seller_balance): anything else is a broken ledger, never shown.
+  if (closingPaise !== openingPaise + movementsPaise) throw new Error('The seller balance ledger does not add up for this period');
+  return { openingPaise, closingPaise, movementsPaise, movements };
+}
+
+/** A period's movements as a settlement statement keeps them (settlement_statements.balance_movements). */
+export const statementMovements = (movements) => movements.map((m) => ({
+  id: m.id, kind: m.kind, amountPaise: m.amountPaise, balanceAfterPaise: m.balanceAfterPaise, ref: m.ref, orderNumber: m.orderNumber, at: new Date(m.at).toISOString(),
+}));
+
+/** A statement's movements as the seller API returns them (SettlementStatement.balanceMovements). */
+export const toStatementMovement = (m) => ({
+  kind: m.kind, amountPaise: Number(m.amountPaise), balanceAfterPaise: Number(m.balanceAfterPaise), orderNumber: m.orderNumber ?? null, at: new Date(m.at).toISOString(),
+});
+
+/** What each movement is called on the seller's statement files (the console's own labels: orders/shared/labels.js BALANCE). */
+export const BALANCE_LABELS = Object.freeze({
+  refund_shortfall: 'Refund not covered by your transfer', late_reversal: 'Refund covered by your transfer later', transfer_deduction: 'Kept back from a payout',
+});

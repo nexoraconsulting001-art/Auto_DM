@@ -23,9 +23,8 @@ function Summary({ from, to }) {
               <Stat value={formatPaise(data.gatewayFeesPaise)} label="Gateway fees, at cost" />
               <Stat value={formatPaise(data.shippingChargesPaise)} label="Courier charges, at cost" />
               <Stat value={formatPaise(data.refundsPaise)} label="Refunds" />
-              {data.recoverablePaise > 0
-                ? <Stat value={formatPaise(data.recoverablePaise)} label="To recover from you" />
-                : <Stat value={formatPaise(data.payablePaise)} label="Paid to you" />}
+              {/* What is owed is shown once, on the balance below (M-4): never worked out again from these dates' lines. */}
+              <Stat value={formatPaise(data.payablePaise)} label="Paid to you" />
               <Stat value={String(data.inReview)} label="Lines in review" />
             </div>
             <p className="field-hint">Bhava takes no commission on sales. {data.from && data.to ? `From ${data.from} to ${data.to}.` : ''}</p>

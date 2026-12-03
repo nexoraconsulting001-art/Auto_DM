@@ -1,5 +1,6 @@
 import { tenantId } from '../../tenancy.js';
 import { pageOfFetched, readCursor } from '../admin-api/paging.js';
+import { balanceOver } from './balance.js';
 
 /**
  * The seller's settlement statement (PRD 9.6) and an order's payments, as the console reads them. Every charge is shown at
@@ -62,9 +63,13 @@ export function createStatement({ db }) {
       const shipping = ship?.charge_billing === 'monthly' ? 0 : -of('shipping_charge');
       const refunds = -of('refund');
       const net = sales - fees - shipping - refunds + of('adjustment');
+      // What the seller owes is its balance with Bhava (M-4, R9-M4-F1), as the ledger stood at the end of these dates: never
+      // the dates' own lines netted (a refund of an earlier sale would read as owing the whole refund, and the same debt twice).
+      const until = new Date(Date.parse(`${end}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      const balance = await balanceOver(db, { start, end: until });
       return {
         from: start, to: end, salesPaise: Math.max(0, sales), gatewayFeesPaise: Math.max(0, fees), shippingChargesPaise: Math.max(0, shipping), refundsPaise: Math.max(0, refunds),
-        payablePaise: Math.max(0, net), recoverablePaise: Math.max(0, -net), inReview: rows.reduce((n, r) => n + Number(r.review), 0),
+        payablePaise: Math.max(0, net), recoverablePaise: Math.max(0, -balance.closingPaise), inReview: rows.reduce((n, r) => n + Number(r.review), 0),
       };
     },
   };
