@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import { CUSTOMER, addOrder, addProduct } from '../../p0/spec-p0/support.js';
-import { DAY, HOUR, addP2Shop, atClock, fileAt, lastFirstOfMonthAt, lastWeekdayAt, need, parseCsv, shopper, unique, useP2World, waitForFile } from './support.js';
+import { DAY, HOUR, addP2Shop, atClock, fileAt, lastFirstOfMonthAt, lastWeekdayAt, need, noReportDueAt, parseCsv, shopper, unique, useP2World, waitForFile } from './support.js';
 
 const world = useP2World();
 const IST = { timeZone: 'Asia/Kolkata' };
@@ -203,6 +203,9 @@ test('N-40: the week-on-week figures come from the cache: no call to Meta', asyn
 test('N-40: the top 3 media are listed, and a fourth isn\'t', async (t) => {
   const shop = await addP2Shop(world, IST);
   const prefix = `top${unique()}`;
+  // Seeding runs the worker; on a Monday after 09:00 the real clock would send this week's report then, before the media are in.
+  const back = atClock(noReportDueAt());
+  t.after(back);
   for (let i = 1; i <= 4; i++) await shop.seedMedia({ mediaId: `${prefix}-rank-${i}`, kind: 'reel', postedAgoMs: 3 * DAY, caption: `Caption-number-${i}`, latest: { views: i * 1000 } });
   await at(t, mondayAt(9, 5), shop);
   const [mail] = await emails(shop);

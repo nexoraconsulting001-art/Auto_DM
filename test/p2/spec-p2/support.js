@@ -17,6 +17,7 @@ import { after, before } from 'node:test';
 import { config as baseConfig } from '../../../src/config.js';
 import { ROLLUP_STORES, TRAFFIC_PATHS, VISITOR_COOKIE } from '../../../src/contracts/analytics.js';
 import { createInstagram } from '../../../src/instagram.js';
+import { monthlyDue, weeklyDue } from '../../../src/modules/reports/clock.js';
 import { createAnalytics } from '../../../src/platform/analytics.js';
 import { createConsent } from '../../../src/platform/consent.js';
 import { createPlatform } from '../../../src/platform/index.js';
@@ -112,6 +113,18 @@ export function lastFirstOfMonthAt({ hour, minute = 0, second = 0, offsetMs = IS
     if (month < 0) { month = 11; year -= 1; }
     at = RealDate.UTC(year, month, 1, hour, minute, second) - offsetMs;
   }
+  return at;
+}
+
+/**
+ * The most recent past moment, with an hour to spare after it, when no weekly or monthly report is due in these time zones. On a Monday after
+ * 09:00 (or a 1st) the real clock is inside the report window, so a worker run during a test's set-up would send that report before the test's
+ * data is in: such a test sets its data up at this moment and only then moves the clock to the report.
+ */
+export function noReportDueAt(timeZones = ['Asia/Kolkata', 'UTC']) {
+  const quiet = (at) => timeZones.every((zone) => !weeklyDue(at, zone) && !monthlyDue(at, zone));
+  let at = RealDate.now() - MINUTE - HOUR;
+  while (!quiet(at) || !quiet(at + HOUR)) at -= HOUR;
   return at;
 }
 
