@@ -22,6 +22,14 @@ test.afterAll(async () => {
 
 const field = (page, name) => page.getByLabel(name, { exact: true });
 
+// The router changes the address before React has drawn the next screen, so for a moment the address is the import's while
+// Import products, whose Recent imports carry their own 'Finished' badges, is still on screen. An import's status is read
+// only once its own page, headed with its source, is the one showing.
+async function importPage(page, source) {
+  await expect(page).toHaveURL(/\/admin\/imports\/\d+$/);
+  await expect(page.getByRole('heading', { name: source, exact: true })).toBeVisible();
+}
+
 test('K-01, K-02, K-03: a product is added by hand with sizes, its MRP can\'t be below its price, and the catalog shows it with its discount', async ({ page }) => {
   const problems = watch(page, world);
   await open(page, world, shop.owner, '/catalog/new');
@@ -125,7 +133,7 @@ test('8.6: more than 25 links are refused before anything is sent, and pasted li
 
   await links.fill('https://shop.example/products/bulk-one\nhttps://shop.example/products/bulk-two\nhttps://shop.example/');
   await page.getByRole('button', { name: 'Import these links' }).click();
-  await expect(page).toHaveURL(/\/admin\/imports\/\d+$/);
+  await importPage(page, '3 links');
   await expect(page.getByText('Finished', { exact: true })).toBeVisible({ timeout: 90_000 });
   const items = page.getByRole('list', { name: 'Products in this import' });
   await expect(items.getByRole('listitem')).toHaveCount(3);
@@ -149,7 +157,7 @@ test('8.6: a CSV file is uploaded from the phone and each row gets a result', as
   await expect(page.getByText('products.csv')).toBeVisible();
   await expectHealthy(page);
   await page.getByRole('button', { name: 'Import this file' }).click();
-  await expect(page).toHaveURL(/\/admin\/imports\/\d+$/);
+  await importPage(page, 'products.csv');
   await expect(page.getByText('Finished', { exact: true })).toBeVisible({ timeout: 90_000 });
   await expect(page.getByRole('list', { name: 'Products in this import' }).getByRole('listitem')).toHaveCount(2);
   expect((await shop.products()).find((product) => product.name === 'CSV kettle')?.pricePaise).toBe(129900);
@@ -161,7 +169,7 @@ test('8.5: a Shopify store is imported from its address, and the import\'s page 
   await open(page, world, shop.owner, '/imports?way=shopify');
   await field(page, 'Store address').fill('plants.example');
   await page.getByRole('button', { name: 'Import this store' }).click();
-  await expect(page).toHaveURL(/\/admin\/imports\/\d+$/);
+  await importPage(page, 'plants.example');
   await expect(page.getByText('Finished', { exact: true })).toBeVisible({ timeout: 110_000 });
   await expect(page.getByRole('list', { name: 'Products in this import' }).getByRole('listitem')).toHaveCount(6);
   expect((await shop.products('source=shopify')).length).toBe(6);
