@@ -27,10 +27,18 @@ import { cleanBillingEvent } from './webhooks.js';
  * by the next run that still finds the disagreement (after billing_not_ready is cleared, say). Every event found is told to
  * Bhava's team: each one is a webhook we missed.
  *
+ * One-off bills (billing_charges: an add-on charged when bought, the pass-through bills; M-1, M-2) are read back the same
+ * way: an open bill Razorpay holds paid, with a payment we have not recorded, becomes invoice.paid under
+ * reconcile:bill_paid:<payment id> and is applied by applyBill like the webhook (once per payment id). A bill whose answer
+ * from Razorpay was lost is made again with the same receipt (openBill). An add-on purchase still unpaid after its pay window
+ * is ended there and here (expireBill), so it can no longer be paid and is never granted. A pass-through bill still unpaid
+ * after billing_settings.grace_days is told to ops.
+ *
  * Each run also settles every Razorpay cancel Bhava still owes (provider_cancel_pending, M-6: a subscription ended here
  * after grace whose cancel call failed), so an ended subscription does not go on charging; one still owed is told to ops.
  */
 const PAID_INVOICES_READ = 10;
+const DAY = 86_400_000;
 const ENDED = new Set(['cancelled', 'completed', 'expired']);
 
 export function createBillingReconcile(ctx, service, webhooks) {
@@ -96,28 +104,70 @@ export function createBillingReconcile(ctx, service, webhooks) {
     return owed;
   }
 
-  /** One run over every due subscription. -> { checked, stored, failed, cancelsOwed } */
+  /** Stores one event read from Razorpay for the billing drain; each find is told to ops. -> whether it was stored */
+  async function keep({ eventId, body }, { tenantId, what }) {
+    const row = await webhooks.store(eventId, cleanBillingEvent(body), { redrive: true });
+    if (!row) return false;
+    log.warn('billing.reconcile_missed', { tenantId, event: body.event, row: Number(row.id) });
+    metrics?.inc?.('billing_reconcile_missed_total', { event: body.event });
+    await opsAlert(platformDb, {
+      tenantId, kind: 'billing.reconcile_missed', severity: 'warning', target: `webhook:${row.id}`, dedupeKey: `billing-reconcile:${eventId}`,
+      message: `Razorpay showed a ${body.event} for ${what} that no webhook had brought in. It was put through billing (event ${row.id}).`,
+    });
+    return true;
+  }
+
+  /** Every open one-off bill: made at Razorpay if its answer was lost, its payment applied if no webhook brought it, ended unpaid after its window. */
+  async function bills(done) {
+    const [settings] = await platformDb.query('SELECT grace_days FROM billing_settings LIMIT 1');
+    const open = await platformDb.query(`SELECT id, tenant_id, kind, provider_invoice_id, expires_at, created_at FROM billing_charges WHERE status = 'open' ORDER BY tenant_id, id`);
+    for (const bill of open) {
+      const business = Number(bill.tenant_id);
+      done.bills += 1;
+      try {
+        if (!bill.provider_invoice_id) {
+          await withTenant(business, () => service.openBill(Number(bill.id)));
+        } else {
+          const entity = await provider().billEntity(bill.provider_invoice_id);
+          if (entity?.id === bill.provider_invoice_id && entity.status === 'paid' && entity.payment_id && !(await recorded(business, entity.payment_id))) {
+            const payment = await provider().fetchPayment(entity.payment_id);
+            if (payment?.status === 'captured') {
+              const body = { event: 'invoice.paid', created_at: payment.created_at, payload: { invoice: { entity }, payment: { entity: payment } } };
+              if (await keep({ eventId: `reconcile:bill_paid:${payment.id}`, body }, { tenantId: business, what: `bill ${bill.provider_invoice_id}` })) done.stored += 1;
+              continue;
+            }
+          }
+        }
+        if (bill.expires_at && new Date(bill.expires_at) <= service.at()) {
+          if (await withTenant(business, () => service.expireBill(Number(bill.id)))) done.billsEnded += 1;
+        } else if (bill.kind === 'pass_through' && +service.at() - +new Date(bill.created_at) > Number(settings?.grace_days ?? 7) * DAY) {
+          await opsAlert(platformDb, {
+            tenantId: business, kind: 'billing.bill_unpaid', target: `bill:${bill.id}`, dedupeKey: `billing-bill-unpaid:${bill.id}`,
+            message: `Bhava's pass-through bill ${bill.id} (Razorpay ${bill.provider_invoice_id ?? 'not made yet'}) is still unpaid after ${settings?.grace_days ?? 7} days.`,
+          });
+        }
+      } catch (err) {
+        done.failed += 1;
+        reportError(err, { msg: 'billing.reconcile_bill_failed', tenantId: business, bill: Number(bill.id) });
+      }
+    }
+  }
+
+  /** One run over every due subscription and every open bill. -> { checked, stored, failed, cancelsOwed, bills, billsEnded } */
   async function run() {
-    const done = { checked: 0, stored: 0, failed: 0, cancelsOwed: await settleCancels() };
+    const done = { checked: 0, stored: 0, failed: 0, cancelsOwed: await settleCancels(), bills: 0, billsEnded: 0 };
     for (const s of await due()) {
       done.checked += 1;
       try {
-        for (const { eventId, body } of await missed(s)) {
-          const row = await webhooks.store(eventId, cleanBillingEvent(body), { redrive: true });
-          if (!row) continue;
-          done.stored += 1;
-          log.warn('billing.reconcile_missed', { tenantId: Number(s.tenant_id), event: body.event, row: Number(row.id) });
-          metrics?.inc?.('billing_reconcile_missed_total', { event: body.event });
-          await opsAlert(platformDb, {
-            tenantId: Number(s.tenant_id), kind: 'billing.reconcile_missed', severity: 'warning', target: `webhook:${row.id}`, dedupeKey: `billing-reconcile:${eventId}`,
-            message: `Razorpay showed a ${body.event} for subscription ${s.provider_subscription_id} that no webhook had brought in. It was put through billing (event ${row.id}).`,
-          });
+        for (const found of await missed(s)) {
+          if (await keep(found, { tenantId: Number(s.tenant_id), what: `subscription ${s.provider_subscription_id}` })) done.stored += 1;
         }
       } catch (err) {
         done.failed += 1;
         reportError(err, { msg: 'billing.reconcile_failed', tenantId: Number(s.tenant_id) });
       }
     }
+    await bills(done);
     if (done.stored) await webhooks.drain();
     return done;
   }

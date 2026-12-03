@@ -53,36 +53,35 @@ test('money-6: the repeat check reads only add-ons made since the line was first
   assert.equal(await listed() - before, 3);
 });
 
+// M-1, M-2 (user decision 2026-11-30): a new item and a month of pass-through costs are charged on their own one-off bill,
+// whose repeat check is one lookup by its own receipt; only a renewal line is still an add-on found in the account's list.
 test('money-6: billing bounds every repeat check: a new item, its renewal and a closed month of pass-through costs', async (t) => {
   const { item, openBilling } = await import('../../p7/billing/support.js');
   const w = await openBilling(t);
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const searches = async () => (await w.rzp.get('/calls')).calls.filter((c) => c.method === 'GET' && String(c.path).startsWith('/v1/addons'));
+  const receiptChecks = async () => (await w.rzp.get('/calls')).calls.filter((c) => c.method === 'GET' && c.path === '/v1/invoices' && c.query.receipt);
   await w.rzp.delete('/calls');
   const res = await shop.api('POST', '/billing/items', item('reel_management'));
   assert.equal(res.status, 201, res.text);
-  const row = await w.one('SELECT created_at FROM subscription_items WHERE id = $1', [res.json.item.id]);
-  let seen = await searches();
-  assert.ok(seen.length >= 1, 'the repeat check ran');
-  for (const c of seen) {
-    assert.ok(c.query.from, 'bounded by from');
-    assert.ok(Number(c.query.from) * 1000 <= +new Date(row.created_at) && Number(c.query.from) * 1000 >= +new Date(row.created_at) - 2 * DAY, 'from the item\'s first attempt, less a day');
-  }
+  assert.equal((await receiptChecks()).length, 1, 'the repeat check ran, by the bill\'s own receipt');
+  assert.equal((await searches()).length, 0, 'the account\'s list is not read for it');
 
-  // Last month's WhatsApp cost, charged with the next renewal: no older than the month's close.
+  // Last month's WhatsApp cost, on its own bill.
   await shop.in(() => w.app.db.query(`INSERT INTO usage_events (tenant_id, meter, quantity, cost_paise, idempotency_key, occurred_at) VALUES ($1, 'whatsapp_messages', 2000, 157000, 'wa:last', date_trunc('month', now()) - interval '10 days')`, [shop.tenant.id]));
-  // The item is charged with the next charge, then comes up for renewal with the period after.
-  await shop.charge();
+  // The item is paid for when bought, then comes up for renewal with the period after.
+  await shop.pay(res.json.item.id);
   await w.sql(`UPDATE subscriptions SET current_period_end = now() + interval '1 hour' WHERE tenant_id = $1`, [shop.tenant.id]);
   await w.sql(`UPDATE subscription_items i SET billed_through = s.current_period_end, provider_item_id = NULL FROM subscriptions s WHERE i.id = $1 AND s.id = i.subscription_id`, [res.json.item.id]);
   await w.rzp.delete('/calls');
   const done = await w.billing.renewals();
   assert.ok(done.passThrough >= 1 && done.queued >= 1, JSON.stringify(done));
-  seen = await searches();
-  assert.ok(seen.length >= 2, 'the renewal line and the pass-through line were both checked');
+  const seen = await searches();
+  assert.ok(seen.length >= 1, 'the renewal line was checked');
   for (const c of seen) {
     assert.ok(c.query.from, 'bounded by from');
     assert.ok(Date.now() - Number(c.query.from) * 1000 <= 45 * DAY, 'not the whole account history');
   }
+  assert.equal((await receiptChecks()).length, 1, 'the pass-through bill was checked by its receipt');
 });

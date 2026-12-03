@@ -1,17 +1,17 @@
 // money-10 (the same cause, at the other end of the subscription): an add-on is paid for by the subscription that charges
 // it. When that subscription ends (moved to Free at the period end, cancelled, or ended after grace), nothing will charge
 // the add-on again, so what it brings must end with what was paid for, not run on for free on the Free plan.
+// M-1 (user decision 2026-11-30): an add-on is paid for when bought (its own bill), no longer with the next subscription
+// charge, so these tests buy and pay where they bought and charged. What they assert about ends and features is unchanged.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { item, openBilling } from '../../p7/billing/support.js';
+import { openBilling } from '../../p7/billing/support.js';
 
 test('money-10: a paid add-on ends with the subscription that paid for it; its feature is not kept on Free', async (t) => {
   const w = await openBilling(t);
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
-  const bought = await shop.api('POST', '/billing/items', item('whatsapp'));
-  assert.equal(bought.status, 201, bought.text);
-  await shop.charge(); // the add-on is paid for with this charge
+  const bought = await shop.buy('whatsapp'); // the add-on is paid for when bought
   const paid = await w.one('SELECT billed_through FROM subscription_items WHERE id = $1', [bought.json.item.id]);
   assert.ok(paid.billed_through, 'charged');
   const feature = () => w.one(`SELECT enabled FROM tenant_features WHERE tenant_id = $1 AND feature = 'whatsapp_automation'`, [shop.tenant.id]);
@@ -36,11 +36,10 @@ test('money-10: cancelled mid-period, a paid add-on runs to the end of the paid 
   const w = await openBilling(t);
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
-  const wa = await shop.api('POST', '/billing/items', item('whatsapp'));
-  const form = await shop.api('POST', '/billing/items', item('lead_form'));
+  const wa = await shop.buy('whatsapp');
+  const form = await shop.buy('lead_form');
   assert.equal(wa.status, 201, wa.text);
   assert.equal(form.status, 201, form.text);
-  await shop.charge();
   const feature = async (name) => (await w.one(`SELECT enabled FROM tenant_features WHERE tenant_id = $1 AND feature = $2`, [shop.tenant.id, name]))?.enabled === true;
 
   const s = await shop.sub();

@@ -1,5 +1,8 @@
 // Final attack on Bhava's own billing: add-ons bought twice at once, hostile quantities, a charge replayed under new event
 // ids, and items removed twice at once. Real app, real HTTP, the Razorpay simulator for the provider.
+// M-1 (user decision 2026-11-30): a purchase is charged at once on its own provider bill (no longer an add-on on the next
+// renewal), and a one-only add-on asked for again while its bill is unpaid answers that same purchase and bill. The tests
+// count provider bills where they counted add-on lines; one item and one charge is asserted as before.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -10,17 +13,27 @@ const providerAddons = async (w, shop) => {
   const s = await shop.sub();
   return (await w.rzp.get('/state')).addons.filter((a) => a.subscription_id === s.provider_subscription_id);
 };
+/** The provider's one-off bills for this business's purchases. */
+const providerBills = async (w, shop) => {
+  const mine = new Set((await shop.bills()).map((b) => b.provider_invoice_id));
+  return (await w.rzp.get('/state')).bills.filter((b) => mine.has(b.id));
+};
 
 test('atk-money billing: six purchases of a one-only add-on at once, each with its own key, make one item and one provider charge', async (t) => {
   const w = await openBilling(t);
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const answers = await Promise.all(Array.from({ length: 6 }, () => shop.api('POST', '/billing/items', item('reel_management'))));
-  const statuses = answers.map((a) => a.status).sort();
-  assert.deepEqual(statuses, [201, 409, 409, 409, 409, 409], answers.map((a) => `${a.status} ${a.text.slice(0, 120)}`).join(' | '));
+  assert.deepEqual(answers.map((a) => a.status), [201, 201, 201, 201, 201, 201], answers.map((a) => `${a.status} ${a.text.slice(0, 120)}`).join(' | '));
+  assert.equal(new Set(answers.map((a) => a.json.item.id)).size, 1, 'every answer is the one purchase');
+  assert.equal(new Set(answers.map((a) => a.json.checkoutUrl)).size, 1, 'and its one bill');
   const rows = await w.sql(`SELECT * FROM subscription_items WHERE tenant_id = $1 AND addon_code = 'reel_management'`, [shop.tenant.id]);
   assert.equal(rows.length, 1);
-  assert.equal((await providerAddons(w, shop)).length, 1, 'charged once at the next renewal');
+  assert.equal((await providerBills(w, shop)).length, 1, 'charged once');
+  // Paid, it is had: one more is refused.
+  await shop.pay(rows[0].id);
+  const more = await shop.api('POST', '/billing/items', item('reel_management'));
+  assert.equal(more.status, 409, more.text);
 });
 
 test('atk-money billing: one request key sent six times at once is one item and one provider charge', async (t) => {
@@ -33,9 +46,9 @@ test('atk-money billing: one request key sent six times at once is one item and 
   assert.equal(new Set(answers.map((a) => a.json.item.id)).size, 1, 'every answer is the same item');
   const rows = await w.sql(`SELECT * FROM subscription_items WHERE tenant_id = $1 AND addon_code = 'extra_seat'`, [shop.tenant.id]);
   assert.equal(rows.length, 1);
-  const queued = await providerAddons(w, shop);
-  // The next renewal charges what the provider holds: it must be what Bhava's invoice for it lists.
-  const out = await shop.charge();
+  const queued = await providerBills(w, shop);
+  // Paying the bill charges what the provider holds: it must be what Bhava's invoice for it lists.
+  const out = await shop.pay(rows[0].id);
   const invoice = (await shop.invoices()).at(-1);
   assert.deepEqual(
     { providerLines: queued.length, charged: out.payment.amount },
@@ -112,11 +125,13 @@ test('atk-money billing: another business cannot remove, or learn about, this bu
   const other = await w.business({ state: '29' });
   await shop.subscribe('t1');
   await other.subscribe('t1');
-  const added = await shop.api('POST', '/billing/items', item('extra_seat'));
+  const added = await shop.buy('extra_seat');
   assert.equal(added.status, 201, added.text);
   const res = await other.api('DELETE', `/billing/items/${added.json.item.id}`);
   assert.equal(res.status, 404, res.text);
-  const [row] = await w.sql('SELECT ends_at FROM subscription_items WHERE id = $1', [added.json.item.id]);
+  const [row] = await w.sql('SELECT ends_at, granted_at FROM subscription_items WHERE id = $1', [added.json.item.id]);
   assert.equal(row.ends_at, null, 'still running');
-  assert.equal((await providerAddons(w, shop)).length, 1);
+  assert.ok(row.granted_at);
+  assert.deepEqual((await shop.bills()).map((b) => b.status), ['paid']);
+  assert.deepEqual((await providerBills(w, shop)).map((b) => b.status), ['paid']);
 });

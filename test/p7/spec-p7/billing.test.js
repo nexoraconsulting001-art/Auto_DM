@@ -7,7 +7,19 @@ import { taxFor } from '../../../src/contracts/billing.js';
 import {
   BILLING_SECRET, billingHook, change, charge, chargedEntities, invoicesOf, issueInvoice, json, key, linesOf, need, one, paymentsOf, planOf, refusal, setSetting, shopOn, sql,
   subscribe, subscriptionOf, tenantStatus, unique, useBillingWorld, authorize, ownGateway, hit, setDmUsed, DAY, pause, buyer, addStaff, consoleUser, opCall, clearFaults,
+  buyItem,
 } from './support.js';
+
+// M-1, M-2 (user decision 2026-11-30): an add-on, pack or setup is charged when bought, on its own bill and its own invoice, and
+// granted once paid; WhatsApp and AI costs are charged on their own monthly bill. The F-81, F-84, F-85, F-114 and F-116 tests
+// buy and pay (or pay the monthly bill) where they bought and waited for the next renewal; their assertions on lines, prices,
+// counts and features are unchanged.
+/** The lines of every invoice after the plan's first one. */
+const linesAfterPlan = async (world, shop) => {
+  const lines = [];
+  for (const invoice of (await invoicesOf(world, shop)).slice(1)) lines.push(...(await linesOf(world, invoice.id)));
+  return lines;
+};
 
 const world = useBillingWorld();
 const line = (product, qty = 1) => ({ productId: product.id, variantId: null, qty });
@@ -380,7 +392,7 @@ test('F-33: a downgrade waits for the end of the period and a second one replace
 test('F-81: 6,000 DMs on tier 1 with one pack: 5,000 included plus 1,000 from the pack, and the invoice shows 1 pack at 299 rupees', async () => {
   const shop = await freeShop();
   await subscribe(world, shop, 't1');
-  need(await shop.send('POST', '/billing/items', { code: 'dm_pack', quantity: 1, requestKey: key() }), 201, 'Buying a pack');
+  await buyItem(world, shop, { code: 'dm_pack', quantity: 1, requestKey: key() }, 'Buying a pack');
   await setDmUsed(world, shop, 6000);
   await sql(world, `UPDATE usage_months SET included = 5000 WHERE tenant_id = $1 AND meter = 'dms'`, [shop.tenantId]);
   const meter = json(need(await shop.send('GET', '/billing/usage'), 200, 'Usage')).meters.find((m) => m.meter === 'dms');
@@ -390,10 +402,9 @@ test('F-81: 6,000 DMs on tier 1 with one pack: 5,000 included plus 1,000 from th
   assert.equal(meter.allowance, 15_000);
   assert.equal(meter.left, 9000);
   assert.equal(meter.over, false);
-  await charge(world, shop);
-  // The next invoice, not the plan invoice subscribe() already waited for (that one is there at once, before the charge lands).
+  // The pack's own invoice, after the plan invoice subscribe() already waited for.
   const invoice = await world.until(async () => (await invoicesOf(world, shop))[1]);
-  assert.ok(invoice, 'the charge made the next invoice');
+  assert.ok(invoice, 'the purchase made its invoice');
   const lines = await linesOf(world, invoice.id);
   const pack = lines.filter((l) => l.kind === 'pack');
   assert.equal(pack.length, 1, 'one pack line');
@@ -416,18 +427,16 @@ test('F-81: a pack bought twice is two on the invoice; a pack for a plan that ca
   if (item) assert.equal(Number(item.unit_price_paise), 29_900);
 });
 
-test('F-85: a WhatsApp add-on and reel management bought mid-month each appear as their own line on the next invoice', async () => {
+test('F-85: a WhatsApp add-on and reel management bought mid-month are each charged as their own line', async () => {
   const shop = await freeShop();
   await subscribe(world, shop, 't1');
-  need(await shop.send('POST', '/billing/items', { code: 'whatsapp', requestKey: key() }), 201, 'Buying WhatsApp');
-  need(await shop.send('POST', '/billing/items', { code: 'reel_management', requestKey: key() }), 201, 'Buying reel management');
+  await buyItem(world, shop, { code: 'whatsapp', requestKey: key() }, 'Buying WhatsApp');
+  await buyItem(world, shop, { code: 'reel_management', requestKey: key() }, 'Buying reel management');
   const again = await shop.send('POST', '/billing/items', { code: 'whatsapp', requestKey: key() });
   refusal(again, 'A second WhatsApp add-on', [400, 409]);
-  await charge(world, shop);
-  // The next invoice, not the first plan invoice that is already there (D1: the wait returned that one when the charge was slow).
-  const invoice = await world.until(async () => (await invoicesOf(world, shop))[1]);
-  assert.ok(invoice, 'the renewal charge made the next invoice');
-  const lines = await linesOf(world, invoice.id);
+  // Their own invoices, after the first plan invoice that is already there.
+  assert.ok(await world.until(async () => (await invoicesOf(world, shop)).length >= 3), 'each purchase made its invoice');
+  const lines = await linesAfterPlan(world, shop);
   const codes = lines.map((l) => `${l.kind}:${l.code}`);
   assert.ok(codes.some((c) => c === 'addon:whatsapp'), codes.join());
   assert.ok(codes.some((c) => c === 'service:reel_management'), codes.join());
@@ -446,14 +455,13 @@ test('F-85: a WhatsApp add-on and reel management bought mid-month each appear a
   assert.ok(await world.until(async () => (await featureOn()) === 0), 'once the paid period ends the feature is off');
 });
 
-test('F-116: done-for-you setup is its own line on the next invoice', async () => {
+test('F-116: done-for-you setup is its own line, charged when bought', async () => {
   const shop = await freeShop();
   await subscribe(world, shop, 't1');
-  need(await shop.send('POST', '/billing/items', { code: 'setup_automation', requestKey: key() }), 201, 'Buying setup');
-  await charge(world, shop);
-  // The next invoice, not the plan invoice subscribe() already waited for (that one is there at once, before the charge lands).
+  await buyItem(world, shop, { code: 'setup_automation', requestKey: key() }, 'Buying setup');
+  // Its own invoice, after the plan invoice subscribe() already waited for.
   const invoice = await world.until(async () => (await invoicesOf(world, shop))[1]);
-  assert.ok(invoice, 'the charge made the next invoice');
+  assert.ok(invoice, 'the purchase made its invoice');
   const lines = (await linesOf(world, invoice.id)).filter((l) => l.kind === 'setup');
   assert.equal(lines.length, 1);
   assert.equal(Number(lines[0].unit_paise), 499_900);
@@ -470,12 +478,10 @@ test('F-84: a seller on their own gateway and courier gets no gateway or shippin
   const month = new Date().toISOString().slice(0, 7) + '-01';
   // A charge recorded against the managed path would be billed; none exists for this business.
   assert.equal((await sql(world, 'SELECT 1 FROM pass_through_charges WHERE tenant_id = $1', [shop.tenantId])).length, 0, month);
-  need(await shop.send('POST', '/billing/items', { code: 'whatsapp', requestKey: key() }), 201, 'WhatsApp');
-  await charge(world, shop);
-  // The next invoice, not the plan invoice subscribe() already waited for (that one is there at once, before the charge lands).
-  const invoice = await world.until(async () => (await invoicesOf(world, shop))[1]);
-  assert.ok(invoice, 'the charge made the next invoice');
-  const kinds = (await linesOf(world, invoice.id)).map((l) => l.kind);
+  await buyItem(world, shop, { code: 'whatsapp', requestKey: key() }, 'WhatsApp');
+  assert.ok(await world.until(async () => (await invoicesOf(world, shop))[1]), 'the purchase made its invoice');
+  const kinds = [];
+  for (const invoice of await invoicesOf(world, shop)) kinds.push(...(await linesOf(world, invoice.id)).map((l) => l.kind));
   assert.ok(kinds.includes('plan') && kinds.includes('addon'));
   assert.ok(!kinds.includes('pass_through'), `no pass-through lines: ${kinds}`);
 });
@@ -483,7 +489,6 @@ test('F-84: a seller on their own gateway and courier gets no gateway or shippin
 test('F-114: WhatsApp messages and AI usage are billed at cost with counts on separate lines, each source once', async () => {
   const shop = await freeShop();
   await subscribe(world, shop, 't1');
-  need(await shop.send('POST', '/billing/items', { code: 'whatsapp', requestKey: key() }), 201, 'WhatsApp');
   // User decision 2026-11-26 (B-MONEY-7): only closed months are billed, so the usage is last month's (India time).
   const ist = new Date(Date.now() + 330 * 60_000);
   const month = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
@@ -491,15 +496,15 @@ test('F-114: WhatsApp messages and AI usage are billed at cost with counts on se
   await put('whatsapp', 85_000, 2000, 'spec:wa');
   await put('whatsapp', 85_000, 2000, 'spec:wa');
   await put('ai', 12_345, 321, 'spec:ai');
-  // The renewal comes due (its period ends within the day), and the renewals job queues the month's costs with the provider
-  // before the charge, so the invoice carries exactly what the provider takes.
-  await sql(world, `UPDATE subscriptions SET current_period_end = now() + interval '1 hour' WHERE tenant_id = $1`, [shop.tenantId]);
+  // The renewals job makes the month's bill at the provider (its own bill, M-2), so the invoice carries exactly what it takes.
   const queued = await world.until(async () => (await sql(world, 'SELECT queued_at FROM pass_through_charges WHERE tenant_id = $1', [shop.tenantId])).every((c) => c.queued_at));
-  assert.ok(queued, 'the closed month is queued with the provider before the renewal');
-  await charge(world, shop);
-  // The next invoice, not the plan invoice subscribe() already waited for (that one is there at once, before the charge lands).
+  assert.ok(queued, 'the closed month is on a bill');
+  const bill = await world.until(async () => one(world, `SELECT provider_invoice_id FROM billing_charges WHERE tenant_id = $1 AND kind = 'pass_through' AND provider_invoice_id IS NOT NULL`, [shop.tenantId]));
+  assert.ok(bill, 'the bill was made at the provider');
+  await world.rzp.post('/invoices/pay', { id: bill.provider_invoice_id });
+  // The bill's invoice, after the plan invoice subscribe() already waited for.
   const invoice = await world.until(async () => (await invoicesOf(world, shop))[1]);
-  assert.ok(invoice, 'the charge made the next invoice');
+  assert.ok(invoice, 'the payment made the invoice');
   const lines = (await linesOf(world, invoice.id)).filter((l) => l.kind === 'pass_through');
   const wa = lines.find((l) => l.code === 'whatsapp');
   const ai = lines.find((l) => l.code === 'ai');

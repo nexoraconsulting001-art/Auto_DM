@@ -59,6 +59,11 @@ import { DEFAULT_TIMEOUT_MS, createHttp, hmac, providerUrl, sameBytes } from '..
  *                                                                                                  payment_id and status ('paid', 'issued', ...)
  *   fetchPayment(paymentId)                                                 -> Razorpay's payment entity as a webhook carries it
  *                                                                                                  (the last three for the billing reconcile, R6-RECON-1)
+ *   createBill({ customerId, receipt, description?, lines: [{ name, amountPaise }], expireBy?, notes? }) -> bill
+ *       a one-off Razorpay invoice outside the subscription (an add-on bought now, the monthly pass-through bill, M-1/M-2),
+ *       paid on its hosted page (shortUrl). The receipt is the key: the same receipt answers the same bill.
+ *   findBill(receipt) -> bill | null     fetchBill(id) -> bill     billEntity(id) -> the invoice entity     cancelBill(id) -> bill
+ *       bill is { id, status, receipt, amountPaise, paymentId, shortUrl }; a paid bill cannot be cancelled
  *   verifyWebhook(rawBody, signatureHeader)                                 with RAZORPAY_BILLING_WEBHOOK_SECRET; false on anything missing
  *
  * subscription is { id, status, planId, customerId, currentStart, currentEnd, paidCount, hostedUrl, notes }. hostedUrl is Razorpay's
@@ -106,6 +111,9 @@ const toSubscription = (s) => ({
   hostedUrl: s.short_url ?? '',
   notes: s.notes ?? {},
 });
+
+/** A one-off bill: status 'draft' | 'issued' | 'partially_paid' | 'paid' | 'cancelled' | 'expired'. */
+const toBill = (i) => ({ id: i.id, status: i.status, receipt: i.receipt ?? '', amountPaise: i.amount ?? 0, paymentId: i.payment_id ?? null, shortUrl: i.short_url ?? '' });
 
 export function verifyCheckout({ gatewayOrderId, gatewayPaymentId, signature } = {}, keySecret) {
   if (!keySecret || typeof gatewayOrderId !== 'string' || typeof gatewayPaymentId !== 'string' || typeof signature !== 'string') return false;
@@ -314,6 +322,12 @@ function createBilling(config, request) {
     }
     throw new Error('Too many Razorpay add-ons to look through for a repeat; not adding another');
   }
+  /** The one-off bill with this receipt, or null. */
+  async function findBill(receipt) {
+    const { body } = await request('GET', '/v1/invoices', { headers: auth(), query: { receipt: need(receipt, 'a receipt'), count: 10 }, retries: 2 });
+    const found = (body?.items ?? []).find((i) => i?.receipt === receipt && !i.subscription_id);
+    return found ? toBill(found) : null;
+  }
   return {
     kind: 'billing',
     async createCustomer({ name, email = '', phone = '', reference = '' }) {
@@ -373,6 +387,41 @@ function createBilling(config, request) {
     async fetchPayment(paymentId) {
       const { body } = await request('GET', `/v1/payments/${encodeURIComponent(need(paymentId, 'a payment id'))}`, { headers: auth(), retries: 2 });
       return body;
+    },
+    /**
+     * A one-off bill outside the subscription (M-1, M-2): a Razorpay invoice the customer pays on its hosted page. Razorpay
+     * takes no idempotency header here, so the receipt is the key: a bill with this receipt already made is answered instead
+     * of a second one. -> bill
+     */
+    async createBill({ customerId, receipt, description = '', lines, expireBy = null, notes = {} }) {
+      const key = need(receipt, 'a receipt');
+      const found = await findBill(key);
+      if (found) return found;
+      if (!Array.isArray(lines) || !lines.length) throw new Error('A bill needs at least one line');
+      const { body } = await request('POST', '/v1/invoices', {
+        headers: auth(),
+        json: {
+          type: 'invoice', customer_id: need(customerId, 'a customer id'), currency: 'INR', receipt: key, description, sms_notify: 1, email_notify: 1,
+          line_items: lines.map((l) => ({ name: l.name, amount: wholePaise(l.amountPaise), currency: 'INR', quantity: 1 })),
+          ...(expireBy ? { expire_by: Math.floor(+new Date(expireBy) / 1000) } : {}), notes: { ...notes, receipt: key },
+        },
+      });
+      return toBill(body);
+    },
+    findBill: (receipt) => findBill(receipt),
+    async fetchBill(id) {
+      const { body } = await request('GET', `/v1/invoices/${encodeURIComponent(need(id, 'an invoice id'))}`, { headers: auth(), retries: 2 });
+      return toBill(body);
+    },
+    /** Razorpay's invoice entity as a webhook carries it (the billing reconcile). */
+    async billEntity(id) {
+      const { body } = await request('GET', `/v1/invoices/${encodeURIComponent(need(id, 'an invoice id'))}`, { headers: auth(), retries: 2 });
+      return body;
+    },
+    /** Ends an unpaid bill: it can no longer be paid. A paid bill is refused (a ProviderError). -> bill */
+    async cancelBill(id) {
+      const { body } = await request('POST', `/v1/invoices/${encodeURIComponent(need(id, 'an invoice id'))}/cancel`, { headers: auth() });
+      return toBill(body);
     },
     verifyWebhook: (rawBody, signatureHeader) => verifyWebhook(rawBody, signatureHeader, config.razorpayBillingWebhookSecret),
   };

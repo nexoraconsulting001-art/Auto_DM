@@ -126,8 +126,11 @@ export const BILLING_QUEUE = 'billing.webhooks';
  *   failed     a charge failed: past_due, then grace for billing_settings.grace_days
  *   halted     the provider gave up retrying: still in grace until grace_until, then suspended (F-53)
  *   cancelled  the subscription ended
+ *   bill_paid  a one-off bill (billing_charges: an add-on bought now, a pass-through bill) was paid: one payment and one
+ *              invoice per payment id, and what it pays for is granted. A subscription's own invoice.paid is not one of these.
  */
 export const BILLING_EVENTS = Object.freeze({
+  'invoice.paid': 'bill_paid',
   'subscription.charged': 'charged',
   'subscription.pending': 'failed',
   'subscription.halted': 'halted',

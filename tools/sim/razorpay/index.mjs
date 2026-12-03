@@ -20,6 +20,9 @@
  *   POST /v1/subscriptions/:id/addons { item: { name, amount }, quantity, notes }    DELETE /v1/addons/:id (only one not yet charged)
  *   GET  /v1/invoices?subscription_id=&count=&skip=   a subscription's invoices, newest first: one per renewal, 'paid' with its
  *        payment_id, or 'issued' while the charge has failed (Razorpay retries it)
+ *   POST /v1/invoices { type: 'invoice', customer_id, line_items: [{ name, amount, quantity }], receipt, expire_by?, notes }   a one-off bill
+ *        outside any subscription; GET /v1/invoices/:id; POST /v1/invoices/:id/cancel (only one not yet paid). GET /v1/invoices
+ *        also filters by receipt.
  *   GET  /v1/addons?count=&skip=&from=&to=   as Razorpay documents it: every add-on of the account, newest first, `count`
  *        (default 10, at most 100) from `skip`. It takes no subscription filter: a caller filters by subscription_id itself
  *   GET  /v1/settlements/recon/combined?year=&month=    with X-Razorpay-Account: what was settled to one linked account in a month
@@ -43,6 +46,9 @@
  *       period moves on one cycle from the clock's now, subscription.charged. failed: a failed payment, status pending,
  *       subscription.pending. halted: Razorpay gave up retrying, status halted, subscription.halted.
  *   POST /subscriptions/cancel { id }           subscription.cancelled
+ *   POST /invoices/pay { id, outcome?: 'captured' | 'failed', ...delivery }   the customer pays a one-off bill on its hosted page:
+ *       captured makes the invoice paid and sends invoice.paid (with the payment, its order and the invoice); failed only records
+ *       a failed payment (the bill stays issued). A bill past its expire_by is expired and cannot be paid.
  *   POST /webhooks/url { url }    POST /webhooks/flush { order? }    POST /webhooks/redeliver { id, times? }    GET /webhooks
  *
  * Delivery options on every control that sends a webhook: duplicates (the same event id again), hold (keep it back, then
@@ -308,11 +314,48 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
       });
       on('GET', '/v1/invoices', (req) => {
         billingOnly(req);
+        if (req.query?.receipt) {
+          const items = [...invoices.values()].filter((i) => i.receipt === req.query.receipt).map(billView);
+          return { entity: 'collection', count: items.length, items };
+        }
         const count = Math.min(100, Math.max(1, Number(req.query?.count ?? 10) || 10));
         const skip = Math.max(0, Number(req.query?.skip ?? 0) || 0);
         const all = [...invoices.values()].filter((i) => !req.query?.subscription_id || i.subscription_id === req.query.subscription_id).sort((x, y) => y.created_at - x.created_at || (x.id < y.id ? 1 : -1));
         const items = all.slice(skip, skip + count);
         return { entity: 'collection', count: items.length, items };
+      });
+      on('POST', '/v1/invoices', (req) => {
+        billingOnly(req);
+        const { type = 'invoice', customer_id: customerId, line_items: lineItems, receipt = null, description = '', expire_by: expireBy = null, notes = {} } = req.body ?? {};
+        if (type !== 'invoice') throw razorpayError(400, 'Only type invoice is simulated.');
+        if (!customers.has(customerId)) throw razorpayError(400, 'The customer does not exist.');
+        if (!Array.isArray(lineItems) || !lineItems.length) throw razorpayError(400, 'line_items must be a list.');
+        if (lineItems.some((l) => !Number.isInteger(l?.amount) || l.amount < 1)) throw razorpayError(400, 'A line amount must be whole paise.');
+        if (receipt && [...invoices.values()].some((i) => i.receipt === receipt)) throw razorpayError(400, 'An invoice with this receipt already exists.');
+        const amount = lineItems.reduce((sum, l) => sum + l.amount * (l.quantity ?? 1), 0);
+        if (amount < 100) throw razorpayError(400, 'The amount must be at least 100 paise.');
+        const id = nextId('inv');
+        const bill = {
+          id, entity: 'invoice', type: 'invoice', subscription_id: null, customer_id: customerId, receipt, description, line_items: lineItems.map((l) => ({ name: l.name ?? '', amount: l.amount, quantity: l.quantity ?? 1, currency: 'INR' })),
+          amount, amount_paid: 0, amount_due: amount, currency: 'INR', status: 'issued', order_id: nextId('order'), payment_id: null, short_url: `https://rzp.io/i/${id}`, expire_by: expireBy, notes,
+          paid_at: null, cancelled_at: null, created_at: seconds(sim.clock.now()),
+        };
+        invoices.set(id, bill);
+        return billView(bill);
+      });
+      on('GET', '/v1/invoices/:id', (req) => {
+        billingOnly(req);
+        const bill = invoices.get(req.params.id);
+        if (!bill) throw razorpayError(400, 'The id provided does not exist');
+        return billView(bill);
+      });
+      on('POST', '/v1/invoices/:id/cancel', (req) => {
+        billingOnly(req);
+        const bill = invoices.get(req.params.id);
+        if (!bill || bill.subscription_id) throw razorpayError(400, 'The id provided does not exist');
+        if (bill.status === 'paid') throw razorpayError(400, 'Invoice is not cancellable in paid status');
+        if (bill.status !== 'cancelled') Object.assign(bill, { status: 'cancelled', cancelled_at: seconds(sim.clock.now()) });
+        return billView(bill);
       });
       on('GET', '/v1/subscriptions/:id', (req) => {
         billingOnly(req);
@@ -477,6 +520,25 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
         Object.assign(subscription, { status: 'cancelled', ended_at: seconds(sim.clock.now()) });
         return { subscription: subscriptionView(subscription), webhook: await subscriptionEvent('subscription.cancelled', subscription, null, body) };
       });
+      on('POST', '/invoices/pay', async ({ body }) => {
+        const bill = invoices.get(body.id);
+        if (!bill || bill.subscription_id) throw new SimError(404, { error: 'No such one-off invoice.' });
+        const view = billView(bill);
+        if (view.status !== 'issued') throw new SimError(409, { error: `That invoice is ${view.status}.` });
+        const outcome = body.outcome ?? 'captured';
+        if (!['captured', 'failed'].includes(outcome)) throw new SimError(400, { error: 'outcome is captured or failed.' });
+        const now = seconds(sim.clock.now());
+        const payment = {
+          id: nextId('pay'), entity: 'payment', amount: bill.amount, currency: 'INR', status: outcome, order_id: bill.order_id, invoice_id: bill.id, method: body.method ?? 'upi',
+          captured: outcome === 'captured', error_code: outcome === 'failed' ? 'BAD_REQUEST_ERROR' : null, error_description: outcome === 'failed' ? 'Payment failed' : null, created_at: now,
+        };
+        payments.set(payment.id, { ...payment, amount_refunded: 0, refund_status: null, fee: 0, tax: 0, owner: 'platform' });
+        if (outcome === 'failed') return { invoice: billView(bill), payment, webhooks: [] };
+        Object.assign(bill, { status: 'paid', payment_id: payment.id, amount_paid: bill.amount, amount_due: 0, paid_at: now });
+        const order = { id: bill.order_id, entity: 'order', amount: bill.amount, amount_paid: bill.amount, amount_due: 0, currency: 'INR', receipt: bill.receipt, status: 'paid', created_at: bill.created_at };
+        const webhook = await sendEvent('invoice.paid', { payment: { entity: payment }, order: { entity: order }, invoice: { entity: billView(bill) } }, 'billing', body);
+        return { invoice: billView(bill), payment, webhooks: [webhook] };
+      });
       on('POST', '/pay', async ({ body }) => {
         const order = orders.get(body.orderId);
         if (!order) throw new SimError(404, { error: 'No such order.' });
@@ -527,10 +589,15 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
         codes.set(code, accountId);
         return { code, accountId, keySecret: `sim-own-key-secret-${accountId}` };
       });
-      on('GET', '/state', () => ({ subscriptions: [...subscriptions.values()].map(subscriptionView), addons: [...addons.values()], plans: [...plans.values()], customers: [...customers.values()], orders: [...orders.values()].map(publicView), payments: [...payments.values()].map(publicView), refunds: [...refunds.values()].map(publicView), transfers: [...transfers.values()], reversals: [...reversals.values()], accounts: [...accounts.values()] }));
+      on('GET', '/state', () => ({ bills: [...invoices.values()].filter((i) => !i.subscription_id).map(billView), subscriptions: [...subscriptions.values()].map(subscriptionView), addons: [...addons.values()], plans: [...plans.values()], customers: [...customers.values()], orders: [...orders.values()].map(publicView), payments: [...payments.values()].map(publicView), refunds: [...refunds.values()].map(publicView), transfers: [...transfers.values()], reversals: [...reversals.values()], accounts: [...accounts.values()] }));
     },
   });
 
+  /** A one-off bill as Razorpay shows it: one past its expire_by, still unpaid, has expired. */
+  const billView = (bill) => {
+    if (bill.status === 'issued' && bill.expire_by && bill.expire_by <= seconds(sim.clock.now())) bill.status = 'expired';
+    return { ...bill };
+  };
   const subscriptionView = ({ scheduled_plan_id: _scheduled, cancel_at_cycle_end: _atEnd, ...rest }) => rest;
 
   function settle(order, payment) {

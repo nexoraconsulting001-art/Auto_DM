@@ -23,7 +23,8 @@ import { createBillingWebhooks } from './webhooks.js';
  *
  *   service.js     the plan, add-ons, invoices and credit notes, what each provider event does, renewals and grace
  *   webhooks.js    BILLING_WEBHOOK: verified on the raw bytes (a bad signature is 400, nothing stored), stored, then worked
- *   reconcile.js   reads live subscriptions from the provider and puts what no webhook brought through the same path (M-3)
+ *   reconcile.js   reads live subscriptions and open one-off bills from the provider and puts what no webhook brought
+ *                  through the same path (M-3); makes a lost bill again, ends an add-on purchase left unpaid (M-1, M-2)
  *   statements.js  the monthly settlement statement on the default payment and shipping path
  *   files.js       Bhava-branded PDFs and the CSV, behind signed links that last minutes
  *   platform.js    the Platform Console's routes
@@ -99,7 +100,7 @@ export const billing = {
   name: 'billing',
   owns: {
     migrations: ['700_plans_and_prices.sql', '701_billing.sql'],
-    tables: ['plan_prices', 'addons', 'offers', 'billing_settings', 'provider_plans', 'subscriptions', 'subscription_items', 'plan_changes', 'offer_claims', 'bhava_invoice_sequences', 'bhava_invoices', 'bhava_invoice_lines', 'billing_payments', 'pass_through_charges', 'settlement_statements'],
+    tables: ['plan_prices', 'addons', 'offers', 'billing_settings', 'provider_plans', 'subscriptions', 'subscription_items', 'plan_changes', 'offer_claims', 'bhava_invoice_sequences', 'bhava_invoices', 'bhava_invoice_lines', 'billing_payments', 'pass_through_charges', 'settlement_statements', 'billing_charges'],
     api: API,
     store: [],
     platform: PLATFORM,

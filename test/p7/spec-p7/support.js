@@ -118,6 +118,26 @@ export async function charge(world, shop, options = {}) {
   return world.rzp.post('/subscriptions/charge', { id: sub.provider_subscription_id, ...options });
 }
 
+/**
+ * The owner pays a purchase's own bill on the provider's hosted page (M-1, user decision 2026-11-30: an add-on is charged
+ * when bought and granted once paid), and waits until it is granted. `res` is the 201 answer of POST /billing/items.
+ */
+export async function payItem(world, shop, res) {
+  const id = json(res).item.id;
+  const bill = await world.until(async () => one(world, `SELECT provider_invoice_id FROM billing_charges WHERE tenant_id = $1 AND item_id = $2 AND provider_invoice_id IS NOT NULL`, [shop.tenantId, id]));
+  assert.ok(bill, 'The purchase made no bill at the provider');
+  const out = await world.rzp.post('/invoices/pay', { id: bill.provider_invoice_id });
+  assert.ok(await world.until(async () => (await one(world, 'SELECT granted_at FROM subscription_items WHERE tenant_id = $1 AND id = $2', [shop.tenantId, id]))?.granted_at), 'The paid purchase was not granted');
+  return out;
+}
+
+/** Buys an add-on as the owner and pays for it. Returns the 201 answer. */
+export async function buyItem(world, shop, body, what = `Buying ${body.code}`) {
+  const res = need(await shop.send('POST', '/billing/items', body), 201, what);
+  await payItem(world, shop, res);
+  return res;
+}
+
 /** Moves a business to a paid plan the way an owner does, pays, and waits for the invoice. Returns { sub, invoice }. */
 export async function subscribe(world, shop, plan = 't1', { cycle = 'monthly' } = {}) {
   need(await change(shop, plan, cycle), 200, `Choosing ${plan}`);

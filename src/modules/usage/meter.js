@@ -65,7 +65,7 @@ function allowanceSql(withInFlight) {
      LEFT JOIN LATERAL (
        SELECT sum(i.quantity::bigint * a.units) AS units, sum(i.quantity) AS packs
        FROM subscription_items i JOIN addons a ON a.code = i.addon_code
-       WHERE i.tenant_id = t.id AND a.kind = 'pack' AND a.meter = 'dms' AND i.starts_at <= $2::timestamptz AND (i.ends_at IS NULL OR i.ends_at > $4::timestamptz)
+       WHERE i.tenant_id = t.id AND a.kind = 'pack' AND a.meter = 'dms' AND i.granted_at IS NOT NULL AND i.starts_at <= $2::timestamptz AND (i.ends_at IS NULL OR i.ends_at > $4::timestamptz)
      ) p ON true
      WHERE t.id = $1`;
 }
