@@ -19,8 +19,8 @@ async function storeSettings(app, tenant, name) {
  * An app with the WhatsApp (and Google) simulators, whose default business is a tier 3 store with its own app on both
  * platforms. `addStore(slug, name)` makes another such business on <slug>.bhava.test.
  */
-export async function appWorld({ overrides = {}, platforms = ['android', 'ios'], google = true } = {}) {
-  const w = await world({ overrides, google });
+export async function appWorld({ overrides = {}, platforms = ['android', 'ios'], google = true, sharedProfile = false } = {}) {
+  const w = await world({ overrides, google, sharedProfile });
   await setPlan(w.app, w.app.tenant.id, 't3');
   await storeSettings(w.app, w.app.tenant, 'Neel Studio');
   await enableApp(w.app, { platforms });

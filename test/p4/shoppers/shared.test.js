@@ -10,7 +10,7 @@ const home = { name: 'Asha K', phone: PHONE, line1: '12 MG Road', city: 'Pune', 
 
 /** A shopper verified at store A who saved their details for other stores, and store B. */
 async function sharedAtA() {
-  const w = await world({ google: false });
+  const w = await world({ google: false, sharedProfile: true });
   const leaf = await w.addStore('leaf', 'Leaf and Clay');
   await leaf.repos.settings.update({ store_name: 'Leaf and Clay' });
   // Store A on its own address: saved details are only ever offered on a store's own address.
@@ -38,7 +38,7 @@ async function continueAtB(b, leaf, next = '/checkout') {
 }
 
 test('S-97: the shared-profile consent screen names the platform as data fiduciary, with its grievance contact and a way to withdraw, and the box is unticked', async () => {
-  const w = await world({ google: false });
+  const w = await world({ google: false, sharedProfile: true });
   try {
     const b = browser(w.app);
     await signInWithCode(w, b, PHONE);

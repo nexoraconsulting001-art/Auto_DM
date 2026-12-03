@@ -23,9 +23,9 @@ export const PRODUCT_NAME = 'Monstera in clay pot';
  * A world with one store on its default address (so a browser at world.base is on the store), ready to sell: a product in
  * sizes M and L with a photo, a second product, and a reel landing page showing the first. COD and returns are on.
  */
-export async function openStore({ name = SHOP_NAME, preset = '' } = {}) {
+export async function openStore({ name = SHOP_NAME, preset = '', sharedProfile = false } = {}) {
   const slug = `buyer-ui-${unique()}`.toLowerCase();
-  const world = await openP4World({ defaultTenant: slug });
+  const world = await openP4World({ defaultTenant: slug, sharedProfile });
   try {
     const shop = await addP4Shop(world, { slug, name });
     await shop.invoiceReady();

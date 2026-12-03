@@ -16,17 +16,23 @@ import { mountPlatform } from '../app-config/index.js';
  */
 export function flagsRepo(db) {
   return {
-    async on(key) {
-      const [row] = await db.query(
-        `SELECT f.enabled, f.percent, t.enabled AS own
-         FROM feature_flags f LEFT JOIN tenant_flags t ON t.key = f.key AND t.tenant_id = $1
-         WHERE f.key = $2`,
-        [tenantId(), String(key)],
-      );
-      if (!row) return false;
-      return flagOn({ enabled: row.enabled, percent: row.percent }, row.own ?? undefined, tenantId());
-    },
+    on: (key) => flagFor(db, key, tenantId()),
   };
+}
+
+/**
+ * Whether flag `key` is on for business `tenant`, on `db`. repos.flags.on() asks it for the current business; platform
+ * code that serves no business of its own (the platform host) names the business with db.platform.
+ */
+export async function flagFor(db, key, tenant) {
+  const [row] = await db.query(
+    `SELECT f.enabled, f.percent, t.enabled AS own
+     FROM feature_flags f LEFT JOIN tenant_flags t ON t.key = f.key AND t.tenant_id = $1
+     WHERE f.key = $2`,
+    [tenant, String(key)],
+  );
+  if (!row) return false;
+  return flagOn({ enabled: row.enabled, percent: row.percent }, row.own ?? undefined, tenant);
 }
 
 const toFlag = (row) => ({ key: row.key, description: row.description, enabled: row.enabled, percent: row.percent, businesses: Number(row.businesses ?? 0), updatedAt: row.updated_at });

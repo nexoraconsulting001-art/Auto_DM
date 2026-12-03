@@ -56,12 +56,12 @@ export function shopperRoutes(ctx, { service, shared, google }) {
   /**
    * Saved details across stores need the store's own address: a custom domain or its own name under the platform domain.
    * An address that only falls back to the default business is never trusted with a ticket, so a forged Host header
-   * cannot have the platform hand one to a page that isn't the store's (9.22).
+   * cannot have the platform hand one to a page that isn't the store's (9.22). Off while the store's flag is (SHARED_PROFILE_FLAG).
    */
   async function sharedOn(req) {
     if (!shared.available || !platformHost) return false;
     const owner = await ctx.tenantResolver?.owner(req.hostname);
-    return owner?.id === tenantId();
+    return owner?.id === tenantId() && (await shared.on(tenantId()));
   }
   const home = (user) => (['owner', 'manager'].includes(user.role) || (user.role === 'staff' && user.permissions?.length) ? '/admin' : '/account');
 
@@ -269,14 +269,15 @@ export function shopperRoutes(ctx, { service, shared, google }) {
   r.get('/account', route(async (req, res, next) => {
     if (!req.shopper) return req.user ? next() : signInFirst(req, res);
     const shopper = req.shopper;
+    const offered = await shared.on(tenantId());
     const [orders, addresses, choices, sharedStatus] = await Promise.all([
       service.orders.list(shopper.id, { limit: 5 }),
       addressesFor(shopper.id),
       choicesFor(shopper.id),
-      shared.available ? shared.status(tenantId(), shopper.id) : { on: false },
+      offered ? shared.status(tenantId(), shopper.id) : { on: false },
     ]);
     return page(res, (layout) => accountPage(layout, {
-      shopper, orders, addresses, choices, shared: { available: shared.available, ...sharedStatus }, shopperCsrf: req.shopperCsrf, sellerCsrf: req.csrf ?? '',
+      shopper, orders, addresses, choices, shared: { available: offered, ...sharedStatus }, shopperCsrf: req.shopperCsrf, sellerCsrf: req.csrf ?? '',
       flash: req.query.signedin ? 'You’re signed in.' : '',
     }));
   }));
@@ -338,7 +339,7 @@ export function shopperRoutes(ctx, { service, shared, google }) {
   // ---- the shared-profile consent screen (9.22, S-97) ----
   r.get('/account/shared-profile', route(async (req, res) => {
     if (!req.shopper) return signInFirst(req, res);
-    if (!shared.available) return page(res, (layout) => messagePage(layout, { title: 'Not available', message: 'Saving details for other stores isn’t available here yet.', action: { href: '/account', label: 'Back to your account' } }));
+    if (!(await shared.on(tenantId()))) return page(res, (layout) => messagePage(layout, { title: 'Not available', message: 'Saving details for other stores isn’t available here yet.', action: { href: '/account', label: 'Back to your account' } }));
     const [n, status, identity] = await Promise.all([shared.notice(), shared.status(tenantId(), req.shopper.id), service.shoppers.identity(req.shopper.id)]);
     res.set('Referrer-Policy', 'no-referrer');
     return page(res, (layout) => sharedConsentPage(layout, {
@@ -347,7 +348,7 @@ export function shopperRoutes(ctx, { service, shared, google }) {
   }));
 
   r.post('/api/store/shared-profile', needShopper, route(async (req, res) => {
-    if (!shared.available) return fail(res, 409, 'conflict', 'Saving details for other stores isn’t available here yet.');
+    if (!(await shared.on(tenantId()))) return fail(res, 409, 'conflict', 'Saving details for other stores isn’t available here yet.');
     const parsed = SharedConsentBody.safeParse(req.body);
     if (!parsed.success) return badBody(res, parsed);
     const identity = await service.shoppers.identity(req.shopper.id);
@@ -358,7 +359,7 @@ export function shopperRoutes(ctx, { service, shared, google }) {
         addresses: await service.addresses.list(req.shopper.id), noticeVersion: parsed.data.noticeVersion,
       });
     } catch (err) {
-      if (err?.code === 'notice_changed') return fail(res, 409, 'conflict', err.message);
+      if (err?.code === 'notice_changed' || err?.code === 'not_available') return fail(res, 409, 'conflict', err.message);
       throw err;
     }
     const to = safeNext(parsed.data.next, '/account');
@@ -366,6 +367,7 @@ export function shopperRoutes(ctx, { service, shared, google }) {
     return res.status(201).json({ on: true, redirect: ticket ? `${platformOrigin(req)}/shared/remember?t=${encodeURIComponent(ticket)}` : to });
   }));
 
+  // Withdrawal works whether or not the flag is on: a shopper can always have their shared profile deleted (S-102).
   r.delete('/api/store/shared-profile', needShopper, route(async (req, res) => {
     if (!shared.available) return fail(res, 409, 'conflict', 'Saving details for other stores isn’t available here yet.');
     const { removed } = await shared.withdraw(tenantId(), req.shopper.id);
@@ -378,7 +380,9 @@ export function shopperRoutes(ctx, { service, shared, google }) {
 /**
  * The platform's own host (9.22): it remembers, in a cookie of its own, a browser that signed in at a store whose shopper
  * has a shared profile, and tells the next store only "this browser has one" with a one-use ticket for that store alone.
- * It never says which store the person came from. Mounted through platformRoutes, on the platform host only.
+ * It never says which store the person came from. Mounted through platformRoutes, on the platform host only. Each answer
+ * is for the store a signed ticket or request names, and only while the flag is on for that store (SHARED_PROFILE_FLAG):
+ * otherwise the cookie is neither set nor read.
  */
 export function sharedPlatformRoutes(router, ctx, shared) {
   const REMEMBER = '_shp';
@@ -397,7 +401,7 @@ export function sharedPlatformRoutes(router, ctx, shared) {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
     const ticket = shared.readRememberTicket(typeof req.query.t === 'string' ? req.query.t : '');
     const back = ticket ? await backTo(ticket.r, ticket.t) : null;
-    if (!ticket || !back || !(await shared.firstUse(ticket.j)) || !(await shared.profileExists(ticket.p))) return res.status(400).type('text').send('This link has expired.');
+    if (!ticket || !back || !(await shared.on(ticket.t)) || !(await shared.firstUse(ticket.j)) || !(await shared.profileExists(ticket.p))) return res.status(400).type('text').send('This link has expired.');
     res.cookie(REMEMBER, shared.rememberCookie(ticket.p), { httpOnly: true, sameSite: 'lax', secure: req.secure, path: '/shared', maxAge: shared.rememberMaxAgeMs });
     return res.redirect(303, back.href);
   }));
@@ -408,6 +412,7 @@ export function sharedPlatformRoutes(router, ctx, shared) {
     const origin = request ? await backTo(request.h, request.t) : null;
     if (!request || !origin) return res.status(400).type('text').send('This link has expired.');
     const next = encodeURIComponent(safeNext(request.x, '/'));
+    if (!(await shared.on(request.t))) return res.redirect(303, `${origin.origin}/auth/shared/callback?none=1&next=${next}`);
     const profileId = await shared.profileFromCookie(readCookie(req, REMEMBER));
     const phone = profileId ? await shared.verifiedPhone(profileId) : null;
     if (!phone) return res.redirect(303, `${origin.origin}/auth/shared/callback?none=1&next=${next}`);

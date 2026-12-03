@@ -18,7 +18,8 @@ import { AGGREGATOR_NAME, PLATFORM_NAME, SHOP_NAME, buyer, getBytes, linksIn, me
 let store;
 let s; // everything made in before()
 before(async () => {
-  store = await openStore();
+  // The shared-profile consent screen is behind a feature flag, off by default (decided 2026-11-30); on here so it is checked.
+  store = await openStore({ sharedProfile: true });
   const { world, shop, plant, pot, size, reel } = store;
   const category = await shop.category('Indoor plants');
   await shop.must('PATCH', `/products/${plant.id}`, { categoryIds: [category.id] }, 200, 'Putting the plant in a category');
@@ -144,6 +145,7 @@ test('no buyer page names the platform, as a guest or signed in, in its body, he
 test('the shared-profile consent screen, the one page allowed to name the platform, names the seller too', async () => {
   const res = await s.b.open('/account/shared-profile');
   assert.equal(res.status, 200);
+  assert.match(res.text, /id="sp-agree"/, 'It is the consent screen');
   assert.ok(res.text.includes(SHOP_NAME), 'The consent screen still wears the seller’s brand');
 });
 

@@ -1,6 +1,8 @@
 import { log } from '../../platform/log.js';
 import { keyedHash, newToken, readToken, signToken } from './keys.js';
 import { secretBinding } from '../../contracts/secrets.js';
+import { SHARED_PLATFORM_PROOFS, SHARED_PROFILE_FLAG, SHARED_PROOFS_IN_USE } from '../../contracts/store-routes.js';
+import { flagFor } from '../entitlements/flags.js';
 
 /**
  * The shared shopper profile (PRD 9.22, 9.18): one person across stores, held by the platform, never by a business.
@@ -14,10 +16,19 @@ import { secretBinding } from '../../contracts/secrets.js';
  *
  * The profile exists only by the shopper's explicit yes on the one consent screen that names the platform. Taking that
  * back deletes the row, and with it the addresses, the links and the signals (S-102).
+ *
+ * All of it is behind the feature flag SHARED_PROFILE_FLAG, asked per business (on()), off by default. While it is off for
+ * a business, nothing here makes, links, reads or counts anything for that business's shoppers: on() is false, status()
+ * is off, addresses() empty, codRisk() 'none', and no remember ticket is made. Withdrawal (withdraw()) always works.
+ *
+ * A link records what proved it (SHARED_PROOFS); only a link whose proof is in SHARED_PROOFS_IN_USE is ever used. Links
+ * from before migration 1005 are 'untrusted' and become usable only by a proof the platform delivers (SHARED_PLATFORM_PROOFS).
  */
 const NOTICE_PLATFORM = 'Bhava';
 export const SHARED_COOKIE = '_shp';
 const REMEMBER_DAYS = 180;
+// The remember cookie's generation: a cookie made before migration 1005 (no `g`) is not honoured.
+const COOKIE_GENERATION = 2;
 const RISK_MONTHS = 6;
 
 export const defaultSharedNotice = (contact) => ({
@@ -74,13 +85,32 @@ export function createSharedProfiles({ db, config, platform }) {
     return { version: row.version, bodyEn: row.body_en, bodyHi: row.body_hi, platformName: NOTICE_PLATFORM, grievanceContact: grievanceContact() };
   }
 
-  /** The profile this business's shopper is linked to, or null. */
+  /** Whether the shared profile is switched on for business `tenantId` (SHARED_PROFILE_FLAG), and the platform can encrypt. */
+  async function on(tenantId) {
+    const id = Number(tenantId);
+    if (!platform.secrets?.configured || !Number.isSafeInteger(id) || id <= 0) return false;
+    return flagFor(pdb, SHARED_PROFILE_FLAG, id);
+  }
+
+  /** The profile this business's shopper is linked to by a link in use (SHARED_PROOFS_IN_USE), or null. */
   async function profileOf(tenantId, shopperId, runner = pdb) {
     const [row] = await runner.query(
-      `SELECT p.id, p.cod_risk, p.consented_at, p.notice_version FROM shared_profile_links l JOIN shared_profiles p ON p.id = l.profile_id WHERE l.tenant_id = $1 AND l.shopper_id = $2`,
-      [tenantId, shopperId],
+      `SELECT p.id, p.cod_risk, p.consented_at, p.notice_version FROM shared_profile_links l JOIN shared_profiles p ON p.id = l.profile_id
+       WHERE l.tenant_id = $1 AND l.shopper_id = $2 AND l.proof = ANY($3)`,
+      [tenantId, shopperId, [...SHARED_PROOFS_IN_USE]],
     );
     return row ?? null;
+  }
+
+  /**
+   * Links this business's shopper to `profileId`, proved by `proof`. A link already there keeps its proof, except that a
+   * proof only the platform delivers (SHARED_PLATFORM_PROOFS) makes an untrusted link to the same profile usable again.
+   */
+  async function link(runner, profileId, tenantId, shopperId, proof) {
+    await runner.query('INSERT INTO shared_profile_links (profile_id, tenant_id, shopper_id, proof) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [profileId, tenantId, shopperId, proof]);
+    if (SHARED_PLATFORM_PROOFS.includes(proof)) {
+      await runner.query("UPDATE shared_profile_links SET proof = $4 WHERE profile_id = $1 AND tenant_id = $2 AND shopper_id = $3 AND proof = 'untrusted'", [profileId, tenantId, shopperId, proof]);
+    }
   }
 
   async function refreshRisk(runner, profileId) {
@@ -96,19 +126,23 @@ export function createSharedProfiles({ db, config, platform }) {
     get available() {
       return Boolean(platform.secrets?.configured);
     },
+    /** Whether the shared profile is offered at business `tenantId`: available, and SHARED_PROFILE_FLAG on for it. */
+    on,
     notice,
 
-    /** For the shopper's own consent screen and account page: do they have one, and since when. */
+    /** For the shopper's own consent screen and account page: do they have one, and since when. Off while the flag is off. */
     async status(tenantId, shopperId) {
-      const profile = await profileOf(tenantId, shopperId);
+      const profile = (await on(tenantId)) ? await profileOf(tenantId, shopperId) : null;
       return profile ? { on: true, since: profile.consented_at, noticeVersion: profile.notice_version } : { on: false, since: null, noticeVersion: null };
     },
 
     /**
      * The shopper said yes on the consent screen. `shopper` is this business's row ({ id, phone, googleSub }), already
-     * verified here; `addresses` are the ones saved here, which the shopper is choosing to carry.
+     * verified here; `addresses` are the ones saved here, which the shopper is choosing to carry. `phoneProof` says who
+     * delivered the code that proved the phone (SHARED_PROOFS). Refused with code 'not_available' while the flag is off.
      */
-    async consent({ tenantId, shopper, googleSub = null, addresses = [], noticeVersion }) {
+    async consent({ tenantId, shopper, googleSub = null, addresses = [], noticeVersion, phoneProof = 'store_code' }) {
+      if (!(await on(tenantId))) throw Object.assign(new Error('Saving details for other stores isn’t available here yet.'), { code: 'not_available' });
       const current = await notice();
       if (noticeVersion !== current.version) throw Object.assign(new Error('The notice changed. Please read it again.'), { code: 'notice_changed' });
       const pHash = shopper.phone ? phoneHash(shopper.phone) : null;
@@ -116,7 +150,9 @@ export function createSharedProfiles({ db, config, platform }) {
       if (!pHash && !gHash) throw new Error('A shared profile needs a verified phone or Google account');
       return pdb.tx(async (t) => {
         let [profile] = await t.query('SELECT id, phone_hash, google_hash FROM shared_profiles WHERE ($1::text IS NOT NULL AND phone_hash = $1) OR ($2::text IS NOT NULL AND google_hash = $2) ORDER BY id LIMIT 1 FOR UPDATE', [pHash, gHash]);
+        let viaGoogle = Boolean(gHash && profile?.google_hash === gHash);
         if (!profile) {
+          viaGoogle = Boolean(gHash);
           [profile] = await t.query(
             `INSERT INTO shared_profiles (phone_hash, phone_enc, google_hash, notice_version) VALUES ($1, '', $2, $3) RETURNING id, phone_hash, google_hash`,
             [pHash, gHash, current.version],
@@ -126,10 +162,10 @@ export function createSharedProfiles({ db, config, platform }) {
         } else {
           // The same person proving a second way to sign in adds it, unless another profile already holds it.
           if (pHash && !profile.phone_hash) await t.query(`UPDATE shared_profiles SET phone_hash = $2, phone_enc = $3, updated_at = now() WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM shared_profiles WHERE phone_hash = $2)`, [profile.id, pHash, enc({ phone: shopper.phone }, 'phone_enc', profile)]);
-          if (gHash && !profile.google_hash) await t.query(`UPDATE shared_profiles SET google_hash = $2, updated_at = now() WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM shared_profiles WHERE google_hash = $2)`, [profile.id, gHash]);
+          if (gHash && !profile.google_hash) viaGoogle = (await t.query(`UPDATE shared_profiles SET google_hash = $2, updated_at = now() WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM shared_profiles WHERE google_hash = $2) RETURNING id`, [profile.id, gHash])).length > 0;
           await t.query('UPDATE shared_profiles SET notice_version = $2, updated_at = now() WHERE id = $1', [profile.id, current.version]);
         }
-        await t.query('INSERT INTO shared_profile_links (profile_id, tenant_id, shopper_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [profile.id, tenantId, shopper.id]);
+        await link(t, profile.id, tenantId, shopper.id, viaGoogle ? 'google' : phoneProof);
         const [{ n }] = await t.query('SELECT count(*)::int AS n FROM shared_addresses WHERE profile_id = $1', [profile.id]);
         let hasDefault = n > 0;
         for (const a of n === 0 ? addresses.slice(0, 20) : []) {
@@ -146,18 +182,21 @@ export function createSharedProfiles({ db, config, platform }) {
     /**
      * After a shopper proved a phone or Google account at a business: if that person already has a shared profile, this
      * business's shopper row is linked to it, so their saved addresses are offered at this checkout. Returns nothing a
-     * caller could show: a business never learns from here whether a person shops elsewhere.
+     * caller could show: a business never learns from here whether a person shops elsewhere. `phoneProof` says who
+     * delivered the code that proved `phone` (SHARED_PROOFS); a Google account is always 'google'. Nothing while the flag is off.
      */
-    async linkAfterSignIn({ tenantId, shopperId, phone = null, googleSub = null }) {
+    async linkAfterSignIn({ tenantId, shopperId, phone = null, googleSub = null, phoneProof = 'store_code' }) {
       const pHash = phone ? phoneHash(phone) : null;
       const gHash = googleSub ? googleHash(googleSub) : null;
       if (!pHash && !gHash) return;
-      const [profile] = await pdb.query('SELECT id FROM shared_profiles WHERE ($1::text IS NOT NULL AND phone_hash = $1) OR ($2::text IS NOT NULL AND google_hash = $2) ORDER BY id LIMIT 1', [pHash, gHash]);
-      if (profile) await pdb.query('INSERT INTO shared_profile_links (profile_id, tenant_id, shopper_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [profile.id, tenantId, shopperId]);
+      if (!(await on(tenantId))) return;
+      const [profile] = await pdb.query('SELECT id, google_hash FROM shared_profiles WHERE ($1::text IS NOT NULL AND phone_hash = $1) OR ($2::text IS NOT NULL AND google_hash = $2) ORDER BY id LIMIT 1', [pHash, gHash]);
+      if (profile) await link(pdb, profile.id, tenantId, shopperId, gHash && profile.google_hash === gHash ? 'google' : phoneProof);
     },
 
-    /** This shopper's saved addresses from the shared profile, for their own checkout here. Empty without a profile. */
+    /** This shopper's saved addresses from the shared profile, for their own checkout here. Empty without a profile or with the flag off. */
     async addresses(tenantId, shopperId) {
+      if (!(await on(tenantId))) return [];
       const profile = await profileOf(tenantId, shopperId);
       if (!profile) return [];
       const rows = await pdb.query('SELECT id, profile_id, address_enc, is_default FROM shared_addresses WHERE profile_id = $1 ORDER BY is_default DESC, id', [profile.id]);
@@ -166,6 +205,7 @@ export function createSharedProfiles({ db, config, platform }) {
 
     /** An address the shopper saved here also joins their shared profile, when they have one. */
     async addAddress(tenantId, shopperId, a) {
+      if (!(await on(tenantId))) return;
       const profile = await profileOf(tenantId, shopperId);
       if (!profile) return;
       const [{ n }] = await pdb.query('SELECT count(*)::int AS n FROM shared_addresses WHERE profile_id = $1', [profile.id]);
@@ -194,8 +234,9 @@ export function createSharedProfiles({ db, config, platform }) {
       });
     },
 
-    /** The label only (S-103): 'none', 'elevated' or 'high'. A shopper with no profile is 'none'. */
+    /** The label only (S-103): 'none', 'elevated' or 'high'. A shopper with no profile, or with the flag off, is 'none'. */
     async codRisk(tenantId, shopperId) {
+      if (!(await on(tenantId))) return 'none';
       return (await profileOf(tenantId, shopperId))?.cod_risk ?? 'none';
     },
 
@@ -203,8 +244,10 @@ export function createSharedProfiles({ db, config, platform }) {
      * One cash-on-delivery parcel reached its end: delivered, or refused at the door. The row names no business.
      * `eventId` (the order event that said so) is counted once: its guard is taken in the same transaction as the count, so
      * a delivery that fails after the guard rolls both back and its retry still counts. Returns whether it was counted.
+     * Nothing is counted while the flag is off for the business.
      */
     async recordCodOutcome(tenantId, shopperId, { refused, eventId = null }) {
+      if (!(await on(tenantId))) return false;
       return pdb.tx(async (t) => {
         const profile = await profileOf(tenantId, shopperId, t);
         if (!profile) return false;
@@ -231,15 +274,16 @@ export function createSharedProfiles({ db, config, platform }) {
 
     /** A ticket that lets the platform host remember this profile in the browser. Made when consent is given, or after a sign-in at a linked store. */
     async rememberTicket(tenantId, shopperId, returnTo) {
+      if (!(await on(tenantId))) return null;
       const profile = await profileOf(tenantId, shopperId);
       return profile ? signToken(config, 'shared-remember', { q: seal(profile.id), t: tenantId, r: returnTo, j: newToken(12) }, 2 * 60_000) : null;
     },
     readRememberTicket: (ticket) => opened(readToken(config, 'shared-remember', ticket)),
-    rememberCookie: (profileId) => signToken(config, 'shared-cookie', { q: seal(profileId) }, REMEMBER_DAYS * 86_400_000),
+    rememberCookie: (profileId) => signToken(config, 'shared-cookie', { q: seal(profileId), g: COOKIE_GENERATION }, REMEMBER_DAYS * 86_400_000),
     rememberMaxAgeMs: REMEMBER_DAYS * 86_400_000,
     async profileFromCookie(value) {
       const payload = opened(readToken(config, 'shared-cookie', value));
-      if (!payload) return null;
+      if (!payload || payload.g !== COOKIE_GENERATION) return null;
       const [row] = await pdb.query('SELECT id FROM shared_profiles WHERE id = $1', [payload.p]);
       return row ? Number(row.id) : null;
     },
