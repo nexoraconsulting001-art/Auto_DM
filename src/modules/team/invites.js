@@ -1,11 +1,15 @@
 import { localPhone, subjectHash, tokenHash } from '../../contracts/accounts.js';
 import { SELLER_ROLES } from '../../contracts/api/access.js';
+import { ApiError } from '../../contracts/api/index.js';
 import { log } from '../../platform/log.js';
 import { withTenant } from '../../tenancy.js';
 import { writeAudit } from '../audit/index.js';
 
 const NO_PASSWORD = null; // no password: NULL (migration 976), as accounts/shared.js NO_PASSWORD
 const placeholderPhone = (personId) => `person:${Number(personId)}`;
+const NO_SEAT = 'This business has no free team seat right now. Ask the owner to free one, then accept again.';
+/** The database's refusal of a seat past the plan's (migration 1016). */
+const isNoSeat = (err) => err?.code === '23514' && /plan.limit_reached/.test(String(err?.message ?? '')) && String(err?.detail ?? '') === 'staff.seats';
 
 /**
  * Taking up an invitation (PRD 5.11) is an act of the invitee: auth.acceptInvite calls this with the code the owner was
@@ -18,6 +22,10 @@ const placeholderPhone = (personId) => `person:${Number(personId)}`;
  * stays what it is (team.update changes roles). A row there with the same verified number that is a shopper's, or an
  * account removed earlier, becomes the team account with the invitation's role, and every session it had ends first:
  * a session opened as a shopper never turns into a team member's.
+ *
+ * The invitation's seat becomes the account's: it is marked taken before the account is written, so the two are never
+ * counted at once. When the business has no seat for it (its seats went down since the invitation), nothing changes,
+ * the invitation stays open and the answer is a conflict.
  *
  * Returns { tenantId, userId }, or null when the code is unknown, used, revoked, expired or for someone else (one answer
  * for all of them, so the code says nothing about whom it was for).
@@ -40,7 +48,16 @@ export async function acceptInvite({ db, config }, { personId, code, name = '', 
   return userId ? { tenantId: invite.tenant_id, userId } : null;
 }
 
-async function acceptOne(db, { inviteId, tenantId, personId, name, phones }) {
+async function acceptOne(db, args) {
+  try {
+    return await acceptIn(db, args);
+  } catch (err) {
+    if (isNoSeat(err)) throw new ApiError('conflict', NO_SEAT);
+    throw err;
+  }
+}
+
+async function acceptIn(db, { inviteId, tenantId, personId, name, phones }) {
   return db.tx(async (t) => {
     const [invite] = await t.query(
       `SELECT id, contact_kind, role, permissions FROM team_invites
@@ -48,6 +65,8 @@ async function acceptOne(db, { inviteId, tenantId, personId, name, phones }) {
       [tenantId, inviteId],
     );
     if (!invite) return null;
+    // Taken first: its seat passes to the account written below (team_seat_taken, migration 1016).
+    await t.query('UPDATE team_invites SET accepted_at = now() WHERE tenant_id = $1 AND id = $2', [tenantId, invite.id]);
     const candidates = phones.map((p) => localPhone(p) ?? p);
     let [account] = await t.query(
       'SELECT id, role, removed_at FROM users WHERE tenant_id = $1 AND person_id = $2 ORDER BY removed_at NULLS FIRST, id LIMIT 1 FOR UPDATE',
@@ -79,7 +98,7 @@ async function acceptOne(db, { inviteId, tenantId, personId, name, phones }) {
       );
       userId = row.id;
     }
-    await t.query('UPDATE team_invites SET accepted_at = now(), accepted_user_id = $3 WHERE tenant_id = $1 AND id = $2', [tenantId, invite.id, userId]);
+    await t.query('UPDATE team_invites SET accepted_user_id = $3 WHERE tenant_id = $1 AND id = $2', [tenantId, invite.id, userId]);
     await writeAudit(t, { actor: `user:${userId}`, action: 'team.invite_accepted', target: `invite:${invite.id}`, details: { inviteId: invite.id, userId, role: invite.role, contactKind: invite.contact_kind } });
     log.info('team.invite_accepted', { inviteId: invite.id, userId });
     return userId;

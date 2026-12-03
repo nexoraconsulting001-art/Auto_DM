@@ -67,7 +67,7 @@ async function limitReached(route, entitlements, max, used) {
 
 /**
  * The count checkPlan reads is a statement of its own, before the handler writes: requests sent at once all read the
- * same count. A limit the database also holds (team_invites_within_plan, migration 945) refuses the write that would go
+ * same count. A limit the database also holds (team seats, migrations 945 and 1016) refuses the write that would go
  * past it with check_violation 'plan.limit_reached' and the feature as its detail; that is answered like checkPlan's.
  */
 const isLimitError = (err, feature) => err?.code === '23514' && /plan\.limit_reached/.test(String(err?.message ?? '')) && String(err?.detail ?? '') === feature;
