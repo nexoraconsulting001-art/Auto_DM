@@ -102,7 +102,10 @@ test('F-123: in the seller console a Free account with three automations is show
 
 test('F-42: an operator\'s support session opens the owner\'s console under a read-only banner; a save there is refused and nothing changes', async ({ page }) => {
   const shop = await shopOn(world, 't3');
-  const before = await one(world, 'SELECT store_name FROM settings WHERE tenant_id = $1', [shop.tenantId]).catch(() => null);
+  // settings is a key/value table (src/db/migrations/001_init.sql): there is no store_name column, so the old query failed,
+  // its caught error made both readings null, and "nothing changes" held whatever the save did (AUD-C-3).
+  const settingsRows = () => sql(world, 'SELECT key, value FROM settings WHERE tenant_id = $1 ORDER BY key', [shop.tenantId]);
+  const before = await settingsRows();
   const op = await consoleUser(world, 'support');
   const started = json(need(await opCall(world, op, 'POST', `/tenants/${shop.tenantId}/impersonate`, { reason: 'ticket 4242' }), [200, 201], 'Starting a support session'));
   const url = new URL(started.url, at(shop, '/'));
@@ -123,7 +126,7 @@ test('F-42: an operator\'s support session opens the owner\'s console under a re
       await expect(page.getByText(/read-only|read only|can.t|not allowed/i).first()).toBeVisible({ timeout: 15_000 });
     }
   }
-  const after = await one(world, 'SELECT store_name FROM settings WHERE tenant_id = $1', [shop.tenantId]).catch(() => null);
+  const after = await settingsRows();
   expect(after).toEqual(before);
   // The banner names no secret and the page never shows the owner's phone number in full.
   const ownerPhone = String(shop.owner.phone).replace(/\D/g, '').slice(-10);
