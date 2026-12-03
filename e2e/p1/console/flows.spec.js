@@ -80,6 +80,8 @@ test('a second Save updates the same automation; it never makes another', async 
   await fillBuilder(page, { caption: 'Only once' });
   await page.getByRole('button', { name: /^Save/ }).click();
   await expect(page).toHaveURL(/\/automations\/\d+$/);
+  // The builder also has a Name field: type into the saved automation's own page (its state badge), not the builder still on screen.
+  await expect(stateBadge(page, 'Draft')).toBeVisible();
   await page.getByLabel('Name').fill('Renamed');
   await page.getByRole('button', { name: /^Save/ }).click();
   await expect(toast(page, 'Saved.')).toBeVisible();
