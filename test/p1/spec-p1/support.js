@@ -256,8 +256,11 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
       params.push(new Date(config.complianceNow()));
       engineNow = `$${params.length}::timestamptz`;
     }
+    // An event the engine put off to a later time (an echo that came before its send was recorded, a retry) comes due by itself
+    // on a live clock, so it is waited for. On the manual clock no wait can make it due, only advance(): until then it is not pending.
+    const deferred = clock ? `AND NOT (status = 'stored' AND COALESCE(lease_until > ${engineNow}, false))` : '';
     const [{ n }] = await rawDb.platform.query(
-      `SELECT (SELECT count(*) FROM inbound_events WHERE status IN ('stored', 'processing') ${own})
+      `SELECT (SELECT count(*) FROM inbound_events WHERE status IN ('stored', 'processing') ${deferred} ${own})
             + (SELECT count(*) FROM outbound_jobs o WHERE (status = 'sending' OR (status = 'queued' AND run_at <= ${engineNow} AND NOT ${budgetSpent(engineNow)})) ${own})
             + (SELECT count(*) FROM jobs WHERE (status = 'running' OR (status = 'queued' AND run_at <= now())) ${tenantId ? 'AND (tenant_id = $1 OR tenant_id IS NULL)' : ''}) AS n`,
       params,
@@ -281,22 +284,26 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
   /**
    * Runs the worker until nothing more happens: every queue idle, and nothing has changed over the last rounds.
    * `only: 'compliance'` runs the send engine's turn each round instead of every periodic job (see tick), for a long simulation that loops settle().
+   * True when it ended quiet (nothing pending and nothing changed over the last rounds), false otherwise: `ms` ran out first,
+   * or nothing changed while work was still pending.
    */
   async function settle({ tenantId, ms = 8000, roundMs = 1200, only = null } = {}) {
-    if (!gate.open) return;
+    if (!gate.open) return false;
     const end = Date.now() + ms;
     let last = null;
     let same = 0;
     while (Date.now() < end) {
       await tick({ only });
       const idleBy = Math.min(end, Date.now() + roundMs);
-      while (Date.now() < idleBy && await pendingCount(tenantId)) await pause(15);
+      let idle = false;
+      while (Date.now() < idleBy && !(idle = !(await pendingCount(tenantId)))) await pause(15);
       await pause(10);
       const now = await signature(tenantId);
       same = now === last ? same + 1 : 0;
       last = now;
-      if (same >= 2) return;
+      if (same >= 2) return idle;
     }
+    return false;
   }
 
   /** PRD 4.12 lets a worker keep using a switch's old value for 5 s. Wait that out after changing one. */
