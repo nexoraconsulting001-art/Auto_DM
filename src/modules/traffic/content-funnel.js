@@ -88,11 +88,14 @@ export function createFunnelSync(ctx, tags, rollupService) {
     );
   }
 
-  /** The other side of a paid order: its session's counters and tags. An order placed through the app has a visit; an older one is marked done, so it isn't looked at again. */
+  /**
+   * The other side of a paid order: its session's counters and tags. An order placed through the app has a visit; an older one is marked done, so it isn't looked at again.
+   * The visitor is the order's own (orders.visitor_id) when no visit was tied to it: the Purchase's consent is that shopper's, recorded or not as a visit (7.14).
+   */
   async function syncPayments() {
     const since = sinceDays(SYNC_ORDER_LOOKBACK_DAYS);
     const rows = await db.query(
-      `SELECT o.id, o.order_number, o.status, o.total_paise, o.user_id, o.status = ANY($2::text[]) AS paid, oe.session_id, oe.visitor_id, oe.at, pe.id AS pay_id
+      `SELECT o.id, o.order_number, o.status, o.total_paise, o.user_id, o.status = ANY($2::text[]) AS paid, oe.session_id, COALESCE(oe.visitor_id, o.visitor_id) AS visitor_id, oe.at, pe.id AS pay_id
        FROM orders o
        LEFT JOIN traffic_events oe ON oe.tenant_id = o.tenant_id AND oe.order_id = o.id AND oe.name = 'order'
        LEFT JOIN traffic_events pe ON pe.tenant_id = o.tenant_id AND pe.event_key = 'payment_success:order-' || o.id

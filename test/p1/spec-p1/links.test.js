@@ -500,25 +500,22 @@ const ONE_TAP_MESSAGE = /One tap needs a paid plan/;
 test('A-36: a Free-plan owner picking one tap is not allowed: two taps stay on, with the reason', async () => {
   const shop = await addShop(world, { plan: 'free' });
   const res = await save(shop, { linkMode: 'one_tap' });
-  if (res.status === 403) {
-    // Since Phase 7 the plan's answer: 403 plan.feature_off, naming the feature and the plan that has it.
-    assert.equal(res.json().code, 'plan.feature_off');
-    assert.equal(res.json().feature, 'links.one_tap');
-    assert.match(res.json().error, ONE_TAP_MESSAGE);
-  } else if (res.status === 400) {
-    assert.match(res.json().error, ONE_TAP_MESSAGE);
-  } else {
-    assert.equal(res.status, 201);
-    const saved = res.json();
-    assert.equal(saved.linkMode, 'two_tap');
-    assert.ok(saved.warnings.some((w) => ONE_TAP_MESSAGE.test(w.message)));
-  }
+  // User decision 2026-11-26 (D1 plan gating): the plan's answer only, 403 plan.feature_off naming the feature, with the
+  // upgrade words and path and the A-36 reason. The 400 and "saved as two taps" answers this spec once allowed are gone.
+  assert.equal(res.status, 403, res.text);
+  assert.equal(res.json().code, 'plan.feature_off');
+  assert.equal(res.json().feature, 'links.one_tap');
+  assert.match(res.json().error, /^Not included in your current plan - upgrade/);
+  assert.match(res.json().error, ONE_TAP_MESSAGE);
+  assert.equal(res.json().upgradeUrl, '/admin/billing');
+  assert.deepEqual((await shop.call('/automations', 200)).items, [], 'Nothing was saved');
 });
 
 test('A-36: a Free-plan automation can\'t be switched to one tap by a PATCH', async () => {
   const shop = await addShop(world, { plan: 'free' });
   const auto = await shop.automate({ linkMode: 'two_tap' });
-  await shop.api(`/automations/${auto.id}`, { method: 'PATCH', body: { linkMode: 'one_tap' } });
+  const res = await shop.api(`/automations/${auto.id}`, { method: 'PATCH', body: { linkMode: 'one_tap' } });
+  assert.deepEqual([res.status, res.json().code, res.json().feature], [403, 'plan.feature_off', 'links.one_tap']);
   assert.equal((await shop.call(`/automations/${auto.id}`, 200)).linkMode, 'two_tap');
 });
 

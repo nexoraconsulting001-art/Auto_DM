@@ -90,12 +90,10 @@ test('the console imports nothing the Docker build doesn\'t copy', () => {
 });
 
 test('no console screen reaches past the API client', () => {
-  // features/account/signin.js asks two public sign-in questions before anyone is signed in (is the password form on, does
-  // Google start here): a bare request with no data and no token, which the client's typed calls cannot express (P-11, F-117).
-  const PRE_SIGN_IN_PROBES = new Set(['console/src/features/account/signin.js']);
+  // No file is exempt: features/account/signin.js has no request of its own any more (its public sign-in questions go through
+  // the API client), so the exemption it once had is gone and the rule holds for every file.
   for (const { file, text } of sources) {
-    const rule = PRE_SIGN_IN_PROBES.has(file) ? /XMLHttpRequest|\/admin\/media|axios/ : /\bfetch\(|XMLHttpRequest|\/admin\/media|axios/;
-    assert.doesNotMatch(text, rule, file);
+    assert.doesNotMatch(text, /\bfetch\(|XMLHttpRequest|\/admin\/media|axios/, file);
   }
 });
 
