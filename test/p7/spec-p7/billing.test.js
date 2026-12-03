@@ -543,8 +543,12 @@ test('F-113: a 10,000 rupee sale on the default path takes no Bhava commission: 
 test('F-83: a statement lists every line type, adds up, has no commission, and is the owner\'s own', async () => {
   const shop = await shopOn(world, 't3');
   const other = await shopOn(world, 't3');
-  const row = (tenant, month) => sql(world, `INSERT INTO settlement_statements (tenant_id, month, opening_balance_paise, sales_paise, refunds_paise, gateway_fees_paise, shipping_paise, payouts_paise, closing_balance_paise, counts, payouts, reconciliation)
-    VALUES ($1, $2, 0, 12000000, 500000, 240000, 800000, 10000000, 460000, '{"orders":120,"refunds":5,"shipments":80}', '[{"transferId":"trf_1","amountPaise":10000000,"at":"2030-02-03T00:00:00Z"}]', 'matched') RETURNING id`, [tenant, month]);
+  // R9-M4-F1: the balance is the seller balance's ledger (opening, its movements, closing), not the month's figures netted.
+  const row = (tenant, month) => sql(world, `INSERT INTO settlement_statements (tenant_id, month, opening_balance_paise, sales_paise, refunds_paise, gateway_fees_paise, shipping_paise, payouts_paise, closing_balance_paise,
+      balance_movements_paise, balance_movements, counts, payouts, reconciliation)
+    VALUES ($1, $2, -1000, 12000000, 500000, 240000, 800000, 10000000, -2360, -1360,
+      '[{"id":7,"kind":"transfer_deduction","amountPaise":1000,"balanceAfterPaise":0,"ref":"payment:4","orderNumber":"A1001","at":"2030-02-02T00:00:00Z"},{"id":9,"kind":"refund_shortfall","amountPaise":-2360,"balanceAfterPaise":-2360,"ref":"refund:2","orderNumber":"A1002","at":"2030-02-09T00:00:00Z"}]',
+      '{"orders":120,"refunds":5,"shipments":80}', '[{"transferId":"trf_1","amountPaise":10000000,"at":"2030-02-03T00:00:00Z"}]', 'matched') RETURNING id`, [tenant, month]);
   const [mine] = await row(shop.tenantId, '2030-02-01');
   const [theirs] = await row(other.tenantId, '2030-02-01');
   const list = json(need(await shop.send('GET', '/billing/statements'), 200, 'Statements'));
@@ -552,7 +556,10 @@ test('F-83: a statement lists every line type, adds up, has no commission, and i
   const s = list.items[0];
   assert.equal(s.commissionPaise, 0);
   assert.deepEqual([s.counts.orders, s.counts.refunds, s.counts.shipments], [120, 5, 80]);
-  assert.equal(s.closingBalance.amountPaise, s.salesPaise - s.refundsPaise - s.gatewayFeesPaise - s.shippingPaise - s.payoutsPaise + s.openingBalance.amountPaise, 'the balance is checked arithmetic');
+  const signed = (b) => (b.owedTo === 'bhava' ? -b.amountPaise : b.amountPaise);
+  assert.deepEqual([s.openingBalance, s.closingBalance], [{ amountPaise: 1000, owedTo: 'bhava' }, { amountPaise: 2360, owedTo: 'bhava' }]);
+  assert.deepEqual(s.balanceMovements.map((m) => [m.kind, m.amountPaise, m.balanceAfterPaise, m.orderNumber]), [['transfer_deduction', 1000, 0, 'A1001'], ['refund_shortfall', -2360, -2360, 'A1002']]);
+  assert.equal(signed(s.closingBalance), signed(s.openingBalance) + s.balanceMovements.reduce((sum, m) => sum + m.amountPaise, 0), 'the balance is checked arithmetic');
   assert.equal(s.payouts[0].transferId, 'trf_1');
   for (const format of ['pdf', 'csv']) need(await shop.send('GET', `/billing/statements/${mine.id}/file?format=${format}`), 200, `The ${format}`);
   assert.equal((await shop.send('GET', `/billing/statements/${theirs.id}/file`)).status, 404, "another business's statement");

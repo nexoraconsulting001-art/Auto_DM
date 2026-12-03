@@ -2,18 +2,23 @@ import { ApiError } from '../../contracts/api/index.js';
 import { log } from '../../platform/log.js';
 import { tenantId } from '../../tenancy.js';
 import { pageOfFetched, readCursor } from '../admin-api/paging.js';
+import { balanceOver, statementMovements, toStatementMovement } from '../payments/balance.js';
 import { monthBounds, previousMonth } from './meter.js';
 import { statementCsv, statementPdf } from './render.js';
 
 /**
  * The monthly settlement statement (PRD 5.12, F-83, F-113) for a business on Bhava's default payment or shipping path: sales,
- * refunds, gateway fees, shipping, payouts with their Route transfer references, and the closing balance, built from
- * Phase 4's settlement_lines for the calendar month in India. Commission is always 0, and the table refuses anything else.
+ * refunds, gateway fees, shipping, payouts with their Route transfer references, and the seller's balance with Bhava, built
+ * from Phase 4's settlement_lines for the calendar month in India. Commission is always 0, and the table refuses anything else.
+ *
+ * The balance (opening, its movements, closing) is the seller's balance with Bhava from its ledger (payments/balance.js,
+ * R9-M4-F1), never worked out from the month's figures and carried to the next month: what a managed seller owes (a refund
+ * shortfall) is written once, on the balance, and is taken from its later transfers; the statement shows those movements.
  *
  * Only the default path counts: a sale, fee, refund or payout of a payment on the seller's own gateway account (or cash on
  * delivery) is not money that passed through Bhava, and shipping_charge lines exist only for Bhava's courier account. A
  * business whose courier charges are billed on the invoice (shipping_settings.charge_billing 'monthly') sees them listed in
- * the CSV but not taken from the balance, so they are never charged twice.
+ * the CSV but not counted in the month's shipping taken at payout, so they are never charged twice.
  *
  * Reconciliation: the payouts, transfer by transfer, against Razorpay's settlement report for the business's linked
  * account and month, the fee on each, and each courier charge against what the courier charged for that shipment. Every
@@ -30,7 +35,7 @@ const REFUND_ID = `(CASE WHEN l.ref ~ '^refund:[0-9]{1,18}$' THEN substring(l.re
 const SHIPMENT = /^shipment:(\d{1,18})$/;
 const CANCELLED = /^shipment:(\d{1,18}):cancelled$/;
 const COLUMNS = `id, to_char(month, 'YYYY-MM-DD') AS month, opening_balance_paise, sales_paise, refunds_paise, gateway_fees_paise, shipping_paise, commission_paise, payouts_paise,
-  closing_balance_paise, counts, payouts, reconciliation, reconciliation_details, pdf_key, csv_key, sent_at, created_at`;
+  closing_balance_paise, balance_movements_paise, balance_movements, counts, payouts, reconciliation, reconciliation_details, pdf_key, csv_key, sent_at, created_at`;
 
 const n = (v) => Number(v ?? 0);
 const balance = (paise) => ({ amountPaise: Math.abs(n(paise)), owedTo: n(paise) >= 0 ? 'business' : 'bhava' });
@@ -39,6 +44,7 @@ const balance = (paise) => ({ amountPaise: Math.abs(n(paise)), owedTo: n(paise) 
 export const toStatement = (row) => ({
   id: Number(row.id), month: row.month, openingBalance: balance(row.opening_balance_paise), salesPaise: n(row.sales_paise), refundsPaise: n(row.refunds_paise),
   gatewayFeesPaise: n(row.gateway_fees_paise), shippingPaise: n(row.shipping_paise), commissionPaise: 0, payoutsPaise: n(row.payouts_paise), closingBalance: balance(row.closing_balance_paise),
+  balanceMovements: (row.balance_movements ?? []).map(toStatementMovement),
   counts: { orders: n(row.counts?.orders), refunds: n(row.counts?.refunds), shipments: n(row.counts?.shipments) },
   payouts: (row.payouts ?? []).map((p) => ({ transferId: String(p.transferId ?? ''), amountPaise: n(p.amountPaise), at: new Date(p.at) })),
   reconciliation: row.reconciliation, hasPdf: Boolean(row.pdf_key), hasCsv: Boolean(row.csv_key), sentAt: row.sent_at ?? null,
@@ -228,21 +234,22 @@ export function createStatements({ db, providers = {}, storage = null, queue = n
     if (existing?.sent_at) {
       [row] = await db.query(`UPDATE settlement_statements SET reconciliation = $3, reconciliation_details = $4::jsonb WHERE tenant_id = $1 AND id = $2 RETURNING ${COLUMNS}`, [tenantId(), existing.id, reconciliation, JSON.stringify(details)]);
     } else {
-      const [prev] = await db.query(`SELECT closing_balance_paise FROM settlement_statements WHERE tenant_id = $1 AND month < $2::date ORDER BY month DESC LIMIT 1`, [tenantId(), month]);
-      const opening = n(prev?.closing_balance_paise);
-      const closing = opening + f.salesPaise - f.refundsPaise - f.gatewayFeesPaise - f.shippingPaise - f.payoutsPaise;
+      const { start, end } = monthBounds(month);
+      const balance = await balanceOver(db, { start, end });
       const counts = { orders: f.orders, refunds: f.counts.refunds, shipments: f.counts.shipments, transfers: f.counts.transfers };
       const payouts = f.payouts.map(({ transferId, amountPaise, at: when }) => ({ transferId, amountPaise, at: when }));
       [row] = await db.query(
         `INSERT INTO settlement_statements (tenant_id, month, opening_balance_paise, sales_paise, refunds_paise, gateway_fees_paise, shipping_paise, commission_paise, payouts_paise,
-           closing_balance_paise, counts, payouts, reconciliation, reconciliation_details)
-         VALUES ($1, $2::date, $3, $4, $5, $6, $7, 0, $8, $9, $10::jsonb, $11::jsonb, $12, $13::jsonb)
+           closing_balance_paise, balance_movements_paise, balance_movements, counts, payouts, reconciliation, reconciliation_details)
+         VALUES ($1, $2::date, $3, $4, $5, $6, $7, 0, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15::jsonb)
          ON CONFLICT (tenant_id, month) DO UPDATE SET opening_balance_paise = EXCLUDED.opening_balance_paise, sales_paise = EXCLUDED.sales_paise, refunds_paise = EXCLUDED.refunds_paise,
            gateway_fees_paise = EXCLUDED.gateway_fees_paise, shipping_paise = EXCLUDED.shipping_paise, payouts_paise = EXCLUDED.payouts_paise, closing_balance_paise = EXCLUDED.closing_balance_paise,
+           balance_movements_paise = EXCLUDED.balance_movements_paise, balance_movements = EXCLUDED.balance_movements,
            counts = EXCLUDED.counts, payouts = EXCLUDED.payouts, reconciliation = EXCLUDED.reconciliation, reconciliation_details = EXCLUDED.reconciliation_details
            WHERE settlement_statements.sent_at IS NULL
          RETURNING ${COLUMNS}`,
-        [tenantId(), month, opening, f.salesPaise, f.refundsPaise, f.gatewayFeesPaise, f.shippingPaise, f.payoutsPaise, closing, JSON.stringify(counts), JSON.stringify(payouts), reconciliation, JSON.stringify(details)],
+        [tenantId(), month, balance.openingPaise, f.salesPaise, f.refundsPaise, f.gatewayFeesPaise, f.shippingPaise, f.payoutsPaise, balance.closingPaise, balance.movementsPaise,
+          JSON.stringify(statementMovements(balance.movements)), JSON.stringify(counts), JSON.stringify(payouts), reconciliation, JSON.stringify(details)],
       );
       row ??= await byMonth(month); // sent by another run meanwhile
     }
@@ -264,7 +271,7 @@ export function createStatements({ db, providers = {}, storage = null, queue = n
   async function writeFiles(row, lines, s) {
     const statement = {
       month: row.month, openingBalancePaise: n(row.opening_balance_paise), salesPaise: n(row.sales_paise), refundsPaise: n(row.refunds_paise), gatewayFeesPaise: n(row.gateway_fees_paise),
-      shippingPaise: n(row.shipping_paise), payoutsPaise: n(row.payouts_paise), closingBalancePaise: n(row.closing_balance_paise), counts: row.counts, payouts: row.payouts ?? [],
+      shippingPaise: n(row.shipping_paise), payoutsPaise: n(row.payouts_paise), closingBalancePaise: n(row.closing_balance_paise), balanceMovements: row.balance_movements ?? [], counts: row.counts, payouts: row.payouts ?? [],
       reconciliation: row.reconciliation, differences: row.reconciliation_details?.differences ?? [],
     };
     const businessName = String(s.business_name ?? '');

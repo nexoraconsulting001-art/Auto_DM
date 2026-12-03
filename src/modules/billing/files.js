@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import PDFDocument from 'pdfkit';
 import { tenantId } from '../../tenancy.js';
 import { money, pdfText } from '../invoices/pdf.js';
+import { BALANCE_LABELS } from '../payments/balance.js';
 
 /**
  * Bhava's own documents to a business, as files (PRD 5.12): the invoice or credit note PDF, and the monthly settlement
@@ -113,13 +114,20 @@ export function invoicePdf({ doc: row, lines, original = null }) {
 const signed = (b) => ({ amountPaise: Math.abs(Number(b)), owedTo: Number(b) >= 0 ? 'business' : 'bhava' });
 export const balanceOf = signed;
 
-/** The settlement statement as CSV: one row per figure, then each payout with its transfer reference. */
+/**
+ * The settlement statement as CSV: one row per figure of the month, the balance with Bhava from its ledger (opening, each
+ * movement, closing), then each payout with its transfer reference.
+ */
 export function statementCsv(s) {
   const esc = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
   const rows = [
-    ['Month', String(s.month).slice(0, 10)], ['Opening balance (paise)', s.opening_balance_paise], ['Sales (paise)', s.sales_paise], ['Refunds (paise)', s.refunds_paise],
+    ['Month', String(s.month).slice(0, 10)], ['Sales (paise)', s.sales_paise], ['Refunds (paise)', s.refunds_paise],
     ['Gateway fees at cost (paise)', s.gateway_fees_paise], ['Shipping at cost (paise)', s.shipping_paise], ['Commission (paise)', s.commission_paise], ['Payouts (paise)', s.payouts_paise],
-    ['Closing balance (paise)', s.closing_balance_paise], ['Orders', s.counts?.orders ?? 0], ['Refunds', s.counts?.refunds ?? 0], ['Shipments', s.counts?.shipments ?? 0], ['Reconciliation', s.reconciliation],
+    ['Orders', s.counts?.orders ?? 0], ['Refunds', s.counts?.refunds ?? 0], ['Shipments', s.counts?.shipments ?? 0], ['Reconciliation', s.reconciliation],
+    [], ['Balance with Bhava', 'Amount (paise)', 'Balance after (paise)', 'Order', 'At'],
+    ['Opening balance (paise)', s.opening_balance_paise],
+    ...(s.balance_movements ?? []).map((m) => [BALANCE_LABELS[m.kind] ?? m.kind, m.amountPaise, m.balanceAfterPaise, m.orderNumber ?? '', m.at]),
+    ['Closing balance (paise)', s.closing_balance_paise],
     [], ['Payout transfer', 'Amount (paise)', 'At'], ...(s.payouts ?? []).map((p) => [p.transferId, p.amountPaise, p.at]),
   ];
   return Buffer.from(rows.map((r) => r.map(esc).join(',')).join('\n') + '\n', 'utf8');
@@ -139,13 +147,25 @@ export function statementPdf(s, business) {
       y += 18;
     };
     const bal = (b) => `${money(Math.abs(Number(b)))} ${Number(b) >= 0 ? 'owed to you' : 'owed to Bhava'}`;
-    row('Opening balance', bal(s.opening_balance_paise));
     row(`Sales (${s.counts?.orders ?? 0} orders)`, money(s.sales_paise));
     row(`Refunds (${s.counts?.refunds ?? 0})`, money(s.refunds_paise));
     row('Gateway fees, at cost', money(s.gateway_fees_paise));
     row(`Shipping, at cost (${s.counts?.shipments ?? 0} shipments)`, money(s.shipping_paise));
     row('Bhava commission', money(0));
     row('Payouts', money(s.payouts_paise));
+    y += 10;
+    // The balance with Bhava is its ledger's (M-4): what the month's movements did to it, never a second figure worked out here.
+    doc.fillColor(MUTED).fontSize(8).text('Balance with Bhava', left, y);
+    y += 14;
+    row('Opening balance', bal(s.opening_balance_paise));
+    for (const m of s.balance_movements ?? []) {
+      const amount = Number(m.amountPaise);
+      row(`${pdfText(BALANCE_LABELS[m.kind] ?? m.kind)}${m.orderNumber ? ` (order ${pdfText(m.orderNumber)})` : ''}  ${dateText(m.at)}`, `${amount < 0 ? '-' : '+'}${money(Math.abs(amount))}`);
+      if (y > doc.page.height - 80) {
+        doc.addPage();
+        y = 40;
+      }
+    }
     row('Closing balance', bal(s.closing_balance_paise));
     y += 10;
     doc.fillColor(MUTED).fontSize(8).text('Payouts', left, y);

@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
 import { money, pdfText } from '../invoices/pdf.js';
+import { BALANCE_LABELS } from '../payments/balance.js';
 
 /**
  * The settlement statement as files (PRD 5.12): a CSV with every line and a PDF of the totals. A seller surface, so it is
@@ -30,13 +31,17 @@ export function statementCsv({ businessName, statement, lines, payoutsIncludeShi
     row(['Month', s.month.slice(0, 7)]),
     '',
     row(['Total', 'Amount (paise)']),
-    row(['Opening balance', s.openingBalancePaise]),
     row(['Sales', s.salesPaise]),
     row(['Refunds', -s.refundsPaise]),
     row(['Gateway fees', -s.gatewayFeesPaise]),
     row(['Shipping charges', -s.shippingPaise]),
     row(['Commission', 0]),
     row(['Payouts', -s.payoutsPaise]),
+    '',
+    // The balance with Bhava is its ledger's (M-4, R9-M4-F1): each movement of the month once, never a figure worked out here.
+    row(['Balance with Bhava', 'Amount (paise)', 'Balance after (paise)', 'Order', 'Date']),
+    row(['Opening balance', s.openingBalancePaise]),
+    ...s.balanceMovements.map((m) => row([BALANCE_LABELS[m.kind] ?? m.kind, m.amountPaise, m.balanceAfterPaise, m.orderNumber ?? '', new Date(m.at).toISOString()])),
     row(['Closing balance', s.closingBalancePaise]),
     '',
     row(['Counts', 'Number']),
@@ -74,13 +79,16 @@ export function statementPdf({ businessName, statement }) {
       doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').text(pdfText(label), 48, y, { width: 300 });
       doc.text(pdfText(typeof paise === 'string' ? paise : money(paise)), 360, y, { width: 187, align: 'right' });
     };
-    line('Opening balance', balanceText(s.openingBalancePaise));
     line(`Sales (${s.counts.orders} orders)`, s.salesPaise);
     line(`Refunds (${s.counts.refunds})`, -s.refundsPaise);
     line('Gateway fees, at cost', -s.gatewayFeesPaise);
     line(`Shipping charges, at cost (${s.counts.shipments} shipments)`, -s.shippingPaise);
     line('Commission: Bhava takes no share of your sales', 0);
     line('Payouts to your bank account', -s.payoutsPaise);
+    doc.moveDown();
+    doc.font('Helvetica-Bold').text('Balance with Bhava', 48);
+    line('Opening balance', balanceText(s.openingBalancePaise));
+    for (const m of s.balanceMovements) line(`${new Date(m.at).toISOString().slice(0, 10)}  ${BALANCE_LABELS[m.kind] ?? m.kind}${m.orderNumber ? ` (order ${m.orderNumber})` : ''}`, m.amountPaise);
     doc.moveDown(0.3);
     line('Closing balance', balanceText(s.closingBalancePaise), { bold: true });
     doc.moveDown();

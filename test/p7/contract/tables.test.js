@@ -224,12 +224,14 @@ test('statements take no commission, and a business is referred once and never b
   const w = await world();
   const other = await otherBusiness(w);
   const statement = (over = {}) => {
-    const row = { tenant_id: w.tenant.id, month: '2026-11-01', sales_paise: 1000000, refunds_paise: 50000, gateway_fees_paise: 23600, shipping_paise: 40000, payouts_paise: 800000, closing_balance_paise: 86400, ...over };
+    const row = { tenant_id: w.tenant.id, month: '2026-11-01', sales_paise: 1000000, refunds_paise: 50000, gateway_fees_paise: 23600, shipping_paise: 40000, payouts_paise: 800000, opening_balance_paise: -5000, balance_movements_paise: 2640, closing_balance_paise: -2360, ...over };
     const columns = Object.keys(row);
     return asBusiness(w, `INSERT INTO settlement_statements (${columns.join(', ')}) VALUES (${columns.map((_, i) => `$${i + 1}`).join(', ')})`, columns.map((c) => row[c]));
   };
   assert.notEqual(await refusal(statement({ commission_paise: 100 })), null, 'F-113: there is no commission to record');
-  assert.notEqual(await refusal(statement({ closing_balance_paise: 1 })), null, 'the closing balance is the arithmetic of the lines');
+  // R9-M4-F1: the balance is the seller balance's ledger: the closing balance is the opening balance plus its movements.
+  assert.notEqual(await refusal(statement({ closing_balance_paise: 1 })), null, 'the closing balance is the arithmetic of the balance movements');
+  assert.notEqual(await refusal(statement({ balance_movements_paise: 0 })), null, 'movements that do not add up are refused');
   assert.equal(await refusal(statement()), null);
   assert.equal(await refusal(statement()), 'settlement_statements_tenant_id_month_key', 'one statement a month');
 

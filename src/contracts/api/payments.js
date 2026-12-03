@@ -102,7 +102,11 @@ export const SettlementSummary = z.object({
   gatewayFeesPaise: Paise,
   shippingChargesPaise: Paise,
   refundsPaise: Paise,
-  /** What the seller is paid for the period, or, when refunds and charges were more than sales, what is recovered from it. One of the two is zero. */
+  /**
+   * payablePaise: what the period's sales came to less its fees, charges and refunds (0 when they were more).
+   * recoverablePaise: what the seller owed on its balance with Bhava (SellerBalance, the ledger) at the end of the period;
+   * never worked out from the period's lines, so a debt is counted once, on the balance.
+   */
   payablePaise: Paise,
   recoverablePaise: Paise,
   inReview: z.number().int().min(0),

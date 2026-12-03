@@ -9,6 +9,7 @@ import { page } from '../../../src/contracts/api/common.js';
 import { createQueue } from '../../../src/platform/queue.js';
 import { createStorage } from '../../../src/platform/storage.js';
 import { withTenant } from '../../../src/tenancy.js';
+import { postRefundShortfall } from '../../../src/modules/payments/balance.js';
 import { statementsApi } from '../../../src/modules/usage/index.js';
 import { USAGE_JOBS, createUsage } from '../../../src/modules/usage/service.js';
 import { createRazorpay as createRazorpaySim } from '../../../tools/sim/razorpay/index.mjs';
@@ -98,6 +99,13 @@ async function world() {
       );
       await line(sale.order.id, 'refund', -sale.amount, `refund:${r.id}`);
       await line(sale.order.id, 'transfer_reversal', -result.reversal.amountPaise, `refund:${r.id}`);
+      // M-4: what the reversal did not bring back is owed on the seller balance, as Phase 4's markProcessed posts it, that day.
+      await withTenant(tenant, () => base.db.tx(async (t) => {
+        const [refund] = await t.query('SELECT * FROM refunds WHERE tenant_id = $1 AND id = $2', [tenant.id, r.id]);
+        const [payment] = await t.query('SELECT * FROM payments WHERE tenant_id = $1 AND id = $2', [tenant.id, sale.paymentId]);
+        await postRefundShortfall(t, { refund, payment });
+      }));
+      await base.db.platform.query('UPDATE seller_balance_entries SET created_at = $3::timestamptz WHERE tenant_id = $1 AND ref = $2', [tenant.id, `refund:${r.id}`, SOLD_AT]);
       return result.reversal.amountPaise;
     };
     /** A parcel on a courier account: on Bhava's, the charge also goes on the statement (Phase 4 writes that line). */
@@ -152,8 +160,14 @@ test('F-83, F-113: a month of 120 orders, 5 refunds and 80 shipments: every line
   assert.equal(statement.payoutsPaise, sales - fees - reversed, 'F-113: each payout is the sale less the gateway fee');
   assert.equal(statement.payouts.length, 120);
   assert.ok(statement.payouts.every((p) => /^trf_/.test(p.transferId)), 'each payout with its Route transfer reference');
-  const closing = sales - refunds - fees - 80 * 4900 - (sales - fees - reversed);
-  assert.deepEqual(statement.closingBalance, { amountPaise: Math.abs(closing), owedTo: closing >= 0 ? 'business' : 'bhava' });
+  // R9-M4-F1: the balance is the seller balance's ledger: each refund's shortfall (what its reversal did not bring back) once,
+  // not the month's figures netted and carried on.
+  const closing = -(refunds - reversed);
+  assert.ok(closing < 0, 'the reversals did not bring the gateway fees back');
+  assert.deepEqual(statement.openingBalance, { amountPaise: 0, owedTo: 'business' });
+  assert.deepEqual(statement.closingBalance, { amountPaise: Math.abs(closing), owedTo: 'bhava' });
+  assert.deepEqual(statement.balanceMovements.map((m) => m.kind), Array(5).fill('refund_shortfall'));
+  assert.equal(statement.balanceMovements.reduce((sum, m) => sum + m.amountPaise, 0), closing, 'closing is opening plus the movements');
 
   // Reconciled to Razorpay's settlement report for this business and month, and to the courier's charges.
   assert.equal(statement.reconciliation, 'matched', JSON.stringify(row.reconciliation_details?.differences?.slice(0, 3)));

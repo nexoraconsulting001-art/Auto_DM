@@ -2,15 +2,20 @@ import { ApiError } from '../../contracts/api/index.js';
 import { usageMonthOf } from '../../contracts/billing.js';
 import { reportError } from '../../platform/log.js';
 import { tenantId, withTenant } from '../../tenancy.js';
+import { balanceOver, statementMovements, toStatementMovement } from '../payments/balance.js';
 import { balanceOf } from './files.js';
 
 /**
  * The monthly settlement statement (PRD 5.12, F-83, F-84, F-113), one per business and month on Bhava's default payment or
  * shipping path: sales, refunds, gateway fees and shipping at cost, payouts with their Route transfer references, and the
- * closing balance. Built from Phase 4's settlement_lines, reconciled against the gateway's settlement report for the
- * business's linked account, and written once (unique per business and month). There is no commission: the column is held
- * at 0 by the database. The gateway fees and shipping taken at payout are also recorded as pass-through charges, at cost,
- * with their counts; a business on its own gateway and courier has neither statement nor such charges.
+ * seller's balance with Bhava. Built from Phase 4's settlement_lines, reconciled against the gateway's settlement report for
+ * the business's linked account, and written once (unique per business and month). There is no commission: the column is
+ * held at 0 by the database. The gateway fees and shipping taken at payout are also recorded as pass-through charges, at
+ * cost, with their counts; a business on its own gateway and courier has neither statement nor such charges.
+ *
+ * The balance (opening, its movements, closing) is the seller's balance with Bhava from its ledger (payments/balance.js,
+ * R9-M4-F1), never worked out here from the month's figures and carried to the next month: a refund shortfall is owed once,
+ * on the balance, and the transfer that pays it off is the movement that clears it.
  */
 const nextMonth = (month) => {
   const d = new Date(`${month}T00:00:00Z`);
@@ -68,14 +73,12 @@ export function createStatements(ctx, { at }) {
       `SELECT ref, amount_paise, occurred_at FROM settlement_lines WHERE tenant_id = $1 AND kind = 'transfer' AND occurred_at >= $2::timestamptz AND occurred_at < $3::timestamptz ORDER BY occurred_at, id`,
       range,
     );
-    const [prev] = await db.query('SELECT closing_balance_paise FROM settlement_statements WHERE tenant_id = $1 AND month = $2::date', [tenantId(), prevMonth(month)]);
-    const opening = Number(prev?.closing_balance_paise ?? 0);
+    const balance = await balanceOver(db, { start: range[1], end: range[2] });
     const sales = Math.max(0, total('sale'));
     const refunds = Math.max(0, -total('refund'));
     const fees = p.payments ? Math.max(0, -(total('gateway_fee') + total('gateway_fee_tax'))) : 0;
     const shipping = p.shippingOnPayout ? Math.max(0, -total('shipping_charge')) : 0;
     const payouts = Math.max(0, total('transfer') + total('transfer_reversal'));
-    const closing = opening + sales - refunds - fees - shipping - payouts;
     const gateway = p.payments ? await settledByGateway(p.linkedAccount, month) : null;
     const reconciliation = gateway === null ? 'pending' : gateway === payouts ? 'matched' : 'mismatch';
     const counts = { orders: Number(of('sale').orders), refunds: Number(of('refund').n), shipments: Number(of('shipping_charge').n) };
@@ -83,9 +86,10 @@ export function createStatements(ctx, { at }) {
     return db.tx(async (t) => {
       const [row] = await t.query(
         `INSERT INTO settlement_statements (tenant_id, month, opening_balance_paise, sales_paise, refunds_paise, gateway_fees_paise, shipping_paise, commission_paise, payouts_paise,
-           closing_balance_paise, counts, payouts, reconciliation, reconciliation_details)
-         VALUES ($1, $2::date, $3, $4, $5, $6, $7, 0, $8, $9, $10::jsonb, $11::jsonb, $12, $13::jsonb) ON CONFLICT (tenant_id, month) DO NOTHING RETURNING *`,
-        [tenantId(), month, opening, sales, refunds, fees, shipping, payouts, closing, JSON.stringify(counts), JSON.stringify(payoutList), reconciliation, JSON.stringify({ gatewayPaise: gateway, payoutsPaise: payouts })],
+           closing_balance_paise, balance_movements_paise, balance_movements, counts, payouts, reconciliation, reconciliation_details)
+         VALUES ($1, $2::date, $3, $4, $5, $6, $7, 0, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15::jsonb) ON CONFLICT (tenant_id, month) DO NOTHING RETURNING *`,
+        [tenantId(), month, balance.openingPaise, sales, refunds, fees, shipping, payouts, balance.closingPaise, balance.movementsPaise, JSON.stringify(statementMovements(balance.movements)),
+          JSON.stringify(counts), JSON.stringify(payoutList), reconciliation, JSON.stringify({ gatewayPaise: gateway, payoutsPaise: payouts })],
       );
       const ref = `month:${month.slice(0, 7)}`;
       if (fees > 0) {
@@ -103,6 +107,7 @@ export function createStatements(ctx, { at }) {
   const toStatement = (s) => ({
     id: Number(s.id), month: new Date(s.month).toISOString().slice(0, 10), openingBalance: balanceOf(s.opening_balance_paise), salesPaise: Number(s.sales_paise), refundsPaise: Number(s.refunds_paise),
     gatewayFeesPaise: Number(s.gateway_fees_paise), shippingPaise: Number(s.shipping_paise), commissionPaise: 0, payoutsPaise: Number(s.payouts_paise), closingBalance: balanceOf(s.closing_balance_paise),
+    balanceMovements: (s.balance_movements ?? []).map(toStatementMovement),
     counts: { orders: Number(s.counts?.orders ?? 0), refunds: Number(s.counts?.refunds ?? 0), shipments: Number(s.counts?.shipments ?? 0) },
     payouts: (s.payouts ?? []).map((p) => ({ transferId: String(p.transferId), amountPaise: Number(p.amountPaise), at: p.at })), reconciliation: s.reconciliation,
     hasPdf: Boolean(s.pdf_key), hasCsv: Boolean(s.csv_key), sentAt: s.sent_at ? new Date(s.sent_at).toISOString() : null,

@@ -150,7 +150,10 @@ export const BhavaInvoice = z.object({
 /** A private file, by a link that expires. */
 export const BillingFile = z.object({ fileUrl: z.string(), fileName: z.string(), expiresAt: Timestamp });
 
-/** A balance is never a negative amount: it says which way it is owed. The database keeps it signed, positive when owed to the business. */
+/**
+ * A balance is never a negative amount: it says which way it is owed. The database keeps it signed, positive when owed to the
+ * business. On a settlement statement it is the seller's balance with Bhava from its ledger (balanceMovements).
+ */
 export const StatementBalance = z.object({ amountPaise: Paise, owedTo: z.enum(['business', 'bhava']) });
 export const SettlementStatement = z.object({
   id: Id,
@@ -164,6 +167,19 @@ export const SettlementStatement = z.object({
   commissionPaise: z.literal(0),
   payoutsPaise: Paise,
   closingBalance: StatementBalance,
+  /**
+   * The balance is the seller's balance with Bhava (managed payments, M-4), from its ledger: opening and closing are the
+   * ledger's at the start and end of the month, and these are its movements in the month, so closing = opening + their sum.
+   * amountPaise is from the seller's side: negative is owed to Bhava. Sales, refunds, fees, shipping and payouts are what
+   * happened in the month; they are not a second balance.
+   */
+  balanceMovements: z.array(z.object({
+    kind: z.enum(['refund_shortfall', 'late_reversal', 'transfer_deduction']),
+    amountPaise: z.number().int(),
+    balanceAfterPaise: z.number().int(),
+    orderNumber: z.string().nullable(),
+    at: Timestamp,
+  })),
   counts: z.object({ orders: Count, refunds: Count, shipments: Count }),
   payouts: z.array(z.object({ transferId: z.string(), amountPaise: Paise, at: Timestamp })),
   reconciliation: z.enum(['pending', 'matched', 'mismatch']),

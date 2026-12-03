@@ -50,8 +50,10 @@ test('F-83 and F-113: the statement shows every line type and no commission; fee
   const built = await shop.in(() => w.billing.statements.build(month));
   assert.deepEqual(
     [built.sales_paise, built.refunds_paise, built.gateway_fees_paise, built.shipping_paise, built.commission_paise, built.payouts_paise, built.closing_balance_paise].map(Number),
-    [300000, 20000, 7080, 15000, 0, 280000, -22080],
+    [300000, 20000, 7080, 15000, 0, 280000, 0],
+    // R9-M4-F1: the balance is the seller balance's ledger (none here), not the month's figures netted and carried on.
   );
+  assert.deepEqual([Number(built.opening_balance_paise), Number(built.balance_movements_paise), built.balance_movements], [0, 0, []]);
   assert.deepEqual(built.counts, { orders: 3, refunds: 1, shipments: 3 });
   assert.equal(built.payouts.length, 3);
   assert.equal(built.reconciliation, 'pending', 'no linked account to check against');
@@ -63,7 +65,7 @@ test('F-83 and F-113: the statement shows every line type and no commission; fee
   const list = await shop.api('GET', '/billing/statements');
   assert.equal(list.status, 200, list.text);
   const [s] = list.json.items;
-  assert.deepEqual([s.commissionPaise, s.closingBalance.amountPaise, s.closingBalance.owedTo, s.month], [0, 22080, 'bhava', month]);
+  assert.deepEqual([s.commissionPaise, s.closingBalance.amountPaise, s.closingBalance.owedTo, s.month, s.balanceMovements], [0, 0, 'business', month, []]);
   const link = await shop.api('GET', `/billing/statements/${s.id}/file?format=csv`);
   assert.equal(link.status, 200, link.text);
   const csv = await hit(w.app, link.json.fileUrl, { host: shop.host, token: shop.token });
