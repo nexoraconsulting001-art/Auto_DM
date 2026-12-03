@@ -2,8 +2,9 @@ import { ApiError } from '../../contracts/api/index.js';
 import { log } from '../../platform/log.js';
 import { tenantId } from '../../tenancy.js';
 import { pageOfFetched, readCursor } from '../admin-api/paging.js';
-import { balanceOver, statementMovements, toStatementMovement } from '../payments/balance.js';
+import { toStatementMovement } from '../payments/balance.js';
 import { monthBounds, previousMonth } from './meter.js';
+import { STATEMENT_INSERT, monthStatement, statementParams } from './statement-month.js';
 import { statementCsv, statementPdf } from './render.js';
 
 /**
@@ -30,10 +31,7 @@ import { statementCsv, statementPdf } from './render.js';
  * next month whatever it says.
  */
 const DAY = 86_400_000;
-const PAYMENT_ID = `(CASE WHEN l.ref ~ '^payment:[0-9]{1,18}$' THEN substring(l.ref from 9)::bigint ELSE r.payment_id END)`;
-const REFUND_ID = `(CASE WHEN l.ref ~ '^refund:[0-9]{1,18}$' THEN substring(l.ref from 8)::bigint END)`;
 const SHIPMENT = /^shipment:(\d{1,18})$/;
-const CANCELLED = /^shipment:(\d{1,18}):cancelled$/;
 const COLUMNS = `id, to_char(month, 'YYYY-MM-DD') AS month, opening_balance_paise, sales_paise, refunds_paise, gateway_fees_paise, shipping_paise, commission_paise, payouts_paise,
   closing_balance_paise, balance_movements_paise, balance_movements, counts, payouts, reconciliation, reconciliation_details, pdf_key, csv_key, sent_at, created_at`;
 
@@ -66,77 +64,6 @@ export function createStatements({ db, providers = {}, storage = null, queue = n
       [tenantId()],
     );
     return row;
-  }
-
-  /** Every settlement line of the month, with the payment it belongs to (through its refund for a refund line). */
-  async function linesOf(month) {
-    const { start, end } = monthBounds(month);
-    const rows = await db.query(
-      `SELECT l.id, l.kind, l.amount_paise, l.ref, l.status, l.order_id, l.occurred_at, o.order_number, p.id AS payment_id, p.mode AS payment_mode, p.transfer_id, p.gateway_payment_id,
-              p.fee_paise, p.fee_tax_paise
-       FROM settlement_lines l
-       JOIN orders o ON o.tenant_id = l.tenant_id AND o.id = l.order_id
-       LEFT JOIN refunds r ON r.tenant_id = l.tenant_id AND r.id = ${REFUND_ID}
-       LEFT JOIN payments p ON p.tenant_id = l.tenant_id AND p.id = ${PAYMENT_ID}
-       WHERE l.tenant_id = $1 AND l.occurred_at >= $2::timestamptz AND l.occurred_at < $3::timestamptz
-       ORDER BY l.occurred_at, l.id`,
-      [tenantId(), start, end],
-    );
-    return rows.map((r) => ({
-      id: Number(r.id), kind: r.kind, amountPaise: n(r.amount_paise), ref: r.ref, status: r.status, orderId: r.order_id, orderNumber: r.order_number, at: r.occurred_at,
-      paymentId: r.payment_id === null ? null : Number(r.payment_id), managed: r.payment_mode === 'managed', transferId: r.transfer_id ?? '', gatewayPaymentId: r.gateway_payment_id ?? '',
-      feePaise: n(r.fee_paise) + n(r.fee_tax_paise), counted: false,
-    }));
-  }
-
-  /** The figures, from the lines alone. Returns the totals and what could not be placed. */
-  function figures(lines, { shippingOnPayout }) {
-    const t = { sales: 0, refunds: 0, fees: 0, shippingCharges: 0, shippingCredits: 0, transfers: 0, reversals: 0 };
-    const orders = new Set();
-    const counts = { refunds: 0, shipments: 0, transfers: 0, reviewLines: 0 };
-    const payouts = [];
-    const unplaced = [];
-    for (const l of lines) {
-      if (l.status === 'review') counts.reviewLines++;
-      const paymentLine = ['sale', 'gateway_fee', 'gateway_fee_tax', 'refund', 'transfer', 'transfer_reversal'].includes(l.kind);
-      if (paymentLine && !l.managed) continue; // the seller's own gateway, or cash: not money through Bhava
-      l.counted = true;
-      if (l.kind === 'sale') {
-        t.sales += l.amountPaise;
-        orders.add(l.orderId);
-      } else if (l.kind === 'gateway_fee' || l.kind === 'gateway_fee_tax') t.fees -= l.amountPaise;
-      else if (l.kind === 'refund') {
-        t.refunds -= l.amountPaise;
-        counts.refunds++;
-      } else if (l.kind === 'transfer') {
-        t.transfers += l.amountPaise;
-        counts.transfers++;
-        payouts.push({ transferId: l.transferId, amountPaise: l.amountPaise, at: new Date(l.at).toISOString(), paymentId: l.paymentId });
-      } else if (l.kind === 'transfer_reversal') t.reversals -= l.amountPaise;
-      else if (l.kind === 'shipping_charge') {
-        counts.shipments++;
-        if (shippingOnPayout) t.shippingCharges -= l.amountPaise;
-        else l.counted = false;
-      } else if (l.kind === 'adjustment' && CANCELLED.test(l.ref)) {
-        if (shippingOnPayout) t.shippingCredits += l.amountPaise;
-        else l.counted = false;
-      } else {
-        l.counted = false;
-        unplaced.push(l);
-      }
-    }
-    // The columns are amounts that can't be negative. A reversal is money taken back from a payout; a month with more taken
-    // back than paid out shows no payout and lets the reversal offset that month's refunds, which it always covers (a
-    // reversal is written with its refund). A courier credit larger than the month's charges is a difference.
-    const netPayouts = t.transfers - t.reversals;
-    const payoutsPaise = Math.max(0, netPayouts);
-    const refundsPaise = netPayouts >= 0 ? t.refunds : t.refunds + netPayouts;
-    const shippingNet = t.shippingCharges - t.shippingCredits;
-    return {
-      t, orders: orders.size, counts, payouts, unplaced,
-      salesPaise: t.sales, refundsPaise: Math.max(0, refundsPaise), gatewayFeesPaise: Math.max(0, t.fees), shippingPaise: Math.max(0, shippingNet),
-      payoutsPaise, leftovers: { reversalsBeyondRefunds: Math.max(0, -refundsPaise), shippingCreditBeyondCharges: Math.max(0, -shippingNet), feeCredit: Math.max(0, -t.fees) },
-    };
   }
 
   /** Our payouts and fees against the gateway's report, our courier charges against the courier's. Every difference, never a fix. */
@@ -207,7 +134,7 @@ export function createStatements({ db, providers = {}, storage = null, queue = n
 
     for (const l of f.unplaced) differences.push({ kind: 'unplaced_line', ref: `${l.kind}:${l.ref}`, ourPaise: l.amountPaise, reportPaise: 0 });
     if (f.leftovers.shippingCreditBeyondCharges) differences.push({ kind: 'shipping_credit_beyond_charges', ourPaise: f.leftovers.shippingCreditBeyondCharges, reportPaise: 0 });
-    if (f.leftovers.reversalsBeyondRefunds) differences.push({ kind: 'reversals_beyond_refunds', ourPaise: f.leftovers.reversalsBeyondRefunds, reportPaise: 0 });
+    if (f.leftovers.reversalsBeyondPayouts) differences.push({ kind: 'reversals_beyond_payouts', ourPaise: f.leftovers.reversalsBeyondPayouts, reportPaise: 0 });
     if (f.leftovers.feeCredit) differences.push({ kind: 'fee_credit', ourPaise: f.leftovers.feeCredit, reportPaise: 0 });
     if (f.counts.reviewLines) details.linesInReview = f.counts.reviewLines;
     details.differences = differences.slice(0, 500);
@@ -227,29 +154,22 @@ export function createStatements({ db, providers = {}, storage = null, queue = n
     const existing = await byMonth(month);
     if (existing?.sent_at && existing.reconciliation !== 'pending') return existing;
 
-    const lines = await linesOf(month);
-    const f = figures(lines, { shippingOnPayout: (s.charge_billing ?? 'payout') === 'payout' });
+    // The month's figures and balance, worked out as billing's writer works them out (statement-month.js).
+    const { lines, figures: f, columns } = await monthStatement(db, month, { chargeBilling: s.charge_billing });
     const { reconciliation, details } = await reconcile(month, lines, f, s);
     let row;
     if (existing?.sent_at) {
       [row] = await db.query(`UPDATE settlement_statements SET reconciliation = $3, reconciliation_details = $4::jsonb WHERE tenant_id = $1 AND id = $2 RETURNING ${COLUMNS}`, [tenantId(), existing.id, reconciliation, JSON.stringify(details)]);
     } else {
-      const { start, end } = monthBounds(month);
-      const balance = await balanceOver(db, { start, end });
-      const counts = { orders: f.orders, refunds: f.counts.refunds, shipments: f.counts.shipments, transfers: f.counts.transfers };
-      const payouts = f.payouts.map(({ transferId, amountPaise, at: when }) => ({ transferId, amountPaise, at: when }));
       [row] = await db.query(
-        `INSERT INTO settlement_statements (tenant_id, month, opening_balance_paise, sales_paise, refunds_paise, gateway_fees_paise, shipping_paise, commission_paise, payouts_paise,
-           closing_balance_paise, balance_movements_paise, balance_movements, counts, payouts, reconciliation, reconciliation_details)
-         VALUES ($1, $2::date, $3, $4, $5, $6, $7, 0, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15::jsonb)
+        `${STATEMENT_INSERT}
          ON CONFLICT (tenant_id, month) DO UPDATE SET opening_balance_paise = EXCLUDED.opening_balance_paise, sales_paise = EXCLUDED.sales_paise, refunds_paise = EXCLUDED.refunds_paise,
            gateway_fees_paise = EXCLUDED.gateway_fees_paise, shipping_paise = EXCLUDED.shipping_paise, payouts_paise = EXCLUDED.payouts_paise, closing_balance_paise = EXCLUDED.closing_balance_paise,
            balance_movements_paise = EXCLUDED.balance_movements_paise, balance_movements = EXCLUDED.balance_movements,
            counts = EXCLUDED.counts, payouts = EXCLUDED.payouts, reconciliation = EXCLUDED.reconciliation, reconciliation_details = EXCLUDED.reconciliation_details
            WHERE settlement_statements.sent_at IS NULL
          RETURNING ${COLUMNS}`,
-        [tenantId(), month, balance.openingPaise, f.salesPaise, f.refundsPaise, f.gatewayFeesPaise, f.shippingPaise, f.payoutsPaise, balance.closingPaise, balance.movementsPaise,
-          JSON.stringify(statementMovements(balance.movements)), JSON.stringify(counts), JSON.stringify(payouts), reconciliation, JSON.stringify(details)],
+        statementParams(month, columns, reconciliation, details),
       );
       row ??= await byMonth(month); // sent by another run meanwhile
     }
@@ -317,5 +237,5 @@ export function createStatements({ db, providers = {}, storage = null, queue = n
     return { buffer, type: format === 'pdf' ? 'application/pdf' : 'text/csv; charset=utf-8', name: `bhava-statement-${row.month.slice(0, 7)}.${format}` };
   }
 
-  return { run, list, get, fileLink, file, linesOf, previousMonth };
+  return { run, list, get, fileLink, file, previousMonth };
 }
