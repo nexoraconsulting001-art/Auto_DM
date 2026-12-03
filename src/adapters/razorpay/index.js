@@ -368,6 +368,11 @@ function createBilling(config, request) {
       await request('DELETE', `/v1/addons/${encodeURIComponent(target)}`, { headers: auth() });
       return true;
     },
+    /** One add-on line and the subscription invoice that charged it (invoiceId null while it waits for a charge). */
+    async fetchAddon(addonId) {
+      const { body } = await request('GET', `/v1/addons/${encodeURIComponent(need(addonId, 'an add-on id'))}`, { headers: auth(), retries: 2 });
+      return { id: body.id, subscriptionId: body.subscription_id ?? null, invoiceId: body.invoice_id ?? null };
+    },
     async cancel(id, { atCycleEnd = false } = {}) {
       const { body } = await request('POST', `${sub(id)}/cancel`, { headers: auth(), json: { cancel_at_cycle_end: atCycleEnd ? 1 : 0 } });
       return toSubscription(body);

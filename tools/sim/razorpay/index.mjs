@@ -18,6 +18,7 @@
  *   POST /v1/subscriptions { plan_id, customer_id, total_count, notes }      GET /v1/subscriptions/:id
  *   PATCH /v1/subscriptions/:id { plan_id, schedule_change_at: 'now' | 'cycle_end' }                 POST /v1/subscriptions/:id/cancel
  *   POST /v1/subscriptions/:id/addons { item: { name, amount }, quantity, notes }    DELETE /v1/addons/:id (only one not yet charged)
+ *   GET  /v1/addons/:id   one add-on, with invoice_id: the subscription invoice that charged it (null until then)
  *   GET  /v1/invoices?subscription_id=&count=&skip=   a subscription's invoices, newest first: one per renewal, 'paid' with its
  *        payment_id, or 'issued' while the charge has failed (Razorpay retries it)
  *   POST /v1/invoices { type: 'invoice', customer_id, line_items: [{ name, amount, quantity }], receipt, expire_by?, notes }   a one-off bill
@@ -396,6 +397,12 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
         const all = [...addons.values()].filter((a) => a.created_at >= from && a.created_at <= to).sort((x, y) => y.created_at - x.created_at || (x.id < y.id ? 1 : -1));
         const items = all.slice(skip, skip + count);
         return { entity: 'collection', count: items.length, items };
+      });
+      on('GET', '/v1/addons/:id', (req) => {
+        billingOnly(req);
+        const addon = addons.get(req.params.id);
+        if (!addon) throw razorpayError(400, 'The id provided does not exist');
+        return { ...addon };
       });
       on('DELETE', '/v1/addons/:id', (req) => {
         billingOnly(req);

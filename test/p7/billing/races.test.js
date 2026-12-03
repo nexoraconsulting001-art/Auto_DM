@@ -82,17 +82,27 @@ test('two plan changes at once leave one plan: the subscription’s and the busi
   await shop.subscribe('t1');
   const [a, b] = await Promise.all([shop.change('t2'), shop.change('t3')]);
   assert.deepEqual([a.status, b.status], [200, 200]);
+  // M3 (charge-at-purchase, user decision 2026-11-30): an upgrade is charged first and granted once paid. Of the two at once,
+  // the later one's bill is the only one left to pay; the other was ended.
+  assert.equal((await shop.tenantRow()).plan, 't1', 'nothing is granted before a payment');
+  const bills = await w.sql(`SELECT * FROM billing_charges WHERE tenant_id = $1 AND kind = 'plan' ORDER BY id`, [shop.tenant.id]);
+  const open = bills.filter((x) => x.status === 'open');
+  assert.equal(open.length, 1, JSON.stringify(bills.map((x) => [x.plan_code, x.status])));
+  await w.payBill(open[0].provider_invoice_id);
   const s = await shop.sub();
+  assert.equal(s.plan, open[0].plan_code, 'the paid upgrade is the plan');
   const tenant = await shop.tenantRow();
   assert.ok(['t2', 't3'].includes(s.plan));
   assert.equal(tenant.plan, s.plan, 'one plan');
   const last = await w.one('SELECT to_plan FROM plan_changes WHERE tenant_id = $1 ORDER BY id DESC LIMIT 1', [shop.tenant.id]);
   assert.equal(last.to_plan, tenant.plan);
-  const provider = await w.rzp.get(`/v1/subscriptions/${s.provider_subscription_id}`).catch(() => null);
-  if (provider?.plan_id) {
-    const p = await w.one('SELECT plan_code FROM provider_plans WHERE provider_plan_id = $1', [provider.plan_id]);
-    assert.equal(p.plan_code, s.plan, 'and the provider charges for the same plan');
-  }
+  // The paid period's difference was charged on the bill; Razorpay charges the same plan from its next renewal.
+  await w.rzp.post('/subscriptions/charge', { id: s.provider_subscription_id });
+  await w.settle();
+  const provider = (await w.rzp.get('/state')).subscriptions.find((x) => x.id === s.provider_subscription_id);
+  const p = await w.one('SELECT plan_code FROM provider_plans WHERE provider_plan_id = $1', [provider.plan_id]);
+  assert.equal(p.plan_code, s.plan, 'and the provider charges for the same plan');
+  assert.equal((await shop.tenantRow()).plan, s.plan);
 
   // A downgrade waits for the period's end; the same request again changes nothing more.
   const down = await shop.change('t1');

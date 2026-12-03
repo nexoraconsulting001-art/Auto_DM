@@ -17,13 +17,13 @@ import { creditLines, discountFor, taxedLine, totalsOf } from './money.js';
  * (migration 700); nothing here names a price. No method takes an amount, a price or a discount from a caller.
  *
  *   catalog() / plan()                         what the owner may buy, and what the business is on
- *   change({ plan, cycle }, user)              an upgrade now; a downgrade or a cycle change at the period's end
+ *   change({ plan, cycle }, user)              an upgrade once its difference is paid (M3); a downgrade or a cycle change at the period's end
  *   addItem({ code, quantity, requestKey }, user) / removeItem(id, user)
  *   invoices.list(query) / invoices.get(id)    Bhava's invoices and credit notes to this business
  *   applyCharge / applyFailure / ...           what the provider's webhooks do (webhooks.js routes them here)
  *   renewals()                                 queues the next period's add-on lines; makes the monthly pass-through bills
  *   applyBill / openBill / expireBill          one-off bills (billing_charges): an add-on charged when bought and granted
- *                                              once paid (M-1), the monthly and the final pass-through bill (M-2)
+ *                                              once paid (M-1), an upgrade's difference (M3), the monthly and the final pass-through bill (M-2)
  *   graceSweep()                               reminders during grace, then the owner-locked pause (or Free) after it
  *   platform.*                                 the Platform Console's view and overrides (platform.js)
  *
@@ -365,6 +365,63 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     if (!complete(settings)) throw new ApiError('conflict', 'Paid plans aren’t open yet. Please try again later.', { reason: 'billing_not_ready' });
   };
 
+  /**
+   * What an upgrade now charges (M3): the dearer plan's price less the current plan's, both at the subscription's cycle and
+   * after its offer, for what is left of the paid period. With billing_settings.proration 'daily' the days left; otherwise
+   * each month begun is a month charged (all of it for a monthly plan), as for an add-on bought mid-period (firstLine).
+   */
+  async function upgradeLine(q, { s, target, offer, settings, placeOfSupply }) {
+    const [from, to] = [await priceOf(q, s.plan, s.cycle), await priceOf(q, target, s.cycle)];
+    const info = await planOf(q, target);
+    if (!from || !to || !info) throw new ApiError('validation_failed', 'Choose a plan.', { fields: { plan: 'Choose a plan' } });
+    const full = Math.max(0, Number(to.amount_paise) - Number(from.amount_paise));
+    const months = monthsOf(s.cycle);
+    const end = +new Date(s.current_period_end);
+    const start = s.current_period_start ? +new Date(s.current_period_start) : end - months * 30 * DAY;
+    const left = Math.max(0, end - +at());
+    let gross;
+    let part;
+    if (settings.proration === 'daily') {
+      const daysInCycle = Math.max(1, Math.round((end - start) / DAY));
+      const daysLeft = Math.min(daysInCycle, Math.max(1, Math.ceil(left / DAY)));
+      gross = proratedPaise(full, { rule: 'daily', daysLeft, daysInCycle });
+      part = `${daysLeft} of ${daysInCycle} days`;
+    } else {
+      const monthsLeft = Math.min(months, Math.max(1, Math.ceil(left / ((end - start) / months))));
+      gross = proratedPaise(full, { rule: 'daily', daysLeft: monthsLeft, daysInCycle: months });
+      part = months > 1 ? `${monthsLeft} of ${months} months` : 'rest of this month';
+    }
+    return taxedLine({
+      kind: 'plan', code: target, description: `Upgrade to ${info.name} plan, ${part}`, sac: settings.sac, quantity: 1, unitPaise: gross, grossPaise: gross,
+      discountPaise: discountFor(gross, offer), rateBp: settings.tax_rate_bp, sellerState: settings.state_code, placeOfSupply,
+      periodStart: day(at()), periodEnd: day(s.current_period_end),
+    });
+  }
+
+  /**
+   * Moves a paid subscription up to `plan` for the rest of its period, once the difference is paid (or was nothing). Razorpay
+   * charges the dearer plan from the next cycle (at cycle_end: a change 'now' may charge again what was just paid); a new
+   * cycle, when asked for, starts then too.
+   */
+  async function moveUp(t, s, { plan: target, cycle, planId }) {
+    await provider().changeSubscription(s.provider_subscription_id, { planId, at: 'cycle_end' });
+    const later = cycle !== s.cycle;
+    await t.query('UPDATE subscriptions SET plan = $2, next_plan = $3, next_cycle = $4, updated_at = now() WHERE id = $1', [s.id, target, later ? target : null, later ? cycle : null]);
+  }
+
+  /**
+   * Grants a paid upgrade bill (applyBill): only while the subscription is still in the paid period the bill was priced for
+   * and still below the plan bought. -> true when moved
+   */
+  async function grantUpgrade(t, bill) {
+    const s = await subOf(t, { forUpdate: true });
+    if (!s?.provider_subscription_id || !LIVE.includes(s.status) || !s.current_period_end || s.next_plan === 'free') return false;
+    if (+new Date(s.current_period_end) !== +new Date(bill.period_end) || planRank(bill.plan_code) <= planRank(s.plan)) return false;
+    await moveUp(t, s, { plan: bill.plan_code, cycle: bill.plan_cycle, planId: bill.provider_plan_id });
+    await writeAudit(t, { actor: 'billing', action: 'billing.change', target: 'plan', details: { from: s.plan, to: bill.plan_code, cycle: bill.plan_cycle, effective: 'paid', bill: Number(bill.id) } });
+    return true;
+  }
+
   async function change({ plan: target, cycle: wanted }, user) {
     if (!(await planOf(db, target))) throw new ApiError('validation_failed', 'Choose a plan.', { fields: { plan: 'Choose a plan' } });
     const settings = await settingsOf(db);
@@ -394,6 +451,20 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
         const s = await subOf(t, { forUpdate: true });
         const audit = (effective) => writeAudit(t, { actor, action: 'billing.change', target: 'plan', details: { from: tNow.plan, to: target, cycle, effective } });
         const live = s && s.provider_subscription_id && s.status !== 'cancelled';
+
+        // An upgrade waiting for its payment (M3): the same upgrade asked again answers its bill; any other change ends that
+        // bill first, so it can no longer be paid and the plan it would buy is never granted. A bill the provider has already
+        // been paid (or could not be asked about) stays, and its payment is applied when it comes: the change waits for that.
+        const [waiting] = await t.query(`SELECT * FROM billing_charges WHERE tenant_id = $1 AND kind = 'plan' AND status = 'open' FOR UPDATE`, [tenantId()]);
+        if (waiting) {
+          const same = live && waiting.plan_code === target && waiting.plan_cycle === cycle && s.current_period_end && +new Date(waiting.period_end) === +new Date(s.current_period_end)
+            && (!waiting.expires_at || new Date(waiting.expires_at) > at());
+          if (same) return { effective: 'now', checkoutUrl: null, billId: Number(waiting.id) };
+          if (!(await closeBill(t, waiting))) {
+            throw new ApiError('conflict', 'Your upgrade payment is still being processed. Please try again in a few minutes.', { reason: 'upgrade_pending' });
+          }
+          await writeAudit(t, { actor, action: 'billing.upgrade_cancelled', target: `bill:${waiting.id}`, details: { plan: waiting.plan_code, cycle: waiting.plan_cycle } });
+        }
 
         if (target === 'free') {
           if (!live) {
@@ -475,10 +546,28 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
         if (s.next_plan === 'free') throw new ApiError('conflict', 'Your plan ends when this period does. Pick a plan again after that.', { reason: 'ending' });
         if (s.next_plan === target && (s.next_cycle ?? s.cycle) === cycle) return { effective: 'period_end', checkoutUrl: null };
         if (planRank(target) > planRank(s.plan)) {
-          await provider().changeSubscription(s.provider_subscription_id, { planId, at: 'now' });
-          await t.query('UPDATE subscriptions SET plan = $2, cycle = $3, next_plan = NULL, next_cycle = NULL, updated_at = now() WHERE id = $1', [s.id, target, cycle]);
-          await audit('now');
-          return { effective: 'now', checkoutUrl: null };
+          // Charged first, on its own bill, and granted only once that is paid (M3; the M-1 principle, user decision
+          // 2026-11-30): the difference for what is left of this paid period. Razorpay is never asked to change the plan now,
+          // which may or may not charge; once paid it charges the dearer plan from the next cycle (moveUp).
+          if (+new Date(s.current_period_end) - +at() < PAY_WINDOW_MS + RENEWAL_MARGIN_MS) {
+            throw new ApiError('conflict', 'Your plan renews within the next two hours. Upgrade after it renews.', { reason: 'renewing' });
+          }
+          const pos = placeOfSupply || settings.state_code;
+          const line = await upgradeLine(t, { s, target, offer: asOffer(await offerRow(t, s.offer_code)), settings, placeOfSupply: pos });
+          if (line.totalPaise <= 0) {
+            // Nothing to pay (the same price, or an offer took it all): moved now.
+            await moveUp(t, s, { plan: target, cycle, planId });
+            await audit('now');
+            return { effective: 'now', checkoutUrl: null };
+          }
+          const [{ count }] = await t.query(`SELECT count(*)::int AS count FROM billing_charges WHERE tenant_id = $1 AND kind = 'plan'`, [tenantId()]);
+          const [bill] = await t.query(
+            `INSERT INTO billing_charges (tenant_id, kind, charge_key, amount_paise, lines, place_of_supply, period_end, expires_at, plan_code, plan_cycle, provider_plan_id)
+             VALUES ($1, 'plan', $2, $3, $4::jsonb, $5, $6::timestamptz, $7::timestamptz, $8, $9, $10) RETURNING id`,
+            [tenantId(), `plan:${s.id}:${count + 1}`, line.totalPaise, JSON.stringify([line]), pos, iso(s.current_period_end), iso(+at() + PAY_WINDOW_MS), target, cycle, planId],
+          );
+          await audit('on_payment');
+          return { effective: 'now', checkoutUrl: null, billId: Number(bill.id) };
         }
         await provider().changeSubscription(s.provider_subscription_id, { planId, at: 'cycle_end' });
         await t.query('UPDATE subscriptions SET next_plan = $2, next_cycle = $3, updated_at = now() WHERE id = $1', [s.id, target, cycle]);
@@ -489,6 +578,14 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       throw providerFailure(err);
     }
 
+    if (result.billId) {
+      // The provider's page to pay the upgrade on. With its answer lost the upgrade waits unpaid; asked again, the same receipt.
+      try {
+        result.checkoutUrl = await openBill(result.billId);
+      } catch (err) {
+        throw providerFailure(err);
+      }
+    }
     if (target === 'free' && result.effective === 'period_end') await endUnpaid(actor);
     if (target === 'free' && result.effective === 'now') {
       await endWithSubscription(actor);
@@ -569,7 +666,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       if (bill.expires_at && new Date(bill.expires_at) <= at()) return null;
       const customerId = await customerOf(t);
       const made = await provider().createBill({
-        customerId, receipt: receiptOf(bill), description: bill.kind === 'item' ? 'Bhava add-on' : 'Bhava: WhatsApp, AI and courier costs',
+        customerId, receipt: receiptOf(bill), description: { item: 'Bhava add-on', plan: 'Bhava plan upgrade' }[bill.kind] ?? 'Bhava: WhatsApp, AI and courier costs',
         lines: bill.lines.map((l) => ({ name: l.description, amountPaise: Number(l.totalPaise) })), expireBy: bill.expires_at, notes: { tenant: String(tenantId()) },
       });
       await t.query('UPDATE billing_charges SET provider_invoice_id = $3, provider_url = $4 WHERE tenant_id = $1 AND id = $2', [tenantId(), bill.id, made.id, String(made.shortUrl ?? '').slice(0, 300)]);
@@ -941,8 +1038,24 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
   const seenPayment = async (t, id) => Boolean((await t.query(`SELECT 1 FROM billing_payments WHERE tenant_id = $1 AND provider = 'razorpay' AND provider_payment_id = $2`, [tenantId(), id]))[0]);
 
   /**
+   * Whether Razorpay charged this queued add-on line on the subscription invoice `invoiceId` (M5), read from the add-on
+   * itself. An add-on Razorpay does not know, or a payment that names no invoice, is not a match: never a guess. A provider
+   * that cannot be asked fails the charge, which is tried again (webhook retry, reconcile).
+   */
+  async function chargedOn(item, invoiceId) {
+    if (!invoiceId) return false;
+    try {
+      return (await provider().fetchAddon(item.provider_item_id))?.invoiceId === invoiceId;
+    } catch (err) {
+      if (!(err instanceof ProviderError) || ![400, 404].includes(err.status)) throw err;
+      log.warn('billing.addon_unknown', { item: Number(item.id), status: err.status });
+      return false;
+    }
+  }
+
+  /**
    * subscription.charged: one billing_payments row and one invoice per provider payment id (F-51), whatever the order or the
-   * number of deliveries. The invoice carries the plan for the period paid, each add-on line queued for it, and the
+   * number of deliveries. The invoice carries the plan for the period paid, each add-on line Razorpay charged on it, and the
    * pass-through charges waiting, each with its count. A charge older than the state already applied still records its
    * payment and invoice, and changes no status.
    */
@@ -967,7 +1080,11 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       const addons = await addonsByCode(t);
       const lines = [];
       if (planInfo && planInfo.plan_code !== 'free') lines.push(await planLine(t, { plan: planInfo.plan_code, cycle: planInfo.cycle, offer, settings, placeOfSupply: pos, periodStart, periodEnd }));
-      const queued = await t.query(`SELECT * FROM subscription_items WHERE tenant_id = $1 AND provider_item_id IS NOT NULL AND provider_item_id NOT LIKE 'free:%' ORDER BY id`, [business]);
+      // Only the add-on lines Razorpay charged on this payment's own invoice (M5): a line still waiting there, or charged on
+      // another invoice, is not on this one, whatever order the payments come in. It stays queued for the charge that takes it.
+      const waitingLines = await t.query(`SELECT * FROM subscription_items WHERE tenant_id = $1 AND provider_item_id IS NOT NULL AND provider_item_id NOT LIKE 'free:%' ORDER BY id`, [business]);
+      const queued = [];
+      for (const item of waitingLines) if (await chargedOn(item, ev.payment.invoiceId)) queued.push(item);
       for (const item of queued) lines.push(itemLine(item, addons.get(item.addon_code), { offer, settings, placeOfSupply: pos, months }));
       // Pass-through rows queued on this subscription before M-2 (renewals used to ask the provider to add them to the next
       // charge), one line per kind and month, as they were asked for. Since M-2 they go on their own bill (billing_charge_id).
@@ -1068,11 +1185,17 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       const paidTwice = bill.status === 'paid';
       let endedUnpaid = false;
       let granted = null;
+      let upgraded = false;
+      let upgradeLate = false;
       if (!paidTwice) {
         await t.query(`UPDATE billing_charges SET status = 'paid', provider_payment_id = $3, invoice_id = $4, paid_at = now() WHERE tenant_id = $1 AND id = $2`, [business, bill.id, ev.payment.id, invoice.id]);
         if (bill.kind === 'item') {
           granted = await grant(t, bill.item_id, { billedThrough: bill.period_end });
           endedUnpaid = !granted;
+        } else if (bill.kind === 'plan') {
+          // An upgrade is granted now that it is paid (M3), unless the period it was priced for is over or it was cancelled.
+          upgraded = await grantUpgrade(t, bill);
+          upgradeLate = !upgraded;
         } else {
           await t.query('UPDATE pass_through_charges SET invoice_id = $3 WHERE tenant_id = $1 AND billing_charge_id = $2 AND invoice_id IS NULL', [business, bill.id, invoice.id]);
         }
@@ -1080,7 +1203,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       await writeAudit(t, { actor: 'billing', action: 'billing.bill_paid', target: `invoice:${invoice.id}`, details: { bill: Number(bill.id), kind: bill.kind, amountPaise: ev.payment.amountPaise ?? 0, invoice: invoice.number } });
       const expected = Number(bill.amount_paise);
       return {
-        outcome: 'processed', bill, invoiceId: invoice.id, granted, endedUnpaid, paidTwice,
+        outcome: 'processed', bill, invoiceId: invoice.id, granted, endedUnpaid, paidTwice, upgraded, upgradeLate,
         mismatch: expected !== Number(ev.payment.amountPaise ?? 0) ? { expected, got: Number(ev.payment.amountPaise ?? 0) } : null,
       };
     });
@@ -1093,6 +1216,13 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
           : `A business paid for an add-on that had already ended unpaid (bill ${out.bill.id}, payment ${ev.payment.id}, invoice ${out.invoiceId}). Refund it and issue a credit note, or grant it by hand.`,
       });
     }
+    if (out.upgradeLate) {
+      await opsAlert(platformDb, {
+        tenantId: business, kind: 'billing.upgrade_paid_late', target: `invoice:${out.invoiceId}`, dedupeKey: `billing-upgrade-late:${ev.payment.id}`,
+        message: `A business paid for a plan upgrade after the period it was priced for had ended or the upgrade was withdrawn (bill ${out.bill.id}, payment ${ev.payment.id}, invoice ${out.invoiceId}). It was not granted: refund it and issue a credit note.`,
+      });
+    }
+    if (out.upgraded) await syncPlan(business, { source: 'billing', reason: `upgrade paid (bill ${out.bill.id})` });
     if (out.mismatch) {
       log.warn('billing.amount_mismatch', { tenantId: business, invoice: out.invoiceId, expected: out.mismatch.expected, got: out.mismatch.got });
       await opsAlert(platformDb, { tenantId: business, kind: 'billing.amount_mismatch', message: `A Bhava bill payment of ${out.mismatch.got} paise does not match the ${out.mismatch.expected} paise its invoice lists (invoice ${out.invoiceId}). Check it and issue a credit note if needed.`, target: `invoice:${out.invoiceId}`, dedupeKey: `billing-mismatch:${out.invoiceId}` });
