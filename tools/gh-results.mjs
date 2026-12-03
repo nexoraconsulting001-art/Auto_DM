@@ -8,106 +8,34 @@
  * per-file times the node:test shards printed (tools/ci-timing.mjs) beside the report, as <report>-timings.json, so
  * tools/ci-timings.json can be refreshed from a real run.
  *
- * Sign-in: the token comes from Git Credential Manager at run time (`git credential fill` for github.com). It stays in
+ * Sign-in (tools/gh-api.mjs): the token comes from Git Credential Manager at run time (`git credential fill` for github.com). It stays in
  * memory and is sent only in the Authorization header to api.github.com; a log download's redirect is followed
  * without it. With no token the public API is used, which cannot read job logs: the report says so.
  *
  * Exit 0 all runs passed, 1 something failed, 2 still running (or never started) when time ran out.
  */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { renderE2eErrors, unzip } from './gh-e2e-report.mjs';
+import { githubClient, option, positional, readToken, repoName } from './gh-api.mjs';
 
-const API = 'https://api.github.com';
 const PASSED = new Set(['success', 'skipped', 'neutral']);
 
-function option(name, fallback) {
-  const at = process.argv.indexOf(`--${name}`);
-  return at >= 0 ? process.argv[at + 1] : fallback;
-}
-const positional = process.argv.slice(2).filter((arg, i, all) => !arg.startsWith('--') && !(i > 0 && all[i - 1].startsWith('--')));
-
-/** owner/name from --repo, GITHUB_REPOSITORY, or the origin remote's URL. */
-function repoName() {
-  const given = option('repo', process.env.GITHUB_REPOSITORY || '');
-  if (given) return given;
-  try {
-    const url = execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return url.match(/github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?$/)?.[1] ?? '';
-  } catch {
-    return '';
-  }
-}
 const repo = repoName();
 const maxMinutes = Number(option('max-minutes', 180));
 const intervalMs = Number(option('interval-s', 60)) * 1000;
-const sha = execFileSync('git', ['rev-parse', positional[0] ?? 'HEAD'], { encoding: 'utf8' }).trim();
+const sha = execFileSync('git', ['rev-parse', positional()[0] ?? 'HEAD'], { encoding: 'utf8' }).trim();
 const out = path.resolve(option('out', path.join(os.tmpdir(), `ci-${sha.slice(0, 7)}.md`)));
 
-/** The account named in the origin remote's URL (https://user@github.com/...), so GCM can pick its saved sign-in. */
-function originUser() {
-  try {
-    const url = new URL(execFileSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8' }).trim());
-    return url.hostname === 'github.com' && url.username ? decodeURIComponent(url.username) : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The saved github.com sign-in, or null. Never printed and never written anywhere. */
-function readToken() {
-  // With several saved accounts GCM needs the user name; without one it would ask, which it may not do here.
-  const users = [...new Set([option('user', null), originUser(), null])];
-  for (const user of users) {
-    const res = spawnSync('git', ['credential', 'fill'], {
-      input: `protocol=https\nhost=github.com\n${user ? `username=${user}\n` : ''}\n`,
-      encoding: 'utf8',
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
-      timeout: 60_000,
-      windowsHide: true,
-    });
-    const line = res.status === 0 ? String(res.stdout).split(/\r?\n/).find((l) => l.startsWith('password=')) : null;
-    if (line && line.length > 'password='.length) return line.slice('password='.length);
-  }
-  return null;
-}
-
 const token = readToken();
-const headers = (withToken = true) => ({
-  accept: 'application/vnd.github+json',
-  'x-github-api-version': '2022-11-28',
-  'user-agent': 'ci-results',
-  ...(withToken && token ? { authorization: `Bearer ${token}` } : {}),
-});
-
-async function get(pathname) {
-  const res = await fetch(`${API}${pathname}`, { headers: headers(), signal: AbortSignal.timeout(60_000) });
-  if (!res.ok) throw new Error(`GitHub API ${res.status} for ${pathname.split('?')[0]}`);
-  return res.json();
-}
-
-async function getAll(pathname, key) {
-  const rows = [];
-  for (let page = 1; page < 20; page++) {
-    const body = await get(`${pathname}${pathname.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
-    rows.push(...(body[key] ?? []));
-    if ((body[key] ?? []).length < 100) break;
-  }
-  return rows;
-}
+const { get, getAll, download } = githubClient({ token, userAgent: 'ci-results' });
 
 /** A job's log as text, or null. The redirect goes to a signed storage URL, fetched without the token. */
 async function jobLog(id) {
   if (!token) return null;
-  const first = await fetch(`${API}/repos/${repo}/actions/jobs/${id}/logs`, { headers: headers(), redirect: 'manual', signal: AbortSignal.timeout(60_000) });
-  let res = first;
-  if (first.status >= 300 && first.status < 400) {
-    const location = first.headers.get('location');
-    if (!location) return null;
-    res = await fetch(location, { headers: { 'user-agent': 'ci-results' }, signal: AbortSignal.timeout(120_000) });
-  }
+  const res = await download(`/repos/${repo}/actions/jobs/${id}/logs`);
   if (!res.ok) return null;
   return (await res.text()).split(/\r?\n/).map((l) => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, '')).join('\n');
 }
@@ -120,9 +48,7 @@ async function e2eReports(runId) {
     const list = await get(`/repos/${repo}/actions/runs/${runId}/artifacts?per_page=100`);
     for (const art of (list.artifacts ?? []).filter((a) => a.name.startsWith('e2e-report-shard-') && !a.expired)) {
       // The zip URL answers with a redirect to signed storage, fetched without the token.
-      const first = await fetch(`${API}/repos/${repo}/actions/artifacts/${art.id}/zip`, { headers: headers(), redirect: 'manual', signal: AbortSignal.timeout(60_000) });
-      const location = first.status >= 300 && first.status < 400 ? first.headers.get('location') : null;
-      const res = location ? await fetch(location, { headers: { 'user-agent': 'ci-results' }, signal: AbortSignal.timeout(120_000) }) : first;
+      const res = await download(`/repos/${repo}/actions/artifacts/${art.id}/zip`);
       if (!res.ok) continue;
       for (const [name, data] of Object.entries(unzip(Buffer.from(await res.arrayBuffer())))) if (name.endsWith('.json')) reports.push(JSON.parse(data.toString('utf8')));
     }
