@@ -58,7 +58,6 @@ test('money-4: an add-on whose first queue answer was lost and that is then remo
   // The partial fault made the bill at the provider but lost the answer: the removal finds it by its receipt.
   assert.equal((await shop.api('DELETE', `/billing/items/${pending.id}`)).status, 204);
   await w.billing.renewals();
-  await w.billing.reconcile.run();
   assert.equal((await payableBills(w)).length, 0, 'nothing is left to charge');
   assert.equal((await providerAddons(w, shop)).length, 0);
   const out = await shop.charge();

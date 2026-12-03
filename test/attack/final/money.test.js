@@ -264,8 +264,10 @@ test('atk-money: a refund webhook naming our refund but a different amount does 
   const [row] = await shop.refunds(order.id);
   const after = await shop.order(order.id);
   const gaps = await shop.sql(`SELECT kind FROM reconciliation_gaps WHERE tenant_id = $1 AND kind IN ('refund_mismatch', 'amount_mismatch')`, [shop.tenant.id]);
-  assert.ok(row.status !== 'processed' || gaps.length > 0, `the refund is processed for ${row.amount_paise} paise while the gateway gave back 100, with no gap for ops`);
-  assert.ok(Number(after.refunded_paise) === 0 || Number(after.refunded_paise) === 100 || gaps.length > 0, `the order says ${after.refunded_paise} paise refunded`);
+  // As on the refund check's path (money-rca, atk-money-4): never recorded as ours, held for ops with a gap, nothing counted as refunded.
+  assert.notEqual(row.status, 'processed', `the refund is processed for ${row.amount_paise} paise while the gateway gave back 100`);
+  assert.ok(gaps.length >= 1, 'ops are told the gateway refunded another amount');
+  assert.equal(Number(after.refunded_paise), 0, `the order says ${after.refunded_paise} paise refunded`);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

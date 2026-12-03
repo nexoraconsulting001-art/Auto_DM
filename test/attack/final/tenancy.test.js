@@ -86,7 +86,7 @@ test('tenancy attack: the cart and the wishlist of one store cannot hold the oth
 
   const wish = await hit(app, '/api/store/wishlist', { method: 'PUT', host: A_HOST, cookie: s.cookie, headers: shopperCsrf(app, s.cookie), body: { add: [bProduct.id] } });
   assert.ok(wish.status < 500, `wishlist: ${wish.status} ${wish.text.slice(0, 200)}`);
-  const rows = await app.db.platform.query('SELECT tenant_id FROM wishlist_items WHERE product_id = $1', [bProduct.id]).catch(() => []);
+  const rows = await app.db.platform.query('SELECT tenant_id FROM wishlist_items WHERE product_id = $1', [bProduct.id]);
   assert.deepEqual(rows, [], 'no wishlist row points at B\'s product');
   const wread = await hit(app, '/api/store/wishlist', { host: A_HOST, cookie: s.cookie, headers: shopperCsrf(app, s.cookie) });
   assert.ok(!/Victim/.test(wread.text), `wishlist read shows B's product: ${wread.text.slice(0, 200)}`);
@@ -113,7 +113,7 @@ test('tenancy attack: reviews cannot be written on, or read from, the other stor
   assert.ok(res.status >= 400 && res.status < 500, `review on B's product from A: ${res.status} ${res.text.slice(0, 200)}`);
   const list = await hit(app, `/api/store/products/${bProduct.id}/reviews`, { host: A_HOST });
   assert.ok(list.status === 404 || !/Victim/.test(list.text), `B's product reviews read on A: ${list.status} ${list.text.slice(0, 200)}`);
-  const rows = await app.db.platform.query('SELECT tenant_id FROM reviews WHERE product_id = $1', [bProduct.id]).catch(() => []);
+  const rows = await app.db.platform.query('SELECT tenant_id FROM reviews WHERE product_id = $1', [bProduct.id]);
   assert.deepEqual(rows.filter((r) => r.tenant_id !== b.tenant.id), []);
 });
 
@@ -314,6 +314,9 @@ test('tenancy attack: the other store\'s order link, number and token answer not
   const onB = await hit(app, `/order/${token}`, { host: b.host });
   assert.equal(onB.status, 200, 'control: the link works on its own store');
   const aBuyer = await shopper(app, { phone: '+919876543210' });
+  const orderRow = () => app.db.platform.query('SELECT status, fulfilment_status, payment_status, cancel_reason FROM orders WHERE tenant_id = $1 AND order_number = $2', [b.tenant.id, orderNumber]);
+  const before = await orderRow();
+  assert.equal(before.length, 1, 'control: B\'s order is there to be attacked');
   const tries = [
     ['GET', `/order/${token}`, undefined],
     ['POST', `/order/${token}/paid`, {}],
@@ -329,8 +332,7 @@ test('tenancy attack: the other store\'s order link, number and token answer not
     assert.ok(res.status < 500, `${method} ${path}: ${res.status}`);
   }
   assert.deepEqual(leaks, [], leaks.join('\n'));
-  const [after] = await app.db.platform.query('SELECT status, fulfilment_status, payment_status FROM orders WHERE tenant_id = $1 AND order_number = $2', [b.tenant.id, orderNumber]).catch(async () => app.db.platform.query('SELECT fulfilment_status FROM orders WHERE tenant_id = $1 AND order_number = $2', [b.tenant.id, orderNumber]));
-  assert.ok(!/cancel/.test(JSON.stringify(after)), `B's order changed: ${JSON.stringify(after)}`);
+  assert.deepEqual(await orderRow(), before, 'B\'s order is unchanged');
 });
 
 /** Every row business `tenantId` holds, table by table, as sorted JSON. */
