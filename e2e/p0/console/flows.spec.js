@@ -143,6 +143,8 @@ test('categories are added with a picture, put in order, linked to a product and
   await page.getByRole('button', { name: 'Kitchen', exact: true }).click();
   await page.getByRole('button', { name: 'Add product' }).click();
   await expect(page).toHaveURL(/\/admin\/products\/\d+$/);
+  // Kitchen was already pressed on the form, so the product's own page (headed with its name) must be the one showing.
+  await expect(page.getByRole('heading', { name: 'Pan' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Kitchen', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
   await page.goto(`${app.base}/admin/categories/${second.id}`);
