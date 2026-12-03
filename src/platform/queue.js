@@ -25,6 +25,9 @@ import { reportError } from './log.js';
  *       from the first scrape, so queue_jobs is served on a fresh process. A queue a process works is declared by work().
  *   onRun(listener) listener({ queue, result: 'ok' | 'failed' }) after every run of a job in this process (metrics).
  *   close()
+ * config.queuePrefix (redis only; empty by default, as production runs) puts every Redis key the queue writes under
+ * "<queuePrefix>:": BullMQ's queues, the queue registry and the dedupe keys. One Redis then holds several apps' queues apart,
+ * each app with its own database: the tests give every app they start its own (test/helpers.js), as its own Postgres database.
  * A job that throws is reported (reportError 'job.failed') by the one run path both drivers share (runJob).
  */
 /** The platform's own queues (the worker registers their jobs); the web app declares them at start. */
@@ -296,8 +299,22 @@ export const WAITING_LIMIT = 20_000;
 /** When a BullMQ job became ready: its creation plus its first delay, or the start of its last attempt when it is a retry. */
 export const readyAt = (job) => Math.max(Number(job.timestamp) + Number(job.opts?.delay ?? 0), Number(job.processedOn ?? 0));
 
+/**
+ * The Redis keys of a queue with config.queuePrefix `prefix`: BullMQ's own prefix (its default, 'bull', when there is none),
+ * the registry key, and the start of every dedupe key. With a prefix, every key the queue writes begins "<prefix>:".
+ */
+export function queueKeys(prefix = '') {
+  const p = String(prefix ?? '');
+  if (/\s/.test(p)) throw new Error('queuePrefix may not contain spaces');
+  const under = (key) => (p ? `${p}:${key}` : key);
+  return { bullPrefix: p ? under('bull') : null, registry: under(QUEUE_REGISTRY_KEY), dedupe: (queue, jobId) => under(`bhava:dedupe:${queue}:${jobId}`) };
+}
+
 function redisQueue(config, injected = {}) {
   if (!config.redisUrl) throw new Error('REDIS_URL is required when QUEUE_DRIVER=redis');
+  const keys = queueKeys(config.queuePrefix);
+  // BullMQ's options name a prefix only when one is set, so without one the queues are exactly BullMQ's defaults.
+  const scoped = keys.bullPrefix ? { prefix: keys.bullPrefix } : {};
   let libPromise;
   const lib = () => (libPromise ??= injected.bullmq ? Promise.resolve(injected.bullmq) : import('bullmq'));
   const connection = () => {
@@ -323,17 +340,17 @@ function redisQueue(config, injected = {}) {
   const registered = new Set();
   async function register(name) {
     if (registered.has(name)) return;
-    await (await registry()).sadd(QUEUE_REGISTRY_KEY, name);
+    await (await registry()).sadd(keys.registry, name);
     registered.add(name);
   }
   /** Every queue name in the registry and this process's own, sorted. */
   async function names() {
-    const listed = await (await registry()).smembers(QUEUE_REGISTRY_KEY);
+    const listed = await (await registry()).smembers(keys.registry);
     return [...new Set([...listed, ...registered])].sort();
   }
   // The promise is kept, so two callers asking for one queue at once get the same Queue (and one connection), not two.
   function queueFor(name) {
-    if (!queues.has(name)) queues.set(name, lib().then(({ Queue }) => new Queue(name, { connection: connection() })));
+    if (!queues.has(name)) queues.set(name, lib().then(({ Queue }) => new Queue(name, { connection: connection(), ...scoped })));
     return queues.get(name);
   }
 
@@ -345,7 +362,7 @@ function redisQueue(config, injected = {}) {
       const jobId = dedupeKey ? String(dedupeKey).replace(/:/g, '_') : undefined; // BullMQ ids can't contain ':'
       if (jobId) {
         const client = await q.client;
-        const first = await client.set(`bhava:dedupe:${queue}:${jobId}`, '1', 'EX', 30 * 86_400, 'NX');
+        const first = await client.set(keys.dedupe(queue, jobId), '1', 'EX', 30 * 86_400, 'NX');
         if (!first) return null;
       }
       const job = await q.add(queue, { payload, tenantId, retryInFlight }, {
@@ -373,7 +390,7 @@ function redisQueue(config, injected = {}) {
           }
           const job = { id: String(bjob.id), queue, tenantId: bjob.data.tenantId, payload: bjob.data.payload, attempt: (bjob.attemptsMade ?? 0) + 1 };
           return runJob(listeners, handler, job, { maxAttempts: bjob.opts?.attempts ?? 1 });
-        }, { connection: connection(), concurrency, maxStalledCount: 1 });
+        }, { connection: connection(), concurrency, maxStalledCount: 1, ...scoped });
         worker.on('error', (err) => reportError(err, { msg: 'queue.worker_error', queue }));
         workers.push(worker);
       })();

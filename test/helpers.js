@@ -97,6 +97,49 @@ async function dropAnalyticsDatabases() {
 
 if (process.env.CLICKHOUSE_URL) after(dropAnalyticsDatabases);
 
+// Redis (the queue and the cache, on the CI production profile) is one server for the whole run too, and r05 runs several test
+// files at once on it. BullMQ's keys are named by queue only, so every app's queues were one: a job one test's app enqueued
+// (from its own Postgres database, where business 2 is that test's business 2) could be run by another file's worker, and a
+// dedupe key (recheck:<business>:<product>:..., a periodic job's every() slot) taken by one app dropped the same job
+// in every other for 30 days. In production one Postgres has one Redis, so each app a test starts gets keys of its own: its
+// queue prefix (queuePrefix, src/platform/queue.js) and its cache keys, and the file deletes them when it ends.
+const createdRedisPrefixes = new Set();
+
+function ownRedisKeys(appConfig) {
+  const id = `t${crypto.randomUUID().replace(/-/g, '')}`;
+  const usesRedis = appConfig.queueDriver === 'redis' || appConfig.cacheDriver === 'redis';
+  if (usesRedis) createdRedisPrefixes.add(id);
+  return { id, config: appConfig.queueDriver === 'redis' ? { queuePrefix: `bhava-test:${id}` } : {} };
+}
+
+/** The key patterns a test app's prefix `id` owns: its queue keys (queuePrefix) and its cache keys (ownCacheKeys under the cache's 'cache:'). */
+const redisKeyPatterns = (id) => [`bhava-test:${id}:*`, `cache:${id}:*`];
+
+async function dropRedisKeys() {
+  const ids = [...createdRedisPrefixes];
+  if (!ids.length || !config.redisUrl) return;
+  const { default: Redis } = await import('ioredis');
+  const redis = new Redis(config.redisUrl, { maxRetriesPerRequest: 1 });
+  redis.on('error', () => {}); // a failed command rejects below and fails the file; the event would only print the address
+  try {
+    for (const id of ids) {
+      for (const match of redisKeyPatterns(id)) {
+        let cursor = '0';
+        do {
+          const [next, found] = await redis.scan(cursor, 'MATCH', match, 'COUNT', 1000);
+          if (found.length) await redis.unlink(...found);
+          cursor = next;
+        } while (cursor !== '0');
+      }
+      createdRedisPrefixes.delete(id);
+    }
+  } finally {
+    redis.disconnect();
+  }
+}
+
+if (process.env.REDIS_URL) after(dropRedisKeys);
+
 // Every test needs a database with all the migrations applied, and applying them one by one (one transaction each, a hundred or so)
 // is most of what a test costs on a real server: it is why the whole suite on the production drivers did not fit in 40 minutes.
 // So the migrated database is made once per server and per set of migration files (a template named from a hash of their
@@ -242,9 +285,9 @@ export async function seedReel(repos, { n = 2, keywords = 'LINK', active = 'on',
 
 export const OWNER = { phone: '9000000001', password: 'owner-pass' };
 
-/** Every test app has its own database; on a shared Redis it needs its own cache keys too (login limits, for one). */
-function ownCacheKeys(cache) {
-  const prefix = `${crypto.randomUUID()}:`;
+/** Every test app has its own database; on a shared Redis it needs its own cache keys too (login limits, for one). `id` from ownRedisKeys. */
+function ownCacheKeys(cache, id) {
+  const prefix = `${id}:`;
   return { ...cache, get: (key) => cache.get(prefix + key), set: (key, ...rest) => cache.set(prefix + key, ...rest), del: (key) => cache.del(prefix + key) };
 }
 
@@ -274,9 +317,10 @@ export async function startApp({ ig = fakeIg(), overrides = {}, modules, logins 
   if (releaseGates) await passReleaseGates(db, tenant.id);
   // Drivers follow the environment, so the CI production profile runs the whole app on Redis, S3 and ClickHouse.
   const chosen = { ...config, storageDriver: process.env.STORAGE_DRIVER || 'memory', queueDriver: process.env.QUEUE_DRIVER || 'pg', analyticsDriver: process.env.ANALYTICS_DRIVER || 'pg', cacheDriver: process.env.CACHE_DRIVER || 'memory', defaultTenant: 'default', platformDomain: 'bhava.test', passwordLogin: true, adminPhone: OWNER.phone, adminPassword: OWNER.password, sessionSecret: 'test-secret', verifyToken: 'vt', appSecret: 'secret', publicBaseUrl: 'https://shop.test', dataKey: TEST_DATA_KEY, dryRun: false, oneDmPerUser: false, ...overrides };
-  const appConfig = { ...chosen, ...(overrides.clickhouseDb ? {} : ownAnalyticsDatabase(chosen)) };
+  const redisKeys = ownRedisKeys(chosen);
+  const appConfig = { ...chosen, ...(overrides.clickhouseDb ? {} : ownAnalyticsDatabase(chosen)), ...(overrides.queuePrefix ? {} : redisKeys.config) };
   const drivers = createPlatform(appConfig, { db });
-  const app = createApp({ db, ig, config: appConfig, platform: { ...drivers, cache: ownCacheKeys(drivers.cache) }, ...(modules ? { modules } : {}) });
+  const app = createApp({ db, ig, config: appConfig, platform: { ...drivers, cache: ownCacheKeys(drivers.cache, redisKeys.id) }, ...(modules ? { modules } : {}) });
   const server = app.listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;
   return { db, repos, platform, tenant, ig, base, port: server.address().port, config: appConfig, ctx: app.locals.ctx, close: () => server.close() };
