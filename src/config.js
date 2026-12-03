@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSecretSource, readLocalSecrets, secretDriverOf } from './platform/secret-source.js';
@@ -21,6 +22,27 @@ function defaultTenantFrom(env) {
   const production = String(env.NODE_ENV ?? '').trim().toLowerCase() === 'production' || ['production', 'prod'].includes(String(env.DEPLOY_ENV ?? '').trim().toLowerCase());
   return production ? '' : 'default';
 }
+/**
+ * How many proxies, or which, stand in front of the app, for Express's "trust proxy" (and so for req.ip, which the
+ * per-address limits use). Unset is 1: exactly one proxy hands the app one address (the compose load balancer, which
+ * overwrites X-Forwarded-For with the visitor's address). TRUST_PROXY_CIDRS is a comma list of addresses or ranges
+ * (Kubernetes: the ingress controller's pods plus Cloudflare's published ranges): X-Forwarded-For is read from the right and
+ * skips only those, so the first address outside them is the visitor and anything the visitor put further left is ignored.
+ * A bad entry stops the start rather than trusting everything.
+ */
+export function trustProxyFrom(env) {
+  const entries = String(env.TRUST_PROXY_CIDRS || '').split(',').map((item) => item.trim()).filter(Boolean);
+  if (!entries.length) return 1;
+  for (const entry of entries) {
+    const [address, bits, extra] = entry.split('/');
+    const family = net.isIP(address);
+    const max = family === 4 ? 32 : 128;
+    if (!family || extra !== undefined || (bits !== undefined && !(/^\d{1,3}$/.test(bits) && Number(bits) >= 1 && Number(bits) <= max)) || (bits === undefined && /^(0\.0\.0\.0|::)$/.test(address))) {
+      throw new Error(`TRUST_PROXY_CIDRS: "${entry}" is not an address or a range (a /0 range would trust everyone)`);
+    }
+  }
+  return entries;
+}
 const list = (value) => String(value || '').split(',').map((item) => item.trim()).filter(Boolean);
 const positive = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
 /** "a=b,c=d" as { a: 'b', c: 'd' }. */
@@ -28,6 +50,7 @@ const pairs = (value) => Object.fromEntries(list(value).map((item) => item.split
 
 export const config = {
   rootDir,
+  trustProxy: trustProxyFrom(process.env),
   // Instagram / Meta
   appSecret: process.env.APP_SECRET || '',
   verifyToken: process.env.VERIFY_TOKEN || '',

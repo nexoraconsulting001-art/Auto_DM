@@ -19,3 +19,9 @@ data:
   BACKUP_S3_BUCKET: bhava-backups
   BACKUP_S3_REGION: set-me
   CLICKHOUSE_DB: bhava
+  # The visitor's address (req.ip, which every per-address limit uses). Cloudflare reaches the ingress controller, which
+  # appends the address it was reached from to X-Forwarded-For, so the app reads it from the right and skips only these:
+  # the ingress controller's pods and Cloudflare's published ranges (https://www.cloudflare.com/ips/). Whatever the
+  # visitor writes further left is ignored. Both are documentation-range placeholders: set them (Terraform does). The
+  # controller must also be set to trust forwarded headers from Cloudflare's ranges only; see README.md, "The visitor's address".
+  TRUST_PROXY_CIDRS: 192.0.2.0/24,198.51.100.0/24

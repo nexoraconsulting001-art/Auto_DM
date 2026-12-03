@@ -102,7 +102,7 @@ export function createApp({ db, config = defaultConfig, modules = MODULES, metaC
   const app = express();
   app.locals.ctx = ctx; // tests and scripts reach the bus and the gate through the app they built
 
-  app.set('trust proxy', 1); // exactly one proxy (Caddy) terminates HTTPS in front of the app
+  app.set('trust proxy', config.trustProxy ?? 1); // 1 (compose: Caddy hands over one address) or the ranges in TRUST_PROXY_CIDRS (Kubernetes)
   app.disable('x-powered-by');
   app.use(requestIds());
   app.use(platform.metrics.middleware());
