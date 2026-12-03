@@ -274,9 +274,14 @@ test('statements are made through the queue for the businesses on the default pa
 
   // A's November is sent; B's has been sent with differences. Next month's run finds nothing left to make for them...
   assert.equal(await service.sweepStatements(), 0, 'November is done for both, and C and the demo business never get one');
-  // ...but a new business on the default path gets its statement made by the worker, inside its own business.
+  // ...but a new business on the default path gets its statement made by the worker, inside its own business. Its signup
+  // time is set on the test's own clock (the month is fixed, today is not): one that signed up after November has no
+  // November statement (D1-1), one that was there in November gets one.
   const d = await base.platform.tenants.create({ slug: `statement-new-${process.pid}`, name: 'Durga Decor' });
   await withTenant(d, () => base.db.query(`INSERT INTO shipping_settings (tenant_id, mode) VALUES ($1, 'managed')`, [d.id]));
+  await base.db.platform.query('UPDATE tenants SET created_at = $2::timestamptz WHERE id = $1', [d.id, new Date(DEC_2).toISOString()]);
+  assert.equal(await service.sweepStatements(), 0, 'signed up after the month: no statement for it');
+  await base.db.platform.query('UPDATE tenants SET created_at = $2::timestamptz WHERE id = $1', [d.id, SOLD_AT]);
   assert.equal(await service.sweepStatements(), 1);
   assert.equal(await queue.drain(USAGE_JOBS.statement, (job) => service.statements.run(job.payload.month)), 1);
   const made = await withTenant(d, () => service.statements.list({}));
