@@ -1,4 +1,4 @@
-import { DEFAULT_TIMEOUT_MS, createHttp, hmac, providerUrl, sameBytes } from '../http.js';
+import { DEFAULT_TIMEOUT_MS, ProviderError, createHttp, hmac, providerUrl, sameBytes } from '../http.js';
 
 /**
  * Razorpay (PRD 9.6 to 9.8): one interface, two ways to be the merchant.
@@ -20,8 +20,15 @@ import { DEFAULT_TIMEOUT_MS, createHttp, hmac, providerUrl, sameBytes } from '..
  *   fetchOrder(account, gatewayOrderId)                                   -> { id, amountPaise, amountPaidPaise, status }
  *   orderPayments(account, gatewayOrderId)                                -> [payment]         (the reconciliation job, S-26)
  *   fetchPayment(account, gatewayPaymentId)                               -> payment
- *   refund(account, gatewayPaymentId, { amountPaise, idempotencyKey, notes? }) -> { id, status, amountPaise, reversal }
- *       route reverses the transfer by the same amount (reversal: { id, amountPaise }); partner has reversal: null (S-76).
+ *   refund(account, gatewayPaymentId, { amountPaise, idempotencyKey, notes? }) -> { id, status, amountPaise, reversal, duplicates }
+ *       route asks Route to reverse the transfer (reversal: { id, amountPaise } as Razorpay reports it, or null when the answer
+ *       does not carry it); partner has reversal: null (S-76). The key goes in the refund's notes as well as in the
+ *       X-Refund-Idempotency header, and the payment's refunds are looked up by it (or by notes.refund) first: a refund
+ *       already made for it is answered instead of a second one, whatever Razorpay does with the header (R10-PAY M1).
+ *       duplicates lists any further refunds (not failed) carrying the same key: a second refund at the gateway for one of
+ *       ours, for the caller to raise. The ask itself is sent once (only a 429 is tried again); a lost answer is the
+ *       caller's to look up later through this same call.
+ *   paymentRefunds(account, gatewayPaymentId) -> [{ id, status, amountPaise, paymentId, notes }]   newest first
  *   fetchRefund(account, gatewayPaymentId, refundId)                      -> { id, status, amountPaise }
  *   checkoutOptions(account, { gatewayOrderId, amountPaise, display })    -> what Razorpay Checkout is opened with, in the seller's
  *       name, logo and colour (S-71). Nothing in it is the page's to change: the gateway order holds the amount.
@@ -76,7 +83,7 @@ import { DEFAULT_TIMEOUT_MS, createHttp, hmac, providerUrl, sameBytes } from '..
  *
  * Every call has a 10 s timeout and follows no redirect. RAZORPAY_BASE_URL points at tools/sim/razorpay, which is refused when
  * NODE_ENV=production; any other host that isn't Razorpay's throws at start-up. Failures are ProviderError (src/adapters/http.js):
- * a refund or order whose answer was lost has delivery 'unknown' and is repeated only with its idempotency key.
+ * a refund or order whose answer was lost has delivery 'unknown'; a refund is then looked up before it is ever asked again.
  */
 export const RAZORPAY_HOST = 'https://api.razorpay.com';
 export const RAZORPAY_AUTH_HOST = 'https://auth.razorpay.com';
@@ -91,13 +98,61 @@ const toPayment = (p) => ({
   amountPaise: p.amount,
   currency: p.currency,
   method: p.method ?? '',
-  feePaise: p.fee ?? 0,
-  taxPaise: p.tax ?? 0,
+  // Not given is not 0: a captured payment whose fee Razorpay has not reported keeps null (R10-PAY M2).
+  feePaise: Number.isSafeInteger(p.fee) ? p.fee : null,
+  taxPaise: Number.isSafeInteger(p.tax) ? p.tax : null,
   amountRefundedPaise: p.amount_refunded ?? 0,
   errorCode: p.error_code ?? '',
 });
 const toOrder = (o, keyId) => ({ id: o.id, amountPaise: o.amount, amountPaidPaise: o.amount_paid ?? 0, status: o.status, receipt: o.receipt ?? '', keyId });
 const toRefund = (r) => ({ id: r.id, status: r.status, amountPaise: r.amount, paymentId: r.payment_id });
+const toReversal = (body) => {
+  const reversal = body?.reversal ?? body?.reversals?.[0] ?? null;
+  return reversal && Number.isSafeInteger(reversal.amount) ? { id: reversal.id ?? null, amountPaise: reversal.amount, transferId: reversal.transfer_id ?? null } : null;
+};
+const REFUND_PAGE = 100;
+const REFUND_PAGES = 10;
+
+/** Every refund of one payment, newest first, page by page until one comes back short. */
+async function listRefunds(request, headers, gatewayPaymentId) {
+  const all = [];
+  for (let page = 0; page < REFUND_PAGES; page++) {
+    const { body } = await request('GET', `/v1/payments/${encodeURIComponent(gatewayPaymentId)}/refunds`, { headers, query: { count: REFUND_PAGE, skip: page * REFUND_PAGE }, retries: 2 });
+    const items = body?.items ?? [];
+    for (const r of items) all.push({ ...toRefund(r), notes: r.notes && typeof r.notes === 'object' && !Array.isArray(r.notes) ? r.notes : {}, raw: r });
+    if (items.length < REFUND_PAGE) break;
+  }
+  return all;
+}
+
+/**
+ * A refund made at most once (R10-PAY M1): the payment's refunds are read first, and one carrying this key (notes.key), or
+ * this refund of ours (notes.refund), that has not failed is answered. Only when none is found is the refund asked for,
+ * once. A failed lookup is reported as delivery 'unknown': nothing is known, so the caller keeps the refund waiting.
+ */
+async function refundOnce(request, { headers, gatewayPaymentId, amountPaise, idempotencyKey, notes, extra }) {
+  const key = need(idempotencyKey, 'an idempotency key');
+  const ours = notes?.refund === undefined || notes?.refund === null ? null : String(notes.refund);
+  let found;
+  try {
+    found = (await listRefunds(request, headers, gatewayPaymentId)).filter((r) => r.status !== 'failed' && (r.notes?.key === key || (ours !== null && String(r.notes?.refund ?? '') === ours)));
+  } catch (err) {
+    if (!(err instanceof ProviderError)) throw err;
+    throw new ProviderError({ provider: 'razorpay', kind: err.kind, status: err.status, code: 'refund_lookup_failed', delivery: 'unknown' });
+  }
+  if (found.length) {
+    // Oldest first: the first made is ours, any other is a duplicate.
+    const [first, ...rest] = found.reverse();
+    return { ...toRefund(first.raw), reversal: toReversal(first.raw), duplicates: rest.map((r) => ({ id: r.id, amountPaise: r.amountPaise, status: r.status })) };
+  }
+  const { body } = await request('POST', `/v1/payments/${encodeURIComponent(gatewayPaymentId)}/refund`, {
+    headers: { ...headers, 'x-refund-idempotency': key },
+    json: { amount: amountPaise, ...extra, notes: { ...notes, key } },
+    retries: 2,
+    retryOn: ['throttled'],
+  });
+  return { ...toRefund(body), reversal: toReversal(body), duplicates: [] };
+}
 const toTransfer = (t) => ({ id: t.id, recipient: t.recipient, amountPaise: t.amount ?? 0, amountReversedPaise: t.amount_reversed ?? 0, status: String(t.status ?? '') });
 const toDate = (seconds) => (Number(seconds) > 0 ? new Date(Number(seconds) * 1000) : null);
 const toSubscription = (s) => ({
@@ -141,7 +196,10 @@ function common(request, { authFor, keyIdFor }) {
     },
     async fetchRefund(account, gatewayPaymentId, refundId) {
       const { body } = await request('GET', `/v1/payments/${encodeURIComponent(gatewayPaymentId)}/refunds/${encodeURIComponent(refundId)}`, { headers: authFor(account), retries: 2 });
-      return toRefund(body);
+      return { ...toRefund(body), reversal: toReversal(body) };
+    },
+    async paymentRefunds(account, gatewayPaymentId) {
+      return (await listRefunds(request, authFor(account), gatewayPaymentId)).map(({ raw: _raw, ...r }) => r);
     },
     checkoutOptions(account, { gatewayOrderId, amountPaise, display = {} }) {
       return {
@@ -215,13 +273,7 @@ function createRoute(config, request) {
     },
     async refund(account, gatewayPaymentId, { amountPaise, idempotencyKey, notes = {} }) {
       linked(account);
-      const { body } = await request('POST', `/v1/payments/${encodeURIComponent(gatewayPaymentId)}/refund`, {
-        headers: { ...auth(), 'x-refund-idempotency': need(idempotencyKey, 'an idempotency key') },
-        json: { amount: amountPaise, reverse_all: true, notes },
-        retries: 2,
-      });
-      const reversal = body?.reversal ?? body?.reversals?.[0] ?? null;
-      return { ...toRefund(body), reversal: reversal ? { id: reversal.id, amountPaise: reversal.amount } : null };
+      return refundOnce(request, { headers: auth(), gatewayPaymentId, amountPaise, idempotencyKey, notes, extra: { reverse_all: true } });
     },
     async createLinkedAccount({ email, phone, legalName, businessType, contactName, reference }) {
       const { body } = await request('POST', '/v2/accounts', {
@@ -268,12 +320,8 @@ function createPartner(config, request, authRequest) {
       return toOrder(body, account?.keyId ?? account?.publicToken ?? '');
     },
     async refund(account, gatewayPaymentId, { amountPaise, idempotencyKey, notes = {} }) {
-      const { body } = await request('POST', `/v1/payments/${encodeURIComponent(gatewayPaymentId)}/refund`, {
-        headers: { ...authFor(account), 'x-refund-idempotency': need(idempotencyKey, 'an idempotency key') },
-        json: { amount: amountPaise, notes },
-        retries: 2,
-      });
-      return { ...toRefund(body), reversal: null };
+      const answer = await refundOnce(request, { headers: authFor(account), gatewayPaymentId, amountPaise, idempotencyKey, notes, extra: {} });
+      return { ...answer, reversal: null };
     },
     authorizeUrl({ state, redirectUri }) {
       const url = new URL(`${authRequest.baseUrl}/authorize`);

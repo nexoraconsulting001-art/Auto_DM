@@ -112,10 +112,16 @@ test('razorpay route: an order, its transfer after capture net of the fee, the c
   // A courier charge taken from the payout: part of the transfer taken back on its own.
   assert.equal((await route.reverseTransfer(linked, transfer.id, { amountPaise: 8500, notes: { charge: 'shipment:1' } })).amountPaise, 8500);
   assert.equal((await route.fetchTransfer(transfer.id)).amountReversedPaise, 28500);
-  // The answer to a refund is lost: the call is repeated with the same key and is the same refund.
+  // The answer to a refund is lost: it is not asked again blindly (R10-PAY M1). Asked again later (the sweep), the refund
+  // made is found by its key among the payment's refunds, and nothing is sent a second time.
   await sim.fault({ kind: 'partial', match: { path: '/v1/payments/*/refund' } });
+  await assert.rejects(() => route.refund(linked, payment.id, { amountPaise: 30000, idempotencyKey: 'refund-key-2' }), (err) => err.delivery === 'unknown');
+  const posts = async () => (await sim.get('/calls', { method: 'POST', path: '/v1/payments/*/refund' })).calls.length;
+  const posted = await posts();
   const repeated = await route.refund(linked, payment.id, { amountPaise: 30000, idempotencyKey: 'refund-key-2' });
   assert.equal(repeated.amountPaise, 30000);
+  assert.equal(await posts(), posted, 'found, not asked for again');
+  assert.deepEqual(repeated.duplicates, []);
   assert.equal((await route.fetchPayment(linked, payment.id)).amountRefundedPaise, 50000, 'refunded once, not twice');
   assert.equal((await route.fetchRefund(linked, payment.id, repeated.id)).status, 'processed');
   await assert.rejects(() => route.refund(linked, payment.id, { amountPaise: 50001, idempotencyKey: 'refund-key-3' }), (err) => err.kind === 'rejected', 'S-28 at the gateway too');

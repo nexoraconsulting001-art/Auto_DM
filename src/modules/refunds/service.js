@@ -5,7 +5,7 @@ import { tenantId, withTenant } from '../../tenancy.js';
 import { writeAudit } from '../audit/index.js';
 import { changeOrder, changeRow } from '../orders/state.js';
 import { postRefundShortfall } from '../payments/balance.js';
-import { PaymentError, isGatewayId, lockOrder, paiseOf, raiseAlert, rupees, writeGap, writeLine } from '../payments/util.js';
+import { PaymentError, holdPayout, isGatewayId, lockOrder, paiseOf, raiseAlert, rupees, writeGap, writeLine } from '../payments/util.js';
 
 /**
  * Refunds (PRD 9.8), built with the payments service (ctx.refunds).
@@ -22,7 +22,12 @@ import { PaymentError, isGatewayId, lockOrder, paiseOf, raiseAlert, rupees, writ
  *   applyGatewayRefund({ paymentId, refund, type })   a refund webhook (9.7).
  *   onCancelled(orderId)                 order.cancelled: a shopper's own cancellation is refunded at once (S-56, S-69);
  *                                        any other cancellation of a paid order prompts the owner (S-31).
- *   sweep()                              refunds whose gateway answer was lost are asked about again with their key.
+ *   sweep()                              refunds whose gateway answer was lost are looked up again (by their key or note).
+ *
+ * A refund is made at the gateway once whatever the gateway does with its idempotency header (R10-PAY M1): the adapter
+ * looks for a refund of the payment carrying this refund's key or note before it asks, and asks once; a lost answer is
+ * looked up again by the sweep. A second gateway refund for one refund of ours, found by that lookup or reported by a
+ * webhook, is a refund_mismatch gap and a critical ops alert, never booked as refunded or on the seller's balance.
  *
  * Processing a refund moves the order to partially_refunded or refunded, adds to the running totals, writes the statement's
  * refund line, and in managed mode records the matching part of the seller's Route transfer taken back and its line (S-75),
@@ -74,18 +79,26 @@ export function createRefunds(ctx, payments) {
     if (refund.status === 'processed') return refund;
     const amount = Number(refund.amount_paise);
     const set = { processed_at: new Date(), error_code: '' };
-    if (gatewayRefundId && !refund.gateway_refund_id) set.gateway_refund_id = gatewayRefundId;
+    // A refund tried again after the gateway failed it is now the new gateway refund, not the failed one.
+    const retried = refund.status === 'failed' && refund.error_code === RETRYING;
+    if (gatewayRefundId && (!refund.gateway_refund_id || (retried && refund.gateway_refund_id !== gatewayRefundId))) set.gateway_refund_id = gatewayRefundId;
 
     // Managed: the same part of the seller's Route transfer comes back (S-75). Own mode never has one (S-76). A reversal that
     // Route's transfer.reversed already matched to this refund (payments.applyTransfer) is not counted again (money-7).
     let reversedPaise = 0;
+    // What Route reports it took back from the transfer with this refund, all of it (R10-PAY M7): never capped to the refund.
+    let takenPaise = 0;
+    let excessPaise = 0;
     // A shopper's second payment (purpose 'duplicate', atk-money-2) was never sent to the seller: nothing to take back.
     const duplicate = payment.purpose === 'duplicate';
     if (payment.mode === 'managed' && !duplicate && refund.reversal_status !== 'reversed') {
       const room = Number(payment.transfer_paise) - Number(payment.reversed_paise);
       const got = paiseOf(reversal?.amountPaise);
       if (got && got > 0) {
-        reversedPaise = Math.min(got, amount, Math.max(0, room));
+        // The refund is covered up to its amount; anything Route took beyond it is the seller's money held for review.
+        reversedPaise = Math.min(got, amount);
+        takenPaise = Math.min(got, Math.max(0, room));
+        excessPaise = got - reversedPaise;
         Object.assign(set, { reversal_status: 'reversed', reversal_paise: reversedPaise, reversal_id: isGatewayId(reversal.id) ? reversal.id : null });
       } else {
         // Not taken back with the refund. Nothing can come back later from a transfer that has settled, was kept back whole
@@ -99,9 +112,13 @@ export function createRefunds(ctx, payments) {
     if (!moved.changed) return moved.row;
 
     const paymentSet = { refunded_paise: Number(payment.refunded_paise) + amount };
-    if (reversedPaise) {
-      paymentSet.reversed_paise = Number(payment.reversed_paise) + reversedPaise;
+    if (takenPaise) {
+      paymentSet.reversed_paise = Number(payment.reversed_paise) + takenPaise;
       if (paymentSet.reversed_paise >= Number(payment.transfer_paise)) paymentSet.transfer_status = 'reversed';
+    }
+    if (excessPaise > 0) {
+      paymentSet.needs_review = true;
+      await holdPayout(t, { order, row: payment, to: 'reversed', details: { reason: 'reversal_excess', refundId: Number(refund.id), refundPaise: amount, reversedPaise: reversedPaise + excessPaise } });
     }
     if (duplicate && paymentSet.refunded_paise >= Number(payment.amount_paise)) paymentSet.needs_review = false;
     await changeRow(t, 'payments', payment.id, payment.status, { set: paymentSet });
@@ -156,7 +173,8 @@ export function createRefunds(ctx, payments) {
     );
     if (!row || row.method !== 'gateway' || !(row.status === 'requested' || (row.status === 'failed' && row.error_code === RETRYING))) return row;
     // A refund the gateway already gave an id is looked up by it, never asked for again (money-13): a second ask would rest on
-    // the gateway still holding the idempotency key. Only a refund whose answer was lost is asked for again with its key.
+    // the gateway still holding the idempotency key. A refund whose answer was lost goes through the adapter's refund(), which
+    // looks for it among the payment's refunds by its key and note before it asks (R10-PAY M1).
     const lookUp = row.status === 'requested' && isGatewayId(row.gateway_refund_id);
     let answer;
     try {
@@ -173,17 +191,19 @@ export function createRefunds(ctx, payments) {
         log.warn('refunds.lookup_failed', { refundId: Number(row.id), kind: err.kind });
         return reread(row.id);
       }
-      // The gateway may have made it: the sweep asks again with the same key, which can only ever make this one refund.
+      // The gateway may have made it: the sweep asks again, and the adapter finds it by its note before asking.
       log.warn('refunds.gateway_unanswered', { refundId: Number(row.id), kind: err.kind });
       return reread(row.id);
     }
+    for (const extra of answer?.duplicates ?? []) await duplicateRefund(row, extra);
     if (answer?.status === 'failed') return db.tx((t) => markFailed(t, row.id, 'gateway_failed'));
     if (answer?.status === 'processed') {
       const off = differs(row, answer);
       if (off) return mismatch(row, { id: answer.id, amountPaise: answer.amountPaise }, off);
       const done = await db.tx((t) => markProcessed(t, row.id, { gatewayRefundId: isGatewayId(answer.id) ? answer.id : null, reversal: answer.reversal, actor }));
+      await readReversal(row.payment_id);
       kick();
-      return done;
+      return (await reread(row.id)) ?? done;
     }
     // Pending at the gateway: its webhook, or the sweep, finishes it.
     if (isGatewayId(answer?.id)) await db.query('UPDATE refunds SET gateway_refund_id = $3 WHERE tenant_id = $1 AND id = $2 AND gateway_refund_id IS NULL', [tenantId(), row.id, answer.id]);
@@ -245,7 +265,7 @@ export function createRefunds(ctx, payments) {
     }
     if (placed.manual) kick();
     if (placed.manual || placed.row.method !== 'gateway' || placed.row.status === 'processed') return toRefund(placed.row);
-    // A repeat of a refund still with the gateway asks again with the same key: it can only ever be the one refund.
+    // A repeat of a refund still with the gateway asks again: the adapter finds the refund already made before it asks.
     return toRefund(await submit(placed.row.id, actor));
   }
 
@@ -294,11 +314,17 @@ export function createRefunds(ctx, payments) {
    */
   async function applyGatewayRefund({ paymentId, refund: entity, type }) {
     const status = entity.status || type.slice('refund.'.length);
+    // Ours by the gateway's id, or by our note while it has no gateway refund yet (or is being tried again after one failed).
     const [ours] = await db.query(
-      `SELECT * FROM refunds WHERE tenant_id = $1 AND payment_id = $2 AND (gateway_refund_id = $3 OR ($4::bigint IS NOT NULL AND id = $4::bigint AND gateway_refund_id IS NULL)) ORDER BY id LIMIT 1`,
-      [tenantId(), paymentId, entity.id, entity.noteRefund],
+      `SELECT * FROM refunds WHERE tenant_id = $1 AND payment_id = $2 AND (gateway_refund_id = $3
+         OR ($4::bigint IS NOT NULL AND id = $4::bigint AND (gateway_refund_id IS NULL OR (status = 'failed' AND error_code = $5)))) ORDER BY id LIMIT 1`,
+      [tenantId(), paymentId, entity.id, entity.noteRefund, RETRYING],
     );
     let target = ours;
+    // A gateway refund whose note names a refund of ours it is not: a second refund for that one (R10-PAY M1).
+    let named = null;
+    if (!target && entity.noteRefund) [named] = await db.query('SELECT * FROM refunds WHERE tenant_id = $1 AND id = $2::bigint', [tenantId(), entity.noteRefund]);
+    if (named) return status === 'processed' ? duplicateRefund(named, entity) : 'unknown_refund';
     if (!target && paiseOf(entity.amountPaise)) {
       const waiting = await db.query(
         `SELECT * FROM refunds WHERE tenant_id = $1 AND payment_id = $2 AND gateway_refund_id IS NULL AND method = 'gateway' AND amount_paise = $3 AND (status = 'requested' OR error_code = $4) ORDER BY id`,
@@ -322,6 +348,7 @@ export function createRefunds(ctx, payments) {
         if (!overCaptured(err)) throw err;
         return mismatch(target, entity, 'over_captured');
       }
+      await readReversal(paymentId);
       kick();
       return 'processed';
     }
@@ -336,6 +363,41 @@ export function createRefunds(ctx, payments) {
     }
     await noteGatewayId(db, target.id, entity.id);
     return 'stale';
+  }
+
+  /**
+   * Managed: once a refund is processed, the seller's transfer is read back from Route and what it reports taken back is
+   * recorded (payments.syncReversal, R10-PAY M7). A read that fails is left to the payments check, which reads it again.
+   */
+  async function readReversal(paymentId) {
+    try {
+      await payments.syncReversal(Number(paymentId), 'job:refund-reversal');
+    } catch (err) {
+      reportError(err, { msg: 'refunds.reversal_read_failed', paymentId: Number(paymentId) });
+    }
+  }
+
+  /**
+   * A second gateway refund for one refund of ours (R10-PAY M1): found by the adapter's lookup, or reported by a webhook
+   * whose note names a refund it is not. Nothing is recorded as refunded and nothing is posted to the seller's balance: a
+   * refund_mismatch gap and a critical ops alert, to recover it with the gateway. -> 'refund_duplicate'
+   */
+  async function duplicateRefund(ours, gatewayRefund) {
+    const id = isGatewayId(gatewayRefund?.id) ? gatewayRefund.id : null;
+    if (!id) return 'unknown_refund';
+    const amount = paiseOf(gatewayRefund.amountPaise) ?? 0;
+    await db.tx(async (t) => {
+      const order = await lockOrder(t, ours.order_id);
+      const details = { reason: 'duplicate', refundId: Number(ours.id), gatewayRefund: id, oursPaise: Number(ours.amount_paise), gatewayPaise: amount };
+      const fresh = await writeGap(t, { kind: 'refund_mismatch', ref: `refund:${ours.id}:dup:${id}`.slice(0, 80), details });
+      await raiseAlert(t, {
+        kind: 'refund.duplicate', audience: 'ops', severity: 'critical', target: `order:${order.id}`, dedupeKey: `refund-duplicate:${id}`,
+        message: `The gateway made a second refund of ${rupees(amount)} for one refund on order ${order.order_number}. It was not recorded as refunded or charged to the seller: recover it with the gateway.`,
+      });
+      if (fresh) await writeAudit(t, { actor: 'system', action: 'refund.duplicate', target: `order:${order.id}`, details });
+    });
+    log.warn('refunds.gateway_duplicate', { refundId: Number(ours.id) });
+    return 'refund_duplicate';
   }
 
   /** What the database refuses about a refund: more than the payment has left, or a payment not captured. */
@@ -395,6 +457,7 @@ export function createRefunds(ctx, payments) {
       await writeGap(db, { kind: 'refund_mismatch', ref: `payment:${paymentId}`, details: { gatewayRefund: entity.id, amountPaise: entity.amountPaise } });
       return 'refund_mismatch';
     }
+    await readReversal(paymentId);
     kick();
     return 'processed';
   }
@@ -426,7 +489,7 @@ export function createRefunds(ctx, payments) {
   }
 
   /**
-   * Refunds whose gateway answer was lost, asked about again with their own key, or looked up by the gateway's id when it is
+   * Refunds whose gateway answer was lost, looked up again by their own key and note, or by the gateway's id when it is
    * known: every 2 minutes in the first hour, every 30 minutes in the first day, then every 6 hours up to 30 days.
    */
   async function sweep({ limit = 100 } = {}) {

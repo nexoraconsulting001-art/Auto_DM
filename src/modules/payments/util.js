@@ -62,6 +62,21 @@ export async function writeGap(runner, { kind, ref, details = {} }) {
   return Boolean(row);
 }
 
+/**
+ * Inside the caller's transaction, with the order and the payment locked: a managed payment's payout that failed, or was
+ * taken back by more than this business's refunds explain, is held for a person (9.7). Its statement lines go to review,
+ * a gap is written, and the owner and ops are told once. The caller sets the payment's needs_review in its own update.
+ */
+export async function holdPayout(t, { order, row, to, details = {} }) {
+  const ref = `payment:${row.id}`;
+  await t.query(`UPDATE settlement_lines SET status = 'review' WHERE tenant_id = $1 AND ref = $2`, [tenantId(), ref]);
+  await writeGap(t, { kind: 'transfer_failed', ref, details: { transfer: to, ...details } });
+  const message = to === 'failed'
+    ? `The payout for order ${order.order_number} to the seller account failed. It is held for review.`
+    : `The payout for order ${order.order_number} was taken back by the gateway. It is held for review.`;
+  for (const audience of ['owner', 'ops']) await raiseAlert(t, { kind: 'payment.transfer_review', severity: 'critical', message, target: `order:${order.id}`, dedupeKey: `transfer-${to}:${row.id}`, audience });
+}
+
 /** acc_...1234: enough to recognise an account, never enough to use it. */
 export const maskId = (id) => {
   const value = String(id ?? '');

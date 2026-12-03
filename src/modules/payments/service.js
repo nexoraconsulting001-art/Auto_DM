@@ -8,7 +8,7 @@ import { createBalance, deductFromTransfer, postLateReversal, postRefundShortfal
 import { createReconcile } from './reconcile.js';
 import { createSettings } from './settings.js';
 import { createStatement } from './statement.js';
-import { PaymentError, isGatewayId, lockOrder, methodOf, paiseOf, raiseAlert, rupees, writeGap, writeLine } from './util.js';
+import { PaymentError, holdPayout, isGatewayId, lockOrder, methodOf, paiseOf, raiseAlert, rupees, writeGap, writeLine } from './util.js';
 import { createWebhooks } from './webhooks.js';
 
 /**
@@ -42,10 +42,18 @@ export function toGatewayPayment(p) {
     amountPaise: paiseOf(p.amountPaise),
     currency: typeof p.currency === 'string' ? p.currency : 'INR',
     method: methodOf(p.method),
-    feePaise: paiseOf(p.feePaise) ?? 0,
-    taxPaise: paiseOf(p.taxPaise) ?? 0,
+    // Not given is null, never 0 (R10-PAY M2): a fee read as 0 would send the seller the gross and leave Bhava the fee.
+    feePaise: paiseOf(p.feePaise),
+    taxPaise: paiseOf(p.taxPaise),
     errorCode: typeof p.errorCode === 'string' ? p.errorCode.replace(/[^A-Za-z0-9_]/g, '').slice(0, 80) : '',
   };
+}
+
+/** The gateway's fee as the payment row keeps it: the fee less its GST, and the GST. -> { known, fee_paise, fee_tax_paise, fee_unknown } */
+function feeFields(gp) {
+  if (gp.feePaise === null || gp.feePaise === undefined) return { known: false, fee_paise: 0, fee_tax_paise: 0, fee_unknown: true };
+  const tax = Math.min(gp.taxPaise ?? 0, gp.feePaise);
+  return { known: true, fee_paise: gp.feePaise - tax, fee_tax_paise: tax, fee_unknown: false };
 }
 
 export function createPayments(ctx) {
@@ -176,8 +184,8 @@ export function createPayments(ctx) {
   async function recordDuplicate(t, order, row, gp, salePaymentId) {
     const amount = paiseOf(gp.amountPaise);
     const keepable = Boolean(amount && amount > 0 && gp.currency === 'INR');
-    const tax = Math.min(gp.taxPaise, gp.feePaise);
-    const fields = { gateway_payment_id: gp.id, method: gp.method, fee_paise: gp.feePaise - tax, fee_tax_paise: tax, needs_review: true, error_code: 'duplicate_capture', transfer_paise: 0 };
+    const { known: _known, ...fee } = feeFields(gp);
+    const fields = { gateway_payment_id: gp.id, method: gp.method, ...fee, needs_review: true, error_code: 'duplicate_capture', transfer_paise: 0 };
     let dup = null;
     if (keepable && Number(row.id) !== Number(salePaymentId)) {
       // Another attempt's own row, captured after the sale's: it is the duplicate, for what the gateway took on it.
@@ -185,9 +193,9 @@ export function createPayments(ctx) {
       dup = moved.changed ? moved.row : null;
     } else if (keepable) {
       [dup] = await t.query(
-        `INSERT INTO payments (tenant_id, order_id, purpose, provider, mode, account_ref, gateway_order_id, gateway_payment_id, amount_paise, status, method, fee_paise, fee_tax_paise, needs_review, error_code, captured_at)
-         VALUES ($1, $2, 'duplicate', $3, $4, $5, $6, $7, $8, 'captured', $9, $10, $11, true, 'duplicate_capture', now()) ON CONFLICT DO NOTHING RETURNING *`,
-        [tenantId(), order.id, row.provider, row.mode, row.account_ref, row.gateway_order_id, gp.id, amount, fields.method, fields.fee_paise, fields.fee_tax_paise],
+        `INSERT INTO payments (tenant_id, order_id, purpose, provider, mode, account_ref, gateway_order_id, gateway_payment_id, amount_paise, status, method, fee_paise, fee_tax_paise, fee_unknown, needs_review, error_code, captured_at)
+         VALUES ($1, $2, 'duplicate', $3, $4, $5, $6, $7, $8, 'captured', $9, $10, $11, $12, true, 'duplicate_capture', now()) ON CONFLICT DO NOTHING RETURNING *`,
+        [tenantId(), order.id, row.provider, row.mode, row.account_ref, row.gateway_order_id, gp.id, amount, fields.method, fields.fee_paise, fields.fee_tax_paise, fields.fee_unknown],
       );
       // The same extra capture told again: already kept.
       if (!dup) [dup] = await t.query(`SELECT * FROM payments WHERE tenant_id = $1 AND order_id = $2 AND purpose = 'duplicate' AND gateway_payment_id = $3`, [tenantId(), order.id, gp.id]);
@@ -235,6 +243,11 @@ export function createPayments(ctx) {
           await recordDuplicate(t, order, row, gp, row.id);
           return { outcome: 'duplicate_capture' };
         }
+        // The fee this payment was captured without, now reported: kept, and a held transfer can go (R10-PAY M2).
+        if (row.fee_unknown && row.gateway_payment_id === gp.id && gp.feePaise !== null) {
+          const learnt = await learnFee(t, row, gp);
+          return { outcome: 'processed', transferFor: learnt.mode === 'managed' && learnt.purpose !== 'duplicate' ? Number(learnt.id) : null };
+        }
         return { outcome: 'stale' };
       }
 
@@ -259,11 +272,12 @@ export function createPayments(ctx) {
         return { outcome: 'amount_mismatch' };
       }
 
-      const tax = Math.min(gp.taxPaise, gp.feePaise);
-      const set = { gateway_payment_id: gp.id, method: gp.method, fee_paise: gp.feePaise - tax, fee_tax_paise: tax, captured_at: new Date(), error_code: '' };
+      const { known, ...fee } = feeFields(gp);
+      const set = { gateway_payment_id: gp.id, method: gp.method, ...fee, captured_at: new Date(), error_code: '' };
       // Managed: the seller's transfer is the sale less the gateway's fee and its GST (S-70, F-113). It is made right after
-      // this commits (sendTransfer), and the payments check sends it again if that answer is lost.
-      if (row.mode === 'managed') set.transfer_paise = Math.max(0, Number(row.amount_paise) - gp.feePaise);
+      // this commits (sendTransfer), and the payments check sends it again if that answer is lost. With no fee reported it
+      // is nothing yet: sendTransfer reads the payment again for its fee before anything is sent (R10-PAY M2).
+      if (row.mode === 'managed') set.transfer_paise = known ? Math.max(0, Number(row.amount_paise) - gp.feePaise) : 0;
       const moved = await changeRow(t, 'payments', row.id, 'captured', { ifAllowed: true, set });
       if (!moved.changed) return { outcome: 'stale' };
       await writeCaptureLines(t, moved.row);
@@ -289,6 +303,63 @@ export function createPayments(ctx) {
   }
 
   /**
+   * Inside the caller's transaction, with the order and the payment locked: the fee of a payment captured without one, as the
+   * gateway now reports it (R10-PAY M2). Its statement lines are written, and in managed mode a transfer not yet made is
+   * the sale less the fee. -> the payment row
+   */
+  async function learnFee(t, row, gp) {
+    const { known, ...fee } = feeFields(gp);
+    if (!known || !row.fee_unknown) return row;
+    const set = { ...fee };
+    if (row.mode === 'managed' && !row.transfer_id && row.purpose !== 'duplicate') set.transfer_paise = Math.max(Number(row.reversed_paise), Number(row.amount_paise) - gp.feePaise);
+    const moved = await changeRow(t, 'payments', row.id, row.status, { set });
+    await writeCaptureLines(t, moved.row);
+    await writeAudit(t, { actor: 'system', action: 'payment.fee_known', target: `order:${row.order_id}`, details: { paymentId: Number(row.id), feePaise: gp.feePaise } });
+    return moved.row;
+  }
+
+  /** The fee of one captured payment as the gateway reports it, applied if it was unknown. Outside any transaction. -> the payment row */
+  async function applyFee(paymentId, given) {
+    const gp = toGatewayPayment(given);
+    return db.tx(async (t) => {
+      const [found] = await t.query('SELECT order_id FROM payments WHERE tenant_id = $1 AND id = $2', [tenantId(), paymentId]);
+      if (!found) return null;
+      await lockOrder(t, found.order_id);
+      const [row] = await t.query('SELECT * FROM payments WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenantId(), paymentId]);
+      if (!gp || !row.fee_unknown || row.status !== 'captured' || gp.id !== row.gateway_payment_id || gp.feePaise === null) return row;
+      return learnFee(t, row, gp);
+    });
+  }
+
+  /**
+   * Managed: a payment captured without a fee is read again from the gateway before its transfer is worked out. Still no
+   * fee: the transfer stays held, and ops are told once (and a gap is written for the day), so the seller is never sent the
+   * gross. The payments check calls this again every few minutes through sendTransfer. -> the payment row
+   */
+  async function readFee(row) {
+    let gp = null;
+    try {
+      const creds = await settings.credentials(row.mode, { accountRef: row.account_ref });
+      gp = await creds.adapter.fetchPayment(creds.account, row.gateway_payment_id);
+    } catch (err) {
+      if (!(err instanceof ProviderError) && !(err instanceof PaymentError)) throw err;
+      log.warn('payments.fee_unread', { paymentId: Number(row.id), kind: err.kind ?? err.code });
+    }
+    const now = gp ? await applyFee(Number(row.id), gp) : row;
+    if (!now?.fee_unknown) return now;
+    await db.tx(async (t) => {
+      const [order] = await t.query('SELECT id, order_number FROM orders WHERE tenant_id = $1 AND id = $2', [tenantId(), row.order_id]);
+      await writeGap(t, { kind: 'amount_mismatch', ref: `payment:${row.id}`, details: { reason: 'fee_unknown', amountPaise: Number(row.amount_paise) } });
+      await raiseAlert(t, {
+        kind: 'payment.fee_unknown', audience: 'ops', severity: 'critical', target: `order:${row.order_id}`, dedupeKey: `fee-unknown:${row.id}`,
+        message: `The gateway has not reported its fee for the payment on order ${order?.order_number ?? row.order_id}. The seller's payout of ${rupees(row.amount_paise)} less that fee is held until it does.`,
+      });
+    });
+    log.warn('payments.fee_unknown', { paymentId: Number(row.id) });
+    return now;
+  }
+
+  /**
    * Managed, before the gateway is first asked for a payment's transfer: what the seller owes on its balance (M-4) is kept
    * back from it, once (balance_deducted_paise is set in the same transaction as the ledger row, and never worked out
    * again, so a transfer asked again after a lost answer is never cut twice). A transfer the debt takes whole is
@@ -298,7 +369,7 @@ export function createPayments(ctx) {
     return db.tx(async (t) => {
       await lockOrder(t, row.order_id);
       const [now] = await t.query('SELECT * FROM payments WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenantId(), row.id]);
-      if (now.transfer_id || now.needs_review || now.balance_deducted_paise !== null) return now;
+      if (now.transfer_id || now.needs_review || now.fee_unknown || now.balance_deducted_paise !== null) return now;
       const cut = await deductFromTransfer(t, { payment: now, actor: 'job:payment-transfer' });
       const set = { balance_deducted_paise: cut.deductedPaise, transfer_paise: cut.transferPaise, ...(cut.transferPaise === 0 ? { transfer_status: 'withheld' } : {}) };
       return (await changeRow(t, 'payments', now.id, now.status, { set })).row;
@@ -315,6 +386,11 @@ export function createPayments(ctx) {
   async function sendTransfer(paymentId) {
     let [row] = await db.query(`SELECT * FROM payments WHERE tenant_id = $1 AND id = $2 AND mode = 'managed' AND status = 'captured'`, [tenantId(), paymentId]);
     if (!row || row.transfer_id || row.needs_review || !row.gateway_payment_id || row.purpose === 'duplicate' || row.transfer_status === 'withheld') return row ?? null;
+    if (row.fee_unknown) {
+      // Captured without a fee: nothing is sent until the gateway's fee is known (R10-PAY M2).
+      row = await readFee(row);
+      if (row.fee_unknown || row.transfer_id || row.needs_review) return row;
+    }
     if (row.balance_deducted_paise === null) {
       row = await keepBackOwed(row);
       if (row.transfer_id || row.needs_review) return row;
@@ -444,44 +520,84 @@ export function createPayments(ctx) {
       let review = to === 'failed';
       if (to === 'reversed') {
         const atGateway = Math.min(set.transfer_paise, paiseOf(transfer?.amountReversedPaise) ?? set.transfer_paise);
-        // First what this business's own refunds explain: a refund finished without its reversal in hand (a webhook, or an
-        // answer still to come) waits with reversal_status pending, and this is that reversal. Only the rest is unexplained.
-        let unexplained = atGateway - Number(row.reversed_paise);
-        if (unexplained > 0) {
-          const waiting = await t.query(
-            `SELECT * FROM refunds WHERE tenant_id = $1 AND payment_id = $2 AND method = 'gateway' AND status IN ('requested', 'processed') AND reversal_status IN ('pending', 'recover')
-             ORDER BY id FOR UPDATE`,
-            [tenantId(), row.id],
-          );
-          for (const refund of waiting) {
-            const take = Math.min(Number(refund.amount_paise), unexplained);
-            if (take <= 0) break;
-            const [now] = await t.query(`UPDATE refunds SET reversal_status = 'reversed', reversal_paise = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2 RETURNING *`, [tenantId(), refund.id, take]);
-            await writeLine(t, { orderId: row.order_id, kind: 'transfer_reversal', amountPaise: -take, ref: `refund:${refund.id}` });
-            // The seller's balance (M-4): a processed refund that waited for this owes what it did not bring back; one whose
-            // whole amount was already owed ('recover') gets back what it did. A requested one is posted when it is processed.
-            if (refund.reversal_status === 'recover') await postLateReversal(t, { refund: now, payment: row, reversedPaise: take, actor: 'webhook:razorpay' });
-            else await postRefundShortfall(t, { refund: now, payment: row, actor: 'webhook:razorpay' });
-            unexplained -= take;
-          }
-        }
-        review = unexplained > 0;
+        review = (await matchReversal(t, row, atGateway, 'webhook:razorpay')) > 0;
         set.reversed_paise = Math.max(Number(row.reversed_paise), atGateway);
       }
       if (to === 'processed' || to === 'settled') await writeLine(t, { orderId: row.order_id, kind: 'transfer', amountPaise: set.transfer_paise, ref });
       if (review) {
         set.needs_review = true;
-        await t.query(`UPDATE settlement_lines SET status = 'review' WHERE tenant_id = $1 AND ref = $2`, [tenantId(), ref]);
-        await writeGap(t, { kind: 'transfer_failed', ref, details: { transfer: to } });
-        const message = to === 'failed'
-          ? `The payout for order ${order.order_number} to the seller account failed. It is held for review.`
-          : `The payout for order ${order.order_number} was taken back by the gateway. It is held for review.`;
-        for (const audience of ['owner', 'ops']) await raiseAlert(t, { kind: 'payment.transfer_review', severity: 'critical', message, target: `order:${order.id}`, dedupeKey: `transfer-${to}:${row.id}`, audience });
+        await holdPayout(t, { order, row, to });
       }
       await changeRow(t, 'payments', row.id, 'captured', { set });
       return { outcome: 'processed' };
     });
     return result;
+  }
+
+  /**
+   * Inside the caller's transaction, with the order and the payment locked: `atGateway` is all Route reports taken back from
+   * the payment's transfer. What is new beyond reversed_paise is first what this business's own refunds explain: a refund
+   * finished without its reversal in hand (a webhook, or an answer that did not carry it) waits with reversal_status
+   * pending, and this is that reversal, each refund up to its amount, with its line and its seller balance posting (M-4).
+   * -> what no refund explains, in paise
+   */
+  async function matchReversal(t, row, atGateway, actor) {
+    let unexplained = atGateway - Number(row.reversed_paise);
+    if (unexplained <= 0) return 0;
+    const waiting = await t.query(
+      `SELECT * FROM refunds WHERE tenant_id = $1 AND payment_id = $2 AND method = 'gateway' AND status IN ('requested', 'processed') AND reversal_status IN ('pending', 'recover')
+       ORDER BY id FOR UPDATE`,
+      [tenantId(), row.id],
+    );
+    for (const refund of waiting) {
+      const take = Math.min(Number(refund.amount_paise), unexplained);
+      if (take <= 0) break;
+      const [now] = await t.query(`UPDATE refunds SET reversal_status = 'reversed', reversal_paise = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2 RETURNING *`, [tenantId(), refund.id, take]);
+      await writeLine(t, { orderId: row.order_id, kind: 'transfer_reversal', amountPaise: -take, ref: `refund:${refund.id}` });
+      // The seller's balance (M-4): a processed refund that waited for this owes what it did not bring back; one whose
+      // whole amount was already owed ('recover') gets back what it did. A requested one is posted when it is processed.
+      if (refund.reversal_status === 'recover') await postLateReversal(t, { refund: now, payment: row, reversedPaise: take, actor });
+      else await postRefundShortfall(t, { refund: now, payment: row, actor });
+      unexplained -= take;
+    }
+    return Math.max(0, unexplained);
+  }
+
+  /**
+   * A managed payment's transfer read back from Route after a refund (R10-PAY M7): what Route reports taken back
+   * (amount_reversed) is the truth, never an amount assumed from the refund. What grew is matched to the refunds waiting for
+   * their reversal; anything left is held for review, as Route's transfer.reversed would be. The webhook is a shortcut to
+   * the same place. Outside any transaction. -> 'unchanged' | 'matched' | 'review' | null when it could not be read
+   */
+  async function syncReversal(paymentId, actor = 'job:reversal-check') {
+    const [row] = await db.query(`SELECT * FROM payments WHERE tenant_id = $1 AND id = $2 AND mode = 'managed' AND status = 'captured'`, [tenantId(), paymentId]);
+    if (!row?.transfer_id) return null;
+    let transfer;
+    try {
+      const creds = await settings.credentials('managed', { accountRef: row.account_ref });
+      transfer = await creds.adapter.fetchTransfer(row.transfer_id);
+    } catch (err) {
+      if (!(err instanceof ProviderError) && !(err instanceof PaymentError)) throw err;
+      log.warn('payments.reversal_unread', { paymentId: Number(row.id), kind: err.kind ?? err.code });
+      return null;
+    }
+    const reported = paiseOf(transfer?.amountReversedPaise);
+    if (reported === null || transfer?.id !== row.transfer_id) return null;
+    return db.tx(async (t) => {
+      const order = await lockOrder(t, row.order_id);
+      const [now] = await t.query('SELECT * FROM payments WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenantId(), row.id]);
+      if (reported <= Number(now.reversed_paise)) return 'unchanged';
+      const atGateway = Math.min(Number(now.transfer_paise), reported);
+      const unexplained = await matchReversal(t, now, atGateway, actor);
+      const set = { reversed_paise: Math.max(Number(now.reversed_paise), atGateway) };
+      if (set.reversed_paise >= Number(now.transfer_paise)) set.transfer_status = 'reversed';
+      if (unexplained > 0) {
+        set.needs_review = true;
+        await holdPayout(t, { order, row: now, to: 'reversed', details: { reason: 'reversal_unexplained', reportedPaise: reported } });
+      }
+      await changeRow(t, 'payments', now.id, 'captured', { set });
+      return unexplained > 0 ? 'review' : 'matched';
+    });
   }
 
   /**
@@ -580,7 +696,7 @@ export function createPayments(ctx) {
     });
   }
 
-  const service = { settings, statement, balance, start, retry, applyGatewayPayment, applyTransfer, sendTransfer, takeShipping, confirmReturn, recordCodCollected, voidCod, ensureLines, writeCaptureLines };
+  const service = { settings, statement, balance, start, retry, applyGatewayPayment, applyTransfer, syncReversal, applyFee, sendTransfer, takeShipping, confirmReturn, recordCodCollected, voidCod, ensureLines, writeCaptureLines };
   service.refunds = createRefunds(ctx, service);
   service.webhooks = createWebhooks(ctx, service);
   service.reconcile = createReconcile(ctx, service);
