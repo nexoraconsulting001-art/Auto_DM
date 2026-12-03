@@ -30,9 +30,10 @@ export function signInHandlers(ctx, services) {
   /**
    * Sends a code for `purpose` unless one is still waiting; the limit counts only codes that go out. A signed-in person's
    * code (re-auth, link: `personId` given) is counted per person, an anonymous sign-in's per number, so neither can use up
-   * the other's.
+   * the other's. An anonymous sign-in's is also counted per number and asking address (`asker`), so no one address can
+   * use up a number's sends, and the code remembers who asked (codes.issue).
    */
-  async function sendCode({ subject, purpose, personId = null }) {
+  async function sendCode({ subject, purpose, personId = null, asker = null }) {
     if (await codes.waiting({ subject, purpose, personId })) return;
     // Counted under the number's lock, by the one request that makes the code: requests arriving together count once.
     // Counted in the transaction that makes the code, so a refused send leaves no code and a made one keeps its count.
@@ -42,10 +43,11 @@ export function signInHandlers(ctx, services) {
         // A number someone is linking may be anyone's: it keeps a cap of its own, apart from sign-in's, against spam.
         if (purpose === 'link') await limit(ctx.platform, AUTH_LIMITS.codeSendsPerNumber, `link:${subject}`, t);
       } else {
+        if (asker) await limit(ctx.platform, AUTH_LIMITS.codeSendsPerNumberAddress, `${subject}|${asker}`, t);
         await limit(ctx.platform, AUTH_LIMITS.codeSendsPerNumber, subject, t);
       }
     };
-    const code = await codes.issue({ subject, purpose, personId, beforeIssue: countSend });
+    const code = await codes.issue({ subject, purpose, personId, asker, beforeIssue: countSend });
     if (code) await codes.send({ subject, code, purpose });
   }
 
@@ -55,20 +57,22 @@ export function signInHandlers(ctx, services) {
     'auth.start': async ({ body, req }) => {
       await limit(ctx.platform, AUTH_LIMITS.codeSendsPerAddress, req.ip);
       const phone = toE164(body.phone);
-      if (phone) await sendCode({ subject: phone, purpose: 'signin' });
+      if (phone) await sendCode({ subject: phone, purpose: 'signin', asker: req.ip });
       return started();
     },
 
     'auth.verify': async ({ body, req, res }) => {
       await limit(ctx.platform, AUTH_LIMITS.codeTriesPerAddress, req.ip);
       const phone = toE164(body.phone);
-      if (phone) await limit(ctx.platform, AUTH_LIMITS.codeTriesPerNumber, phone);
+      // Tries from anyone but the address that asked for the number's live code are counted per number; the asker's own
+      // are held by the code itself (codes.check), so others' wrong tries never keep the asker out.
+      if (phone && !(await codes.askedFrom({ subject: phone, purpose: 'signin', asker: req.ip }))) await limit(ctx.platform, AUTH_LIMITS.codeTriesPerNumber, phone);
       const { login } = await review.check({ phone, code: body.code, ip: req.ip });
       if (login) {
         const { personId, account } = await review.account(login);
         return opener.open({ req, res, personId, transport: body.transport, device: body.device, via: 'review', review: account });
       }
-      const ok = phone ? await codes.check({ subject: phone, purpose: 'signin', code: body.code }) : false;
+      const ok = phone ? await codes.check({ subject: phone, purpose: 'signin', asker: req.ip, code: body.code }) : false;
       if (!ok) {
         log.warn('accounts.code_refused', { purpose: 'signin' });
         throw refused();
