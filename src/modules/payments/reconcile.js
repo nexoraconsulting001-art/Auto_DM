@@ -66,9 +66,10 @@ export function createReconcile(ctx, service) {
       }
     }
     // Managed payments captured but with no Route transfer yet (its answer was lost, or Route was down), and courier
-    // charges still to be taken from a payout: sent again, a couple of minutes apart.
+    // charges still to be taken from a payout: sent again, a couple of minutes apart. A transfer the seller's balance kept
+    // back whole (withheld, M-4) has nothing to send.
     const untransferred = await platformDb.query(
-      `SELECT tenant_id, id, order_id FROM payments WHERE mode = 'managed' AND status = 'captured' AND purpose <> 'duplicate' AND transfer_id IS NULL AND NOT needs_review
+      `SELECT tenant_id, id, order_id FROM payments WHERE mode = 'managed' AND status = 'captured' AND purpose <> 'duplicate' AND transfer_id IS NULL AND NOT needs_review AND transfer_status <> 'withheld'
          AND gateway_payment_id IS NOT NULL AND updated_at < now() - interval '2 minutes' AND captured_at > now() - interval '7 days' ORDER BY updated_at LIMIT $1`,
       [limit],
     );
@@ -161,11 +162,13 @@ export function createReconcile(ctx, service) {
       await gap({ kind: row.transfer_status === 'failed' ? 'transfer_failed' : 'transfer_missing', ref: `payment:${row.id}`, details: { transfer: row.transfer_status } });
     }
 
-    // Refunds still with the gateway after a day, and managed refunds whose transfer was not taken back.
+    // Refunds still with the gateway after a day, and managed refunds whose transfer was not taken back. One to recover
+    // from the seller whose shortfall is on the seller's balance (M-4) is being recovered from its payouts: not a gap.
     const refunds = await db.query(
-      `SELECT id, status, reversal_status FROM refunds WHERE tenant_id = $1 AND created_at < now() - interval '1 day' AND created_at > now() - interval '30 days'
-         AND (status = 'requested' OR (status = 'processed' AND reversal_status IN ('pending', 'failed', 'recover')))
-       ORDER BY id LIMIT 500`,
+      `SELECT r.id, r.status, r.reversal_status FROM refunds r WHERE r.tenant_id = $1 AND r.created_at < now() - interval '1 day' AND r.created_at > now() - interval '30 days'
+         AND (r.status = 'requested' OR (r.status = 'processed' AND (r.reversal_status IN ('pending', 'failed')
+           OR (r.reversal_status = 'recover' AND NOT EXISTS (SELECT 1 FROM seller_balance_entries e WHERE e.tenant_id = r.tenant_id AND e.kind = 'refund_shortfall' AND e.ref = 'refund:' || r.id)))))
+       ORDER BY r.id LIMIT 500`,
       [tenantId()],
     );
     for (const row of refunds) await gap({ kind: 'refund_mismatch', ref: `refund:${row.id}`, details: { status: row.status, reversal: row.reversal_status } });

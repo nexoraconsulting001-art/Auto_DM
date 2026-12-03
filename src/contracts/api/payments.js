@@ -73,7 +73,8 @@ export const Payment = z.object({
   feePaise: Paise,
   feeTaxPaise: Paise,
   refundedPaise: Paise,
-  transferStatus: z.enum(['none', 'created', 'processed', 'settled', 'failed', 'reversed']),
+  /** withheld: the whole transfer went to pay what the seller owed on its balance with Bhava (SellerBalance); nothing was sent. */
+  transferStatus: z.enum(['none', 'created', 'processed', 'settled', 'failed', 'reversed', 'withheld']),
   transferPaise: Paise,
   reversedPaise: Paise,
   needsReview: z.boolean(),
@@ -105,6 +106,30 @@ export const SettlementSummary = z.object({
   payablePaise: Paise,
   recoverablePaise: Paise,
   inReview: z.number().int().min(0),
+});
+
+/**
+ * One movement of the seller's balance with Bhava (managed payments, M-4): an amount is negative when the seller owes it
+ * to Bhava and positive when it is in the seller's favour. refund_shortfall: a refund gave back more than the reversal
+ * of the seller's transfer brought back (the gateway fee, a courier charge already taken, a settled transfer).
+ * transfer_deduction: what was owed, kept back from a later transfer. late_reversal: a reversal that came after its
+ * shortfall was written.
+ */
+export const SellerBalanceEntry = z.object({
+  id: Id,
+  kind: z.enum(['refund_shortfall', 'late_reversal', 'transfer_deduction']),
+  amountPaise: z.number().int(),
+  balanceAfterPaise: z.number().int(),
+  ref: z.string(),
+  orderId: Id.nullable(),
+  orderNumber: z.string().nullable(),
+  at: Timestamp,
+});
+/** The balance now (negative: owed by the seller, taken from its next transfers; positive: held for it) and its movements, newest first. */
+export const SellerBalance = page(SellerBalanceEntry).extend({
+  balancePaise: z.number().int(),
+  owedPaise: Paise,
+  heldPaise: Paise,
 });
 
 export const Refund = z.object({
@@ -150,6 +175,8 @@ export const paymentRoutes = {
   'payments.forOrder': { method: 'GET', path: '/orders/:id/payments', access: reader, params: IdParams, response: z.object({ items: z.array(Payment) }) },
   'settlements.list': { method: 'GET', path: '/settlements', access: MANAGERS, query: SettlementQuery, response: page(SettlementLine) },
   'settlements.summary': { method: 'GET', path: '/settlements/summary', access: MANAGERS, query: z.object({ from: z.iso.date().optional(), to: z.iso.date().optional() }), response: SettlementSummary },
+  /** Managed payments: the seller's balance with Bhava and every movement of it (M-4). */
+  'settlements.balance': { method: 'GET', path: '/settlements/balance', access: MANAGERS, query: ListQuery, response: SellerBalance },
 };
 
 export const refundRoutes = {

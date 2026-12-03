@@ -27,7 +27,8 @@ export const COD_RISK = Object.freeze({ none: null, elevated: { label: 'Some ref
 
 export const PAYMENT_ATTEMPT = tones({ created: 'Started', authorized: 'Authorised', captured: 'Captured', failed: 'Failed', cancelled: 'Cancelled' }, { created: 'neutral', authorized: 'neel', captured: 'good', failed: 'bad', cancelled: 'neutral' });
 export const PAYMENT_PURPOSE = Object.freeze({ full: 'Full payment', advance: 'Advance', cod: 'Collected at the door', duplicate: 'Paid twice (to give back)' });
-export const TRANSFER = Object.freeze({ none: '', created: 'Transfer started', processed: 'Transferred', settled: 'Settled to your bank', failed: 'Transfer failed', reversed: 'Transfer reversed' });
+export const TRANSFER = Object.freeze({ none: '', created: 'Transfer started', processed: 'Transferred', settled: 'Settled to your bank', failed: 'Transfer failed', reversed: 'Transfer reversed', withheld: 'Kept back for what you owe Bhava' });
+export const BALANCE = Object.freeze({ refund_shortfall: 'Refund not covered by your transfer', late_reversal: 'Refund covered by your transfer later', transfer_deduction: 'Kept back from a payout' });
 export const REFUND = tones({ requested: 'Requested', processed: 'Refunded', failed: 'Failed' }, { requested: 'neel', processed: 'good', failed: 'bad' });
 export const REVERSAL = Object.freeze({ none: '', pending: 'Taking it back from your transfer', reversed: 'Taken back from your transfer', failed: 'Reversal failed', recover: 'Recovered from your next payout' });
 

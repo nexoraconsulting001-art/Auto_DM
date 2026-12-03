@@ -8,6 +8,7 @@ import { BhavaInvoice, BillingItem } from './billing.js';
 import { GoliveStatus } from '../golive.js';
 import { BusinessOps } from '../metrics.js';
 import { PresetSlots } from '../themes.js';
+import { SellerBalance } from './payments.js';
 import { ImpersonationStarted, opsPlatformRoutes } from './platform-ops.js';
 import { Count, Id, IdParams, IdText, ListQuery, Paise, PaiseInput, Timestamp, noNul, page, required, text } from './common.js';
 
@@ -370,6 +371,8 @@ export const platformRoutes = {
   'platform.advanceOta': { method: 'POST', path: '/ota-releases/:id/advance', platformRoles: superAdmin, params: IdParams, response: OtaRelease },
   'platform.rollBackOta': { method: 'POST', path: '/ota-releases/:id/roll-back', platformRoles: anyone, params: IdParams, body: z.object({ reason: Reason }), response: OtaRelease },
   'platform.otaHealth': { method: 'GET', path: '/ota-releases/:id/health', platformRoles: anyone, params: IdParams, response: OtaHealth },
+  // Managed payments (M-4): a business's balance with Bhava and every movement of it, answered by src/modules/payments.
+  'platform.sellerBalance': { method: 'GET', path: '/tenants/:id/seller-balance', platformRoles: anyone, params: IdParams, query: ListQuery, response: SellerBalance },
   // Phase 7: answered by src/modules/billing (a business's plan, credit notes, billing holds, Bhava's own details),
   // entitlements (flags) and signup (mode and invites).
   'platform.billing': { method: 'GET', path: '/tenants/:id/billing', platformRoles: anyone, params: IdParams, response: PlatformBilling },

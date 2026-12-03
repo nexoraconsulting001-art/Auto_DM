@@ -5,6 +5,7 @@ import { Plus } from 'lucide-react';
 import { BackLink, Badge, Banner, Button, ListCard, ListRow, PageHeader, Panel, SearchField, SelectField, TextField } from '../../../design/index.jsx';
 import { useFeedback } from '../../../components/feedback.jsx';
 import { useForm } from '../../../lib/forms.js';
+import { formatPaise } from '../../../lib/format.js';
 import { Can, Facts, PagedRows, QueryState, When, useAct, useCan, useOne, usePlatformList } from '../../kit.jsx';
 import { TIERS, createActivityTracker } from '../../lib/rules.js';
 import { listBusinesses, loadBusiness } from '../../data.js';
@@ -137,6 +138,39 @@ export function NewBusinessPage() {
   );
 }
 
+const BALANCE_KINDS = { refund_shortfall: 'Refund not covered by the transfer reversal', late_reversal: 'Reversal arrived later', transfer_deduction: 'Kept back from a transfer' };
+
+/** Managed payments (M-4): what the business owes Bhava (taken from its next transfers) or Bhava holds for it, and every movement. */
+function SellerBalancePanel({ id }) {
+  const query = useOne(['seller-balance', id], () => api.sellerBalance({ params: { id } }));
+  return (
+    <Panel title="Seller balance (managed payments)">
+      <QueryState query={query} label="Loading the seller balance">
+        {(balance) => (
+          <>
+            <Facts rows={[
+              ['Owed to Bhava', formatPaise(balance.owedPaise)],
+              ['Held for the seller', balance.heldPaise ? formatPaise(balance.heldPaise) : ''],
+            ]} />
+            {balance.items.length ? (
+              <ListCard aria-label="Seller balance movements">
+                {balance.items.map((entry) => (
+                  <ListRow
+                    key={entry.id}
+                    title={`${BALANCE_KINDS[entry.kind] ?? entry.kind}: ${entry.amountPaise > 0 ? '+' : '−'}${formatPaise(Math.abs(entry.amountPaise))}`}
+                    meta={`${entry.orderNumber ? `Order ${entry.orderNumber} · ` : ''}${entry.ref} · balance ${formatPaise(entry.balanceAfterPaise)}`}
+                    trailing={<When value={entry.at} />}
+                  />
+                ))}
+              </ListCard>
+            ) : <p className="field-hint">No movements yet.</p>}
+          </>
+        )}
+      </QueryState>
+    </Panel>
+  );
+}
+
 export function BusinessPage() {
   const { id } = useParams();
   const can = useCan();
@@ -203,6 +237,7 @@ export function BusinessPage() {
                 {can('platform.tenantFlags') && <ListRow as={Link} to={`/flags?business=${business.id}`} title="Flags for this business" />}
               </ListCard>
             </Panel>
+            {can('platform.sellerBalance') && <SellerBalancePanel id={business.id} />}
             <Can route="platform.pauseBusiness">
               <PauseSheet business={business} open={sheet === 'pause'} onClose={close} />
               <ResumeSheet business={business} open={sheet === 'resume'} onClose={close} />

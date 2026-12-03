@@ -1,6 +1,9 @@
+import { requirePlatformRole } from '../../auth.js';
 import { ApiError, planOff } from '../../contracts/api/index.js';
+import { platformRoutes as PLATFORM_ROUTES } from '../../contracts/api/platform.js';
 import { STORE_PROVIDER_PATHS } from '../../contracts/store-routes.js';
 import { log, reportError } from '../../platform/log.js';
+import { withTenant } from '../../tenancy.js';
 import { tenantBaseUrl } from '../admin-api/urls.js';
 import { mountBuyerRoutes } from './buyer.js';
 import { createPayments } from './service.js';
@@ -19,6 +22,7 @@ import { asApiError } from './util.js';
  * GET /oauth/razorpay/callback (webhooks.js, settings.js).
  * Order events it listens to: payment.captured (statement lines, again harmlessly), order.delivered (the cash collected at
  * the door), order.cancelled and order.rto_delivered (nothing left to collect).
+ * Platform Console route: platform.sellerBalance (a business's balance with Bhava, M-4).
  * Jobs: payments.webhooks (whatever the web process left), payments.pending-check (S-26), payments.reconcile (daily).
  *
  * For other tracks: ctx.payments (set in setup) is the service in service.js. Checkout calls
@@ -109,7 +113,28 @@ export const payments = {
     'payments.forOrder': api(({ params }) => paymentsFor(ctx).statement.paymentsForOrder(params.id)),
     'settlements.list': api(({ query }) => paymentsFor(ctx).statement.list(query)),
     'settlements.summary': api(({ query }) => paymentsFor(ctx).statement.summary(query)),
+    'settlements.balance': api(({ query }) => paymentsFor(ctx).balance.view(query)),
   }),
+
+  /** Bhava's team reads a business's balance with Bhava and its ledger (M-4), on the console host. */
+  platformRoutes(router, ctx) {
+    const platformDb = ctx.db.platform ?? ctx.db;
+    const definition = PLATFORM_ROUTES['platform.sellerBalance'];
+    router.get(definition.path, requirePlatformRole(...definition.platformRoles), async (req, res, next) => {
+      try {
+        const params = definition.params.safeParse(req.params);
+        const query = definition.query.safeParse(req.query);
+        if (!params.success) return res.status(404).json({ error: 'Not found.' });
+        if (!query.success) return res.status(400).json({ error: query.error.issues[0]?.message ?? 'Check the details and try again.' });
+        const [tenant] = await platformDb.query('SELECT id FROM tenants WHERE id = $1', [params.data.id]);
+        if (!tenant) return res.status(404).json({ error: 'Not found.' });
+        const view = await withTenant(Number(tenant.id), () => paymentsFor(ctx).balance.view(query.data));
+        return res.json(definition.response.parse(view));
+      } catch (err) {
+        return next(err);
+      }
+    });
+  },
 
   jobs(ctx) {
     const { queue } = ctx.platform;

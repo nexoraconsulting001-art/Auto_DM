@@ -104,7 +104,7 @@ export const ALWAYS_ON = Object.freeze([
   'paymentSettings.get',
   'paymentAccount.get', 'paymentAccount.disconnect',
   'payments.forOrder',
-  'settlements.list', 'settlements.summary',
+  'settlements.list', 'settlements.summary', 'settlements.balance',
   'refunds.forOrder', 'refunds.create', 'refunds.get', 'refunds.retry',
   'shippingSettings.get',
   'shipping.serviceability',
