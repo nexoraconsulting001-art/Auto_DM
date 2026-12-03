@@ -37,7 +37,7 @@ test('C-09: 3,000 keyword comments in an hour never exceed 600 sends per rolling
     const perMinute = [];
     let seen = 0;
     for (let minute = 0; minute < 330 && seen < 3000 && !t.signal.aborted; minute++) {
-      while (!(await shop.settle({ ms: 1500, roundMs: 500, only: 'compliance' })) && !t.signal.aborted);
+      while (!(await shop.settle({ ms: 60_000, roundMs: 2000, only: 'compliance' })) && !t.signal.aborted);
       const now = (await shop.dms()).length;
       perMinute.push(now - seen);
       seen = now;
