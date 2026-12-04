@@ -407,9 +407,16 @@ async function openPg(url, poolSize, idleMs) {
   const ssl = /sslmode=disable|localhost|127\.0\.0\.1|@postgres[:/]/.test(url) ? false : { rejectUnauthorized: false };
   const idle = idleMs > 0 ? { idleTimeoutMillis: idleMs } : {};
   const pool = new pg.Pool({ connectionString: url, ssl, max: poolSize, allowExitOnIdle: true, types: pgTypes(pg), ...idle });
-  // Postgres restarting or killing a connection is an error event, which would end the process with no listener.
+  // Postgres restarting or ending a connection (a failover, pg_terminate_backend, DROP DATABASE ... WITH (FORCE)) is an error
+  // event on its client, which ends the process when the client has no listener. pg-pool listens only while a client is idle and
+  // takes its listener off as it hands the client out, so every client gets one of its own, for its whole life, as it is made
+  // (R13-CRASH-1): a transaction waiting for a connection was handed one in the middle of the server's last packet on it, before
+  // `await pool.connect()` could resume and listen, and the "terminating connection" that followed in that packet was uncaught.
+  // The work on a lost connection still fails (its statement, or the next one, rejects) and is answered by its caller.
   const connectionLost = (err) => log.warn('db.connection_lost', { code: err?.code });
-  pool.on('error', connectionLost);
+  pool.on('connect', (client) => client.on('error', connectionLost));
+  // The pool repeats an idle client's error as its own; the client's listener above has logged it already.
+  pool.on('error', () => {});
   const query = async (sql, params = []) => (await pool.query(sql, params)).rows;
   return {
     kind: 'postgres',
@@ -417,7 +424,6 @@ async function openPg(url, poolSize, idleMs) {
     exec: (sql) => pool.query(sql),
     async tx(fn, start = '') {
       const client = await pool.connect();
-      client.on('error', connectionLost);
       let dead = false;
       try {
         await client.query(start ? `BEGIN; ${start}` : 'BEGIN');
@@ -434,7 +440,6 @@ async function openPg(url, poolSize, idleMs) {
         });
         throw err;
       } finally {
-        client.removeListener('error', connectionLost);
         client.release(dead);
       }
     },
