@@ -220,6 +220,29 @@ test('a store refusal leaves the build built with the reason; the next poll does
   assert.equal((await b.row()).android_locked_at, null, 'An unsent build locked the ids');
 });
 
+test('a refusal the store step explains without throwing (a failed pre-submit gate) leaves the build built with its reason, not submitted', async () => {
+  const b = await brand(w, { platforms: ['android'] });
+  let tries = 0;
+  // As app-submissions answers a failed gate: the reason on the build, and an answer, not an error.
+  const service = w.builds({
+    submit: async (id) => {
+      tries += 1;
+      await w.sql(`UPDATE app_builds SET submit_error = 'Pre-submit failed: demo_access (2.1(a)): Review access is off.' WHERE id = $1`, [id]);
+      return {};
+    },
+  });
+  const [x] = await b.run(() => service.request({ platforms: ['android'], requestKey: key() }));
+  await b.run(() => service.run(x.id));
+  await w.drive(service, async () => (tries > 0 ? true : null));
+  const [row] = await b.builds();
+  assert.equal(row.status, 'built', 'A build the gate refused is shown as submitted');
+  assert.match(row.submit_error, /demo_access/, 'The gate\'s reason was wiped');
+  assert.equal(row.submitted_at, null);
+  await service.poll();
+  assert.equal(tries, 1);
+  assert.equal((await b.row()).android_locked_at, null, 'An unsent build locked the ids');
+});
+
 test('seller text is only data: a name built of shell, path and JSON tricks reaches no command, no path and no other key of the brand file', async () => {
   const trick = '"; rm -rf / #$(id)`x`';
   const b = await brand(w, { platforms: ['android'], name: 'Safe Name' });

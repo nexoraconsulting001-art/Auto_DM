@@ -578,6 +578,10 @@ export function createAppBuilds(ctx, seams = {}) {
     }
     try {
       await send(Number(id), { actor: 'system' });
+      // app-submissions answers a refusal it can explain (a failed pre-submit gate, no store credentials, an upload the build
+      // service did not take) without throwing: the build stays built with submit_error saying why. That is not a submission.
+      const after = await rowOf(id);
+      if (after?.status === 'built' && after.submit_error) return null;
       return await db.tx((t) => markStatus(t, id, 'submitted', { set: { submitError: '' }, ifAllowed: true }));
     } catch (err) {
       const message = err instanceof ApiError ? err.message : err?.name === 'ProviderError' ? 'The store did not answer. Ask for the build again.' : 'Sending to the store failed.';
