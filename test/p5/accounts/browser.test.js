@@ -2,6 +2,7 @@
 // (PRD 5.11, 10.3, 10.6), against the Google and Apple simulators.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { newToken, pkceChallenge, tokenHash } from '../../../src/contracts/accounts.js';
 import { createApple } from '../../../tools/sim/apple/index.mjs';
 import { createGoogle } from '../../../tools/sim/google/index.mjs';
@@ -115,8 +116,24 @@ test('the browser state is signed, tied to the browser and spent by its first ca
   assert.match(denied.location, /^bhavabusiness:\/\/auth\/callback\?error=denied$/);
   // The app must send a challenge.
   assert.equal((await fetch(`${app.base}/auth/google/start?target=app`, { redirect: 'manual' })).status, 400);
-  // The routes exist on the sign-in host only.
-  assert.notEqual((await fetch(`${app.base}/auth/google/start?target=web`, { redirect: 'manual', headers: { 'x-forwarded-host': 'shop.bhava.test' } })).status, 303);
+  // The routes exist on the sign-in host only. The sign-in host here is 127.0.0.1 itself, and a Host header that is one of
+  // our addresses decides the request (X-Forwarded-Host only stands in for a Host of no business, server.js), so the other
+  // address is sent as the Host header itself, the way a visitor's browser sends it through the proxy.
+  const elsewhere = await new Promise((resolve, reject) => {
+    const req = http.request(`${app.base}/auth/google/start?target=web`, { agent: false, headers: { host: 'shop.bhava.test' } }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.notEqual(elsewhere.statusCode, 303);
+  assert.equal(elsewhere.headers['set-cookie']?.some((c) => c.startsWith('bhava_gstate=')) ?? false, false, 'no sign-in state is started there');
+  assert.doesNotMatch(String(elsewhere.headers.location ?? ''), /^https?:\/\/(?!shop\.bhava\.test)/, 'nothing sends the browser to Google from there');
+  // The same holds when that address arrives as X-Forwarded-Host on an internal address of no business.
+  const forwarded = await fetch(`http://localhost:${new URL(app.base).port}/auth/google/start?target=web`, { redirect: 'manual', headers: { 'x-forwarded-host': 'shop.bhava.test' } });
+  assert.notEqual(forwarded.status, 303);
+  assert.equal(cookieOf(forwarded, 'bhava_gstate'), undefined, 'no sign-in state is started there');
 });
 
 test('target web opens the console\'s cookie session on the sign-in host and goes to the console', async () => {
