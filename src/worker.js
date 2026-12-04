@@ -112,7 +112,7 @@ export function registerJobs({ db, platform, config, modules = MODULES, metaCall
   const providers = createStoreAdapters(config);
   const shopperMessages = createShopperMessages({ db, platform, providers, config, compliance });
   const inbound = createInboundHooks({ platform });
-  const notify = createNotify({ db, providers, config });
+  const notify = createNotify({ db, providers, config, background: platform.background });
   const jobContext = { db, repos, platform, config, ig, meta, google, eas, appStores, providers, compliance, shopperMessages, inbound, notify, modules, signupGuard: createSignupGuard({ enforce: Boolean(config.goliveEnforce) }) };
   metaCalls.bind(jobContext);
   // The order event bus: listeners register in each module's setup, and this worker is what delivers.
@@ -143,11 +143,18 @@ async function main(config = defaultConfig) {
   const db = await openRuntimeDb(config);
   platform = createPlatform(config, { db, service: 'worker' });
   const schedule = registerJobs({ db, platform, config });
-  const tick = () => schedule().catch((err) => reportError(err, { msg: 'worker.schedule_failed' }));
+  // The ticks in progress, so the drain waits for them (a module's schedule writes, e.g. ops-metrics' queue sample).
+  const ticks = new Set();
+  const tick = () => {
+    const run = schedule().catch((err) => reportError(err, { msg: 'worker.schedule_failed' })).finally(() => ticks.delete(run));
+    ticks.add(run);
+    return run;
+  };
   await tick();
   const timer = setInterval(tick, 60_000);
-  // Order events are handed to their listeners within a couple of seconds of the change that made them.
-  const stopOrderEvents = schedule.context.orderEvents.start({ everyMs: config.orderEventsPollMs });
+  // Order events are handed to their listeners within a couple of seconds of the change that made them. The poll is the
+  // bus's own background loop: the drain's 'background' step stops it (platform.background).
+  schedule.context.orderEvents.start({ everyMs: config.orderEventsPollMs });
 
   // /healthz, /readyz, /startupz and /metrics, as on the web server.
   const { health } = platform;
@@ -157,20 +164,32 @@ async function main(config = defaultConfig) {
 
   log.info('worker.started', { ...describePlatform(platform), secrets: secretSource.driver, release: config.release || null });
 
-  // On SIGTERM and SIGINT: stop scheduling, let the jobs in progress finish (the queue's close waits for them), then
-  // close, within SHUTDOWN_SECONDS. A job that cannot finish in time stays claimed in the queue and is run again after
-  // its lock ends; the runtime track makes that release explicit with its own health.onDrain() step.
-  health.onDrain('schedule', () => {
+  workerDrainSteps({ db, platform, secretSource, errorSink, probes, stopSchedule: async () => {
     clearInterval(timer);
-    stopOrderEvents();
-  });
-  health.onDrain('secrets', () => secretSource.stop());
+    while (ticks.size) await Promise.all([...ticks]);
+  } });
+  drainOnSignals(health, { log, name: 'worker' });
+}
+
+/**
+ * The worker's shutdown (SIGTERM, SIGINT), in this order and within SHUTDOWN_SECONDS: no new tick of the schedule and the
+ * one in progress ends; the background loops (the order event and notify polls, any kick) take no new turn and the turn in
+ * flight ends (platform.background); the jobs in progress finish (the queue's close waits for them); what waits to be
+ * written a moment later is written (ops-metrics, Reach Guard call counts); then everything closes, the database after all
+ * of it (R13-CRASH-2). A job that cannot finish in time stays claimed and, at the deadline, is released by the queue's rule
+ * (src/platform/health.js). Each step runs whether the one before it failed or not; a failure is logged.
+ */
+export function workerDrainSteps({ db, platform, secretSource, errorSink, probes, stopSchedule }) {
+  const { health } = platform;
+  health.onDrain('schedule', () => stopSchedule());
+  health.onDrain('background', () => platform.background.stop());
   health.onDrain('queue', () => platform.queue.close());
+  health.onDrain('batches', () => platform.background.flush());
+  health.onDrain('secrets', () => secretSource.stop());
   health.onDrain('errors', () => errorSink.flush());
   health.onDrain('cache', () => platform.cache.close());
   health.onDrain('database', () => db.close());
   health.onDrain('probes', () => probes.close());
-  drainOnSignals(health, { log, name: 'worker' });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

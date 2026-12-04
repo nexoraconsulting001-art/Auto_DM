@@ -265,7 +265,7 @@ export function createWebhooks(ctx, service) {
    * Only the store's scopes: Bhava's own billing events are provider 'razorpay' too, under scope 'billing', and are billing's.
    */
   const { dispatch, drain, kick, settle } = createWebhookDrain({
-    db: platformDb, name: 'payments.webhooks', providers: ['razorpay', 'cashfree'], scopes: ['managed', 'tenant:%'], order: 'strict', batch: BATCH, process: processOne,
+    db: platformDb, background: ctx.platform?.background, name: 'payments.webhooks', providers: ['razorpay', 'cashfree'], scopes: ['managed', 'tenant:%'], order: 'strict', batch: BATCH, process: processOne,
     subjects: {
       sql: `array_remove(ARRAY[payload->'payment'->>'id', payload->'payment'->>'orderId', payload->'order'->>'id', payload->'refund'->>'paymentId', payload->'transfer'->>'source', payload->'account'->>'id'], NULL)`,
       of: (row) => {

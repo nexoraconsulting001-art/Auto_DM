@@ -12,8 +12,9 @@ import { migrationFiles } from '../db/migration-files.js';
  *   await startup()           -> { ok }. True once markStarted() was called and the first readiness passed.
  *   markStarted()             the process finished starting (it is listening, its jobs are registered)
  *   check(name, fn)           sets or replaces a dependency check: async () => 'up' | 'down' | 'behind' | 'unchecked'
- *   onDrain(name, fn)         a step of shutting down, run in the order added: stop taking work, finish what is in flight, close
- *   await drain({ deadlineMs }) -> { ok, timedOut, steps: [{ name, ok, ms }] }. Readiness is false from the moment it is called.
+ *   onDrain(name, fn)         a step of shutting down, run in the order added: stop taking work, finish what is in flight,
+ *                             stop the process's own background work and write its batches (platform.background), close
+ *   await drain({ deadlineMs }) -> { ok, timedOut, steps: [{ name, ok, ms, error? }] }. Readiness is false from the moment it is called.
  *   serve(req, res)           answers /healthz, /health, /readyz and /startupz on a node:http server; false for any other path
  *   middleware()              Express middleware: counts the requests in flight and, once draining, refuses new ones (503,
  *                             Connection: close) while those in flight finish; probes pass through
@@ -256,8 +257,9 @@ export function createHealth({ db = null, platform = {}, config = {}, migrations
           try {
             await fn();
             steps.push({ name, ok: true, ms: Date.now() - at });
-          } catch {
-            steps.push({ name, ok: false, ms: Date.now() - at });
+          } catch (err) {
+            // The kind of failure only (a code or an error class): never its message, which can carry an address.
+            steps.push({ name, ok: false, ms: Date.now() - at, error: String(err?.code ?? err?.name ?? 'error').slice(0, 60) });
           }
         }
       })();
@@ -320,6 +322,8 @@ export function drainOnSignals(health, { log, exit = (code) => process.exit(code
   const stop = async (signal) => {
     log?.info?.(`${name}.draining`, { signal });
     const result = await health.drain();
+    // A step that failed is told on its own line; the steps after it ran all the same, in order.
+    for (const step of result.steps) if (!step.ok) log?.warn?.(`${name}.drain_step_failed`, { step: step.name, error: step.error });
     log?.[result.ok ? 'info' : 'warn']?.(`${name}.drained`, { timedOut: result.timedOut, released: health.released || 0, steps: result.steps.map((s) => `${s.name}:${s.ok ? 'ok' : 'failed'}:${s.ms}`) });
     exit(result.ok ? 0 : 1);
   };

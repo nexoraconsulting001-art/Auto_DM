@@ -218,7 +218,7 @@ export function createBillingWebhooks(ctx, service) {
 
   // Only the billing scope's rows: the store's managed account is provider 'razorpay' too.
   const { dispatch, drain, kick, settle } = createWebhookDrain({
-    db: platformDb, name: 'billing.webhooks', providers: [BILLING_WEBHOOK.provider], scopes: [BILLING_WEBHOOK.scope], lease: LEASE, batch: BATCH, process: processOne,
+    db: platformDb, background: ctx.platform?.background, name: 'billing.webhooks', providers: [BILLING_WEBHOOK.provider], scopes: [BILLING_WEBHOOK.scope], lease: LEASE, batch: BATCH, process: processOne,
     // 'strict' (M-5, R6-RECON-3): an event waiting for its retry still holds back the later events of its subscription. With
     // 'in_hand' a later event went first and was counted by lastApplied, and the retried charge was then 'stale': paid, but
     // left in grace until graceSweep suspended the business.

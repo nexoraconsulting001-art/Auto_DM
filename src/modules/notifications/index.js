@@ -7,6 +7,7 @@ import {
 } from '../../contracts/notifications.js';
 import { ProviderError } from '../../adapters/http.js';
 import { createPush } from '../../adapters/push/index.js';
+import { createKicker } from '../../platform/background.js';
 import { log, reportError } from '../../platform/log.js';
 import { createSecrets } from '../../platform/secrets.js';
 import { currentTenant, tenantId, withTenant } from '../../tenancy.js';
@@ -60,6 +61,7 @@ export { NOTIFY_QUEUE } from './pipeline.js';
  *   start({ everyMs })     the worker's poll (config.notifyPollMs); returns stop(). jobs() starts it and registers the
  *                          queue job NOTIFY_QUEUE as the safety net under it
  *   bind(ctx)              the module's setup gives it the repos (the brand kit, for the workspace badge)
+ *   stop()                 shutdown: no new run of kick or the poll; resolves once the run in flight has ended
  *   close()                stops the poll and closes the push connection
  *
  * dispatch runs outside withTenant: it works across businesses on db.platform, as the order event bus does.
@@ -78,14 +80,11 @@ const result = (outcome, reason, retryable = false) => ({ outcome, reason, retry
 /** Claimed per pass: few enough that the last of them is tried well inside its lease even when a provider hangs. */
 const SEND_BATCH = 8;
 
-export function createNotify({ db, providers, config = {}, push = createPush(config), secrets, now = () => new Date() }) {
+export function createNotify({ db, providers, config = {}, push = createPush(config), secrets, now = () => new Date(), background = null }) {
   const platformDb = db?.platform ?? db;
   const bound = { repos: null };
   const devices = createDevices({ platformDb, secrets: secrets ?? createSecrets({ dataKey: config.dataKey, dataKeyOld: config.dataKeyOld, secretsFormat: config.secretsFormat }) });
   const pipeline = createPipeline({ platformDb, push, providers, config, clock: now, devices, getRepos: () => bound.repos });
-  const timers = new Set();
-  let running = null;
-  let again = false;
 
   async function emit(input, t) {
     const event = checkEvent(input ?? {});
@@ -227,43 +226,29 @@ export function createNotify({ db, providers, config = {}, push = createPush(con
   }
 
   /** Passes until one finds nothing new and nothing due. A delivery waiting out its backoff is not due, so this always ends. */
-  async function drain({ limit = 50, maxPasses = 200 } = {}) {
+  async function drain({ limit = 50, maxPasses = 200, until = null } = {}) {
     const total = { taken: 0, events: 0, claimed: 0, sent: 0, failed: 0, dropped: 0, retried: 0 };
     for (let pass = 0; pass < maxPasses; pass++) {
       const once = await dispatch({ limit });
       for (const key of Object.keys(total)) total[key] += once[key] ?? 0;
       if (!once.taken && !once.events && !once.claimed) break;
+      // Shutting down: what is left stays in the outbox for the next process.
+      if (until?.()) break;
     }
     return total;
   }
 
-  function kick() {
-    if (running) {
-      again = true;
-      return running;
-    }
-    running = new Promise((resolve) => setImmediate(resolve))
-      .then(async () => {
-        do {
-          again = false;
-          await drain();
-        } while (again);
-      })
-      .catch((err) => log.warn('notify.kick_failed', { code: err?.code ?? err?.name ?? 'error' }))
-      .finally(() => {
-        running = null;
-      });
-    return running;
-  }
+  // The in-process run (kick, and the worker's poll): registered with the process's background work, so a shutdown stops it
+  // and waits for the run in flight before the database closes (R13-CRASH-2).
+  const loop = createKicker((stopping) => drain({ until: stopping }), {
+    onError: (err) => log.warn('notify.kick_failed', { code: err?.code ?? err?.name ?? 'error' }),
+    background,
+    name: 'notify',
+  });
+  const kick = () => loop.kick();
 
   function start({ everyMs = config.notifyPollMs || NOTIFY_RULES.pollMs } = {}) {
-    const timer = setInterval(kick, Math.max(100, Number(everyMs) || NOTIFY_RULES.pollMs));
-    timer.unref();
-    timers.add(timer);
-    return () => {
-      clearInterval(timer);
-      timers.delete(timer);
-    };
+    return loop.every(Math.max(100, Number(everyMs) || NOTIFY_RULES.pollMs));
   }
 
   return {
@@ -284,17 +269,18 @@ export function createNotify({ db, providers, config = {}, push = createPush(con
     kick,
     start,
     async settle() {
-      if (running) await running;
+      if (loop.running) await loop.running;
       return drain();
     },
     /** The repos the module's setup hands over: the brand kit, for the workspace badge in seller emails. */
     bind(context) {
       bound.repos = context?.repos ?? null;
     },
-    /** Stops the poll and closes the push connection (tests, and the worker on its way out). */
-    close: () => {
-      for (const timer of timers) clearInterval(timer);
-      timers.clear();
+    /** Shutdown: no new run of kick or the poll, and resolves once the run in flight has ended. */
+    stop: () => loop.stop(),
+    /** Stops the poll (at once) and, once the run in flight has ended, closes the push connection (tests). */
+    close: async () => {
+      await loop.stop();
       return push.close?.();
     },
   };

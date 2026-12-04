@@ -1,4 +1,5 @@
 import { EMITTED_EVENTS, ORDER_EVENTS, ORDER_EVENT_ENTITIES } from '../../contracts/orders.js';
+import { createKicker } from '../../platform/background.js';
 import { log, reportError } from '../../platform/log.js';
 import { tenantId, withTenant } from '../../tenancy.js';
 
@@ -23,6 +24,7 @@ import { tenantId, withTenant } from '../../tenancy.js';
  *   dispatch({ limit? })       One pass: fan new events out to listeners, then run what is due. -> { events, delivered, failed }
  *   drain()                    Runs until nothing is due (tests, and the worker's tick).
  *   start({ everyMs })         The worker's poll; returns stop().
+ *   stop()                     Shutdown: no new run of kick or the poll, and resolves once the run in flight has ended.
  *
  * An event is { id, type, tenantId, orderId, entity, entityId, from, to, data, createdAt }: ids and statuses only.
  *
@@ -54,12 +56,10 @@ const toEvent = (row) => ({
   createdAt: row.created_at,
 });
 
-export function createOrderEvents({ db }) {
+export function createOrderEvents({ db, background = null }) {
   const platformDb = db.platform ?? db;
   const listeners = new Map();
   let ctx = null;
-  let running = null;
-  let again = false;
 
   function on(types, name, handler) {
     if (!NAME.test(String(name))) throw new Error(`An order event listener is named "<module>.<what>", not "${name}"`);
@@ -154,7 +154,7 @@ export function createOrderEvents({ db }) {
   }
 
   /** Passes until one finds nothing new and nothing due. A delivery waiting out its backoff is not due, so this always ends. */
-  async function drain({ limit = 100, maxPasses = 1000 } = {}) {
+  async function drain({ limit = 100, maxPasses = 1000, until = null } = {}) {
     const total = { events: 0, delivered: 0, failed: 0 };
     for (let pass = 0; pass < maxPasses; pass++) {
       const once = await dispatch({ limit });
@@ -162,33 +162,23 @@ export function createOrderEvents({ db }) {
       total.delivered += once.delivered;
       total.failed += once.failed;
       if (!once.events && !once.claimed) break;
+      // Shutting down: what is left is the next process's (the outbox keeps it).
+      if (until?.()) break;
     }
     return total;
   }
 
-  function kick() {
-    if (running) {
-      again = true;
-      return running;
-    }
-    running = new Promise((resolve) => setImmediate(resolve))
-      .then(async () => {
-        do {
-          again = false;
-          await drain();
-        } while (again);
-      })
-      .catch((err) => log.warn('order_events.kick_failed', { code: err?.code ?? err?.name ?? 'error' }))
-      .finally(() => {
-        running = null;
-      });
-    return running;
-  }
+  // The in-process run (kick, and the worker's poll): registered with the process's background work, so a shutdown stops it
+  // and waits for the run in flight before the database closes (R13-CRASH-2).
+  const loop = createKicker((stopping) => drain({ until: stopping }), {
+    onError: (err) => log.warn('order_events.kick_failed', { code: err?.code ?? err?.name ?? 'error' }),
+    background,
+    name: 'order-events',
+  });
+  const kick = () => loop.kick();
 
   function start({ everyMs = 2000 } = {}) {
-    const timer = setInterval(kick, everyMs);
-    timer.unref();
-    return () => clearInterval(timer);
+    return loop.every(everyMs);
   }
 
   return {
@@ -204,16 +194,18 @@ export function createOrderEvents({ db }) {
     },
     /** Waits for a kick in progress, then drains: after this, everything that was due has been tried (tests). */
     async settle() {
-      if (running) await running;
+      if (loop.running) await loop.running;
       return drain();
     },
+    /** Stops the in-process run and waits for the one in flight (shutdown). */
+    stop: () => loop.stop(),
     listeners: () => [...listeners.keys()],
   };
 }
 
 /** Builds ctx.orderEvents. The app and the worker both call this, then run each module's setup(ctx), where listeners register. */
 export function wireOrderEvents(ctx) {
-  const bus = createOrderEvents({ db: ctx.db });
+  const bus = createOrderEvents({ db: ctx.db, background: ctx.platform?.background });
   ctx.orderEvents = bus;
   bus.bind(ctx);
   return bus;

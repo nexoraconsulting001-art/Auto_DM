@@ -42,8 +42,20 @@ const states = new WeakMap();
 /** What this module keeps for one platform (web and worker each have their own). */
 function stateFor(ctx) {
   const key = ctx.platform;
-  if (!states.has(key)) states.set(key, { usage: new Map(), queued: new Set(), wired: false, next: 0, events: new Map(), waiting: 0, timer: null });
+  if (!states.has(key)) {
+    states.set(key, { usage: new Map(), queued: new Set(), wired: false, next: 0, events: new Map(), waiting: 0, timer: null, writing: new Set() });
+    // On shutdown the batch waiting for its timer is written at once, and the drain waits for every write, before the
+    // analytics store and the database close (R13-CRASH-2: the batch was lost to "Cannot use a pool after calling end").
+    key?.background?.batch('ops-metrics', { flush: () => flushEvents(ctx) });
+  }
   return states.get(key);
+}
+
+/** Writes what is waiting now; resolves once every write started so far has ended (each one logs its own failure). */
+async function flushEvents(ctx) {
+  const state = stateFor(ctx);
+  writeEvents(ctx);
+  while (state.writing.size) await Promise.all([...state.writing]);
 }
 
 const serviceOf = (ctx) => ctx.service ?? (ctx.tenantResolver ? 'web' : 'worker');
@@ -77,9 +89,11 @@ function writeEvents(ctx) {
     const write = typeof analytics.trackMany === 'function'
       ? () => analytics.trackMany(rows)
       : async () => { for (const row of rows) await analytics.track(row.name, row.props); };
-    Promise.resolve()
+    const writing = Promise.resolve()
       .then(() => withTenant(tenant, write))
-      .catch((err) => log.warn('ops_metrics.write_failed', { code: err?.code }));
+      .catch((err) => log.warn('ops_metrics.write_failed', { code: err?.code }))
+      .finally(() => state.writing.delete(writing));
+    state.writing.add(writing);
   }
 }
 

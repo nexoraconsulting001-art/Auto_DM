@@ -54,7 +54,7 @@ const NO_ACCOUNT_MESSAGE = 'Reach Guard starts once an account is connected and 
 const CONNECTION_CODES = new Set(['token_rejected', 'token_refresh_failed', 'token_3d', 'token_14d', 'scope_missing']);
 
 /** Reach Guard and Account Health for one app. Runs inside withTenant(), except sweep(), which finds the accounts and enters each business itself. */
-export function createReachGuard({ db, repos, compliance }) {
+export function createReachGuard({ db, repos, compliance, platform }) {
   const rg = () => repos.reachGuard;
   const now = () => compliance.now();
 
@@ -323,15 +323,23 @@ export function createReachGuard({ db, repos, compliance }) {
   // What onMetaCall heard, added up per business, account and hour and written together after CALLS_WRITE_EVERY_MS: each call to
   // Meta was a write of its own (C-09: two per comment, beside the usage header's). Resolves once its call is written.
   const heard = new Map();
+  const writing = new Set();
+  // On shutdown what is waiting is written at once, and the drain waits for every write, before the database closes (R13-CRASH-2).
+  platform?.background?.batch('reach-guard.calls', {
+    flush: async () => {
+      for (const id of [...heard.keys()]) writeHeard(id);
+      while (writing.size) await Promise.all([...writing]);
+    },
+  });
 
   function noteCall(call) {
     if (!currentTenant() || !call.channel || !call.accountId) return Promise.resolve();
     const tenant = currentTenant();
     let batch = heard.get(tenant.id);
     if (!batch) {
-      batch = { tenant, rows: new Map(), waiters: [] };
+      batch = { tenant, rows: new Map(), waiters: [], timer: null };
       heard.set(tenant.id, batch);
-      setTimeout(() => writeHeard(tenant.id), CALLS_WRITE_EVERY_MS);
+      batch.timer = setTimeout(() => writeHeard(tenant.id), CALLS_WRITE_EVERY_MS);
     }
     const row = callRow(call);
     const key = JSON.stringify([row.channel, row.accountId, +row.hour]);
@@ -349,11 +357,14 @@ export function createReachGuard({ db, repos, compliance }) {
 
   function writeHeard(id) {
     const batch = heard.get(id);
+    if (!batch) return;
     heard.delete(id);
-    withTenant(batch.tenant, () => rg().recordCalls([...batch.rows.values()])).then(
+    clearTimeout(batch.timer);
+    const write = withTenant(batch.tenant, () => rg().recordCalls([...batch.rows.values()])).then(
       () => batch.waiters.forEach((w) => w.resolve()),
       (err) => batch.waiters.forEach((w) => w.reject(err)),
-    );
+    ).finally(() => writing.delete(write));
+    writing.add(write);
   }
 
   /** Every account due a look, across businesses: only finding them needs the unfenced connection, and each one runs inside its own business. */
