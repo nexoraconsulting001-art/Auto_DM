@@ -39,6 +39,7 @@ locals {
     BACKUP_S3_BUCKET    = var.object_storage.backup_bucket
     BACKUP_S3_REGION    = var.region
     CLICKHOUSE_DB       = var.analytics.database
+    TRUST_PROXY_CIDRS   = join(",", var.trust_proxy_cidrs)
   }
 
   # A change of settings or image restarts the pods; a new web image gets a new migration Job.
