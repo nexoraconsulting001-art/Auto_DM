@@ -25,10 +25,13 @@ export function createBudgets({ db, now, random, limits }) {
     return { capacity, perSecond: perWindow / (windowMs / SECOND) };
   }
 
+  /** What the bucket holds at `at`: its tokens plus what the time since its last take refilled, never more than it holds. */
+  const filledSql = (capacity, perSecond, at) => `LEAST(${capacity}::double precision, send_budgets.tokens + GREATEST(EXTRACT(EPOCH FROM (${at}::timestamptz - send_budgets.refilled_at)), 0) * ${perSecond}::double precision)`;
+
   /** Takes one token, atomically. False when the bucket is empty: the job waits, unsent and unclaimed. */
   async function take(channel, accountId, budget, multiplier = 1) {
     const { capacity, perSecond } = bucket(budget, multiplier);
-    const filled = `LEAST($5::double precision, send_budgets.tokens + GREATEST(EXTRACT(EPOCH FROM ($7::timestamptz - send_budgets.refilled_at)), 0) * $6::double precision)`;
+    const filled = filledSql('$5', '$6', '$7');
     const rows = await db.query(
       `INSERT INTO send_budgets AS send_budgets (tenant_id, channel, account_id, budget, tokens, refilled_at)
        VALUES ($1, $2, $3, $4, GREATEST($5::double precision - 1, 0), $7::timestamptz)
@@ -38,6 +41,35 @@ export function createBudgets({ db, now, random, limits }) {
       [tenantId(), channel, accountId, budget, capacity, perSecond, now()],
     );
     return rows.length > 0;
+  }
+
+  /**
+   * Whether the bucket could hold a token now, read only: the same sum take() makes, at the full rate (multiplier 1). A slowed
+   * account has a smaller bucket that refills slower, so "no" here is "no" for every multiplier, and "yes" is only a maybe:
+   * take() still decides, atomically. Lets the engine leave a stream alone while its bucket is empty instead of claiming a job,
+   * loading the whole gate for it and handing it back.
+   */
+  async function mayTake(channel, accountId, budget) {
+    const { capacity, perSecond } = bucket(budget, 1);
+    const [row] = await db.query(
+      `SELECT ${filledSql('$5', '$6', '$7')} >= 1 AS ready FROM send_budgets
+       WHERE tenant_id = $1 AND channel = $2 AND account_id = $3 AND budget = $4`,
+      [tenantId(), channel, accountId, budget, capacity, perSecond, now()],
+    );
+    return !row || row.ready;
+  }
+
+  /**
+   * When a bucket last written with `tokens` at `refilledAt` holds a token again at the full rate, as epoch ms (at or before `at`
+   * when it holds one now). For the engine's next wake: a slowed account's token comes later, and a wake that finds none just
+   * sets the next one.
+   */
+  function tokenAt(budget, { tokens, refilledAt }, at) {
+    const { capacity, perSecond } = bucket(budget, 1);
+    const since = Math.max(0, (at - +new Date(refilledAt)) / SECOND);
+    const filled = Math.min(capacity, Number(tokens) + since * perSecond);
+    if (filled >= 1) return at;
+    return at + Math.ceil(((1 - filled) / perSecond) * SECOND);
   }
 
   function nextBackoff(previous) {
@@ -55,6 +87,8 @@ export function createBudgets({ db, now, random, limits }) {
 
   return {
     take,
+    mayTake,
+    tokenAt,
     /** For tests and the console's explanation. */
     describe: bucket,
 
