@@ -8,6 +8,7 @@ import { clickhouseRollups, pgRollups } from './analytics-rollups.js';
  *   clickhouse  a separate ClickHouse database over HTTP (production)
  *
  *   track(name, props)                         as the current business
+ *   trackMany([{ name, props, at }])           several, as the current business, in one write
  *   count(name, { since, until }) -> number    for the current business
  *   countByDay(name, { since, until }) -> [{ day: 'YYYY-MM-DD', n }]
  *   rollups                                    the summarised stores: see analytics-rollups.js
@@ -33,6 +34,15 @@ function pgAnalytics(db) {
     rollups: pgRollups(db),
     async track(name, props = {}) {
       await db.query('INSERT INTO events (tenant_id, name, props) VALUES ($1, $2, $3)', [tenantId(), checkName(name), JSON.stringify(props)]);
+    },
+    async trackMany(events) {
+      if (!events.length) return;
+      const rows = events.map(({ name, props = {}, at = new Date() }) => ({ name: checkName(name), props, at: iso(at) }));
+      await db.query(
+        `INSERT INTO events (tenant_id, name, props, at)
+         SELECT $1::integer, x.name, x.props, x.at FROM jsonb_to_recordset($2::jsonb) AS x(name text, props jsonb, at timestamptz)`,
+        [tenantId(), JSON.stringify(rows)],
+      );
     },
     async count(name, { since = 0, until = Date.now() + 1000 } = {}) {
       const [{ n }] = await db.query(
@@ -104,6 +114,13 @@ function clickhouseAnalytics(config) {
       await ensureTable();
       const row = JSON.stringify({ tenant_id: tenantId(), name: checkName(name), props: JSON.stringify(props), at: chTime(new Date()) });
       await run('INSERT INTO events FORMAT JSONEachRow', { body: row });
+    },
+    async trackMany(events) {
+      if (!events.length) return;
+      await ensureTable();
+      const tenant = tenantId();
+      const body = events.map(({ name, props = {}, at = new Date() }) => JSON.stringify({ tenant_id: tenant, name: checkName(name), props: JSON.stringify(props), at: chTime(at) })).join('\n');
+      await run('INSERT INTO events FORMAT JSONEachRow', { body });
     },
     async count(name, { since = 0, until = Date.now() + 1000 } = {}) {
       await ensureTable();

@@ -23,6 +23,7 @@ export const HEALTH_EVERY_MS = 10 * MINUTE;
 const SWEEP_BATCH = 200;
 const WEBHOOK_SILENCE_MS = 72 * HOUR;
 const CALL_STATS_KEEP_MS = 7 * DAY;
+const CALLS_WRITE_EVERY_MS = 250;
 const INT32_MAX = 2_147_483_647;
 
 /**
@@ -298,12 +299,11 @@ export function createReachGuard({ db, repos, compliance }) {
     return { days };
   }
 
-  /** Called for every call to Meta. Never throws into the call: meta-calls.js catches what this rejects with. */
-  async function recordCall(call) {
-    if (!currentTenant() || !call.channel || !call.accountId) return;
+  /** One call to Meta as its hour's counts. */
+  function callRow(call) {
     const hour = new Date(Math.floor(+now() / HOUR) * HOUR);
     const excluded = failed(call) && isNotAFailure(call);
-    await rg().recordCall({
+    return {
       channel: call.channel,
       accountId: call.accountId,
       hour,
@@ -311,7 +311,49 @@ export function createReachGuard({ db, repos, compliance }) {
       excluded: excluded ? 1 : 0,
       bucThrottles: call.kind === 'buc_throttled' ? 1 : 0,
       usagePercent: Math.min(INT32_MAX, Math.max(0, Math.round(call.usage?.percent ?? 0))),
-    });
+    };
+  }
+
+  /** Called for every call to Meta. Never throws into the call: meta-calls.js catches what this rejects with. */
+  async function recordCall(call) {
+    if (!currentTenant() || !call.channel || !call.accountId) return;
+    await rg().recordCall(callRow(call));
+  }
+
+  // What onMetaCall heard, added up per business, account and hour and written together after CALLS_WRITE_EVERY_MS: each call to
+  // Meta was a write of its own (C-09: two per comment, beside the usage header's). Resolves once its call is written.
+  const heard = new Map();
+
+  function noteCall(call) {
+    if (!currentTenant() || !call.channel || !call.accountId) return Promise.resolve();
+    const tenant = currentTenant();
+    let batch = heard.get(tenant.id);
+    if (!batch) {
+      batch = { tenant, rows: new Map(), waiters: [] };
+      heard.set(tenant.id, batch);
+      setTimeout(() => writeHeard(tenant.id), CALLS_WRITE_EVERY_MS);
+    }
+    const row = callRow(call);
+    const key = JSON.stringify([row.channel, row.accountId, +row.hour]);
+    const sum = batch.rows.get(key);
+    if (!sum) batch.rows.set(key, { ...row, calls: 1 });
+    else {
+      sum.calls += 1;
+      sum.errors += row.errors;
+      sum.excluded += row.excluded;
+      sum.bucThrottles += row.bucThrottles;
+      sum.usagePercent = Math.max(sum.usagePercent, row.usagePercent);
+    }
+    return new Promise((resolve, reject) => batch.waiters.push({ resolve, reject }));
+  }
+
+  function writeHeard(id) {
+    const batch = heard.get(id);
+    heard.delete(id);
+    withTenant(batch.tenant, () => rg().recordCalls([...batch.rows.values()])).then(
+      () => batch.waiters.forEach((w) => w.resolve()),
+      (err) => batch.waiters.forEach((w) => w.reject(err)),
+    );
   }
 
   /** Every account due a look, across businesses: only finding them needs the unfenced connection, and each one runs inside its own business. */
@@ -349,5 +391,5 @@ export function createReachGuard({ db, repos, compliance }) {
     return { items: page.items.map((trip) => toTripView(trip)), nextCursor: page.nextCursor };
   }
 
-  return { evaluate, status, setThresholds, trips, health, healthHistory, computeHealth, recordCall, sweep };
+  return { evaluate, status, setThresholds, trips, health, healthHistory, computeHealth, recordCall, noteCall, sweep };
 }

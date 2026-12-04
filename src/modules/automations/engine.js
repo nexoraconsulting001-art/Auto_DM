@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { COMPLIANCE_LIMITS as L } from '../../contracts/compliance.js';
 import { reportError } from '../../platform/log.js';
+import { sliceAccount } from '../compliance/intake-cache.js';
 import { tenantId } from '../../tenancy.js';
 import { directLink } from '../links/rules.js';
 import { windowOpen } from './inbox.js';
@@ -39,11 +40,17 @@ export function createAutomationEngine({ db, repos, compliance, meta, inbound = 
   });
   const skip = (event, reason, automationId) => decide(event, 'skipped', reason, automationId);
 
-  const accountFor = async (channel, accountId) => (channel === 'facebook' ? repos.fbPages?.get(accountId) : repos.igAccounts.get(accountId));
+  // The same read the gate makes for this event's comment time and job, so one slice of intake reads the account once.
+  const accountFor = (channel, accountId) => sliceAccount(channel, accountId, () => (channel === 'facebook' ? repos.fbPages?.get(accountId) : repos.igAccounts.get(accountId)));
 
-  /** Someone's first name, or '' when Meta won't say (PRD 4.10: availability is to confirm). */
+  /**
+   * Someone's first name, or '' when Meta won't say (PRD 4.10: availability is to confirm). The read spends the account's Business
+   * Use Case budget, so it waits like every other read (PRD 4.3): '' while the usage header is high or reads are paused. Asked
+   * without that, a burst of comments spent the whole budget on names and the account got 80002 and slow mode (C-09).
+   */
   async function firstNameOf({ channel, accountId, personId }) {
     try {
+      if (compliance?.callAllowed && !(await compliance.callAllowed(channel, accountId, 'person')).allow) return '';
       const account = await accountFor(channel, accountId);
       if (!account?.token || !meta?.client) return '';
       const person = await meta.client.forAccount(account).getPerson(personId);

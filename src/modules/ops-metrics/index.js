@@ -33,27 +33,54 @@ const PLATFORM = PROD_PLATFORM_OWNERS['business-ops'];
 export const SAMPLE_EVERY_MS = 5 * 60_000;
 const USAGE_WINDOW_MINUTES = 10;
 const MINUTE = 60_000;
+// The events of record() are written together, a business at a time: every call to Meta made two (C-09: four writes per comment).
+const WRITE_EVERY_MS = 250;
+const WRITE_AT_MOST = 200;
 
 const states = new WeakMap();
 
 /** What this module keeps for one platform (web and worker each have their own). */
 function stateFor(ctx) {
   const key = ctx.platform;
-  if (!states.has(key)) states.set(key, { usage: new Map(), queued: new Set(), wired: false, next: 0 });
+  if (!states.has(key)) states.set(key, { usage: new Map(), queued: new Set(), wired: false, next: 0, events: new Map(), waiting: 0, timer: null });
   return states.get(key);
 }
 
 const serviceOf = (ctx) => ctx.service ?? (ctx.tenantResolver ? 'web' : 'worker');
 const pick = (props, keys) => Object.fromEntries(keys.filter((k) => props[k] !== undefined).map((k) => [k, props[k]]));
 
-/** Writes one of BUSINESS_OPS_EVENTS as the current business (or `as`), never blocking and never failing the caller. */
+/**
+ * Writes one of BUSINESS_OPS_EVENTS as the current business (or `as`), never blocking and never failing the caller. Kept for up to
+ * WRITE_EVERY_MS (or WRITE_AT_MOST events) and written with the others of the same business in one statement.
+ */
 function record(ctx, event, props, as = null) {
-  const write = () => ctx.platform.analytics.track(event.name, pick(props, event.props));
-  const run = as ? () => withTenant(as, write) : currentTenant() ? write : null;
-  if (!run) return;
-  Promise.resolve()
-    .then(run)
-    .catch((err) => log.warn('ops_metrics.write_failed', { code: err?.code }));
+  const tenant = as ?? currentTenant();
+  if (!tenant) return;
+  const state = stateFor(ctx);
+  const id = typeof tenant === 'object' ? tenant.id : tenant;
+  const batch = state.events.get(id) ?? { tenant, rows: [] };
+  batch.rows.push({ name: event.name, props: pick(props, event.props), at: new Date() });
+  state.events.set(id, batch);
+  if (++state.waiting >= WRITE_AT_MOST) writeEvents(ctx);
+  else state.timer ??= setTimeout(() => writeEvents(ctx), WRITE_EVERY_MS);
+}
+
+function writeEvents(ctx) {
+  const state = stateFor(ctx);
+  clearTimeout(state.timer);
+  state.timer = null;
+  const batches = [...state.events.values()];
+  state.events = new Map();
+  state.waiting = 0;
+  const { analytics } = ctx.platform;
+  for (const { tenant, rows } of batches) {
+    const write = typeof analytics.trackMany === 'function'
+      ? () => analytics.trackMany(rows)
+      : async () => { for (const row of rows) await analytics.track(row.name, row.props); };
+    Promise.resolve()
+      .then(() => withTenant(tenant, write))
+      .catch((err) => log.warn('ops_metrics.write_failed', { code: err?.code }));
+  }
 }
 
 /** The highest share of a limit used in the last ten minutes, per call class, 0 to 1. */

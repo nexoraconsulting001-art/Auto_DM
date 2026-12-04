@@ -74,5 +74,5 @@ export const reachGuard = {
     };
   },
 
-  onMetaCall: (call, ctx) => service(ctx).recordCall(call),
+  onMetaCall: (call, ctx) => service(ctx).noteCall(call),
 };

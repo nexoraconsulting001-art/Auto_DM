@@ -10,6 +10,7 @@ import { createBudgets } from './budgets.js';
 import { createChannels } from './channels.js';
 import { META_ACCESS_DROPPED, META_ACCESS_HELD, META_ACCESS_HOLD_MS, budgetMultiplier, callAllowed, createGate, evaluate, evaluateCreation, expiryReason, finalMessage, triggerOf } from './gate.js';
 import { createInbound } from './inbound.js';
+import { outsideIntake } from './intake-cache.js';
 import { complianceRepo } from './repo.js';
 import { createSlowMode } from './slow-mode.js';
 import { sendOutcomeLabels } from '../../platform/metrics.js';
@@ -58,7 +59,10 @@ class CapRefused extends Error {
  */
 const ACCOUNT_WAITS = new Set(['rate.throttled', 'rate.usage_header']);
 
-const budgetFor = (kind) => ({ private_reply: 'private_reply', dm: 'send_api' }[kind] ?? null);
+const BUDGET_OF_KIND = Object.freeze({ private_reply: 'private_reply', dm: 'send_api' });
+const budgetFor = (kind) => BUDGET_OF_KIND[kind] ?? null;
+/** budgetFor() in SQL, for outbound_jobs o. */
+const BUDGET_OF_JOB = `CASE o.kind ${Object.entries(BUDGET_OF_KIND).map(([kind, budget]) => `WHEN '${kind}' THEN '${budget}'`).join(' ')} END`;
 
 /** Which caps a job claims, in the transaction that creates it (PRD 4.7). scope means once-only; limit and windowMs a rolling count. */
 function capsFor(action, { trigger, inReplyTo }, subject, limits) {
@@ -121,6 +125,7 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
   /** What an account's token bucket is counted under: the channel's own key, or the account id. */
   const budgetKeyOf = (action) => channels.get(action.channel)?.budgetKey(action) ?? action.accountId;
   const ACCOUNT_ID = `COALESCE(${Object.values(ACCOUNT_COLUMNS).join(', ')})`;
+  const JOB_ACCOUNT_ID = `COALESCE(${Object.values(ACCOUNT_COLUMNS).map((c) => `o.${c}`).join(', ')})`;
   const budgets = createBudgets({ db, now, random, limits });
   const breaker = createBreaker({ db, repos, now, gate });
   const consumers = [];
@@ -618,7 +623,10 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     return undefined;
   }
 
-  async function send(input, options = {}) {
+  /** A send asked for now. Reads everything fresh, even when a consumer asks from inside a slice of intake (intake-cache.js). */
+  const send = (input, options = {}) => outsideIntake(() => sendNow(input, options));
+
+  async function sendNow(input, options = {}) {
     tenantId();
     const action = ComplianceAction.parse(input);
     const subject = await subjectOf(action);
@@ -809,12 +817,22 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     return { sent: true };
   }
 
+  /**
+   * The bucket a stream's jobs take from, when it is counted per account (Instagram and Facebook; a registered channel counts per
+   * its own budgetKey of each job, so its jobs are left to take()). null for a kind no bucket limits.
+   */
+  const streamBucket = ({ channel, kind }) => (channels.get(channel) ? null : budgetFor(kind));
+
   async function runStream(stream, perStream) {
     let sent = 0;
+    const budget = streamBucket(stream);
     for (let i = 0; i < perStream; i++) {
+      // An empty bucket ends the stream's turn before a job is claimed: nothing of the gate is skipped, since a job that is claimed
+      // still goes through all of it and take() (C-09: a held backlog claimed, loaded and handed back a job every turn).
+      if (budget && !(await budgets.mayTake(stream.channel, stream.accountId, budget))) break;
       const job = await claimOne(stream);
       if (!job) break;
-      const done = await processJob(job);
+      const done = await outsideIntake(() => processJob(job));
       if (done.sent) sent++;
       if (done.stop) break;
     }
@@ -1162,14 +1180,33 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     return Boolean(row.busy);
   }
 
-  /** When the next turn is due, in ms from now, or null if nothing is waiting for the clock. Whatever is further off than a minute, schedule() picks up. */
+  /**
+   * When the next turn is due, in ms from now, or null if nothing is waiting for the clock. Whatever is further off than a minute,
+   * schedule() picks up. A stream is due when its first job is (run_at, and a lease a dead worker left) and its bucket holds a
+   * token again (at the full rate; a slowed account's wake just finds none and sets the next): a backlog held by an empty bucket
+   * wakes when the next token comes, not every second.
+   */
   async function nextWakeMs() {
     const at = +now();
-    const [row] = await db.platform.query(`SELECT min(run_at) AS next FROM outbound_jobs WHERE status = 'queued'`);
     const [deferred] = await db.platform.query(`SELECT 1 FROM inbound_events WHERE status = 'stored' LIMIT 1`);
     if (deferred) return WAKE_FLOOR_MS;
-    if (!row?.next) return null;
-    return Math.min(WAKE_CEILING_MS, Math.max(WAKE_FLOOR_MS, +new Date(row.next) - at));
+    const streams = await db.platform.query(
+      `SELECT o.channel, o.kind, min(GREATEST(o.run_at, COALESCE(o.lease_until, o.run_at))) AS next, b.tokens, b.refilled_at
+       FROM outbound_jobs o
+       LEFT JOIN send_budgets b ON b.tenant_id = o.tenant_id AND b.channel = o.channel AND b.account_id = ${JOB_ACCOUNT_ID}
+         AND b.budget = ${BUDGET_OF_JOB}
+       WHERE o.status = 'queued'
+       GROUP BY o.tenant_id, o.channel, ${JOB_ACCOUNT_ID}, o.kind, b.tokens, b.refilled_at`,
+    );
+    let next = null;
+    for (const stream of streams) {
+      let due = +new Date(stream.next);
+      const budget = streamBucket(stream);
+      if (budget && stream.refilled_at) due = Math.max(due, budgets.tokenAt(budget, { tokens: stream.tokens, refilledAt: stream.refilled_at }, at));
+      next = next === null ? due : Math.min(next, due);
+    }
+    if (next === null) return null;
+    return Math.min(WAKE_CEILING_MS, Math.max(WAKE_FLOOR_MS, next - at));
   }
 
   /**
