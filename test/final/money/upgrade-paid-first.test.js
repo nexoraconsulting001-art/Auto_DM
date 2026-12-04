@@ -127,6 +127,22 @@ test('M3: an upgrade left unpaid ends with its pay window and is never granted; 
   assert.equal((await alertsOf(w, 'billing.upgrade_paid_late')).length, 1);
 });
 
+test('M3: a renewal whose period ends at the same second as the one the upgrade was priced for still counts as the period moving on', async (t) => {
+  const w = await openBilling(t);
+  // Razorpay's periods are whole seconds: a renewal charged in the same second as the last one ends at the same second.
+  await w.rzp.post('/clock', { freeze: true });
+  const shop = await w.business({ state: '29' });
+  await shop.subscribe('t1');
+  assert.equal((await shop.change('t2')).status, 200);
+  const [bill] = await planBills(w, shop);
+  const before = (await shop.sub()).current_period_end;
+  await shop.charge();
+  assert.equal(+new Date((await shop.sub()).current_period_end), +new Date(before), 'the same end, a new period');
+  await w.payBill(bill.provider_invoice_id);
+  assert.equal((await shop.tenantRow()).plan, 't1', 'the renewal charged the old price for the period the upgrade was priced for');
+  assert.equal((await alertsOf(w, 'billing.upgrade_paid_late')).length, 1);
+});
+
 test('M3: an upgrade is refused while the plan renews within the pay window', async (t) => {
   const w = await openBilling(t);
   const shop = await w.business({ state: '29' });

@@ -417,6 +417,13 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     const s = await subOf(t, { forUpdate: true });
     if (!s?.provider_subscription_id || !LIVE.includes(s.status) || !s.current_period_end || s.next_plan === 'free') return false;
     if (+new Date(s.current_period_end) !== +new Date(bill.period_end) || planRank(bill.plan_code) <= planRank(s.plan)) return false;
+    // A renewal charged since the bill was made has moved the period on, even when its end reads the same (Razorpay's periods
+    // are whole seconds: two charges in one second end in the same second). The difference was priced for a period now over.
+    const [renewed] = await t.query(
+      `SELECT 1 FROM billing_payments WHERE tenant_id = $1 AND provider_subscription_id = $2 AND status = 'captured' AND created_at >= $3::timestamptz LIMIT 1`,
+      [tenantId(), s.provider_subscription_id, iso(bill.created_at)],
+    );
+    if (renewed) return false;
     await moveUp(t, s, { plan: bill.plan_code, cycle: bill.plan_cycle, planId: bill.provider_plan_id });
     await writeAudit(t, { actor: 'billing', action: 'billing.change', target: 'plan', details: { from: s.plan, to: bill.plan_code, cycle: bill.plan_cycle, effective: 'paid', bill: Number(bill.id) } });
     return true;
