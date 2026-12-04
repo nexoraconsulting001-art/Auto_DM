@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { COMPLIANCE_LIMITS } from '../../contracts/compliance.js';
 import { tenantId } from '../../tenancy.js';
+import { sliceCached } from '../compliance/intake-cache.js';
 import { isRowId, pageOfFetched, readCursor } from '../admin-api/paging.js';
 import { writeAudit } from '../audit/index.js';
 import { windowOpen } from './inbox.js';
@@ -65,8 +66,9 @@ export function testersRepo(db) {
       });
     },
 
+    /** Asked by the automation and the content funnel for the same event: one read per slice of intake (intake-cache.js). */
     async isTester(channel, subject) {
-      const [row] = await db.query('SELECT 1 FROM testers WHERE tenant_id = $1 AND channel = $2 AND subject_hash = $3', [tenantId(), channel, subject]);
+      const [row] = await sliceCached(`tester:${channel}:${subject}`, () => db.query('SELECT 1 FROM testers WHERE tenant_id = $1 AND channel = $2 AND subject_hash = $3', [tenantId(), channel, subject]));
       return Boolean(row);
     },
 

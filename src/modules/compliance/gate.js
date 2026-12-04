@@ -3,6 +3,7 @@ import { reportError } from '../../platform/log.js';
 import { tenantId } from '../../tenancy.js';
 import { hostOf, linkProblem, parseHttps } from '../links/rules.js';
 import { checkContent, checkPublicReply, linksIn, withDisclosure } from './content.js';
+import { sliceAccount, sliceCached } from './intake-cache.js';
 
 /**
  * The rules, as a pure function of a snapshot of the world (PRD 4.3 to 4.12). evaluate() answers "may this go now?" and
@@ -223,6 +224,9 @@ export function createGate({ db, repos, config, now, limits, channels }) {
   /** Call after this process changes a switch, so it doesn't wait out its own cache. */
   const invalidate = () => switchCache.clear();
 
+  /** The business's Instagram account or Facebook Page with its token, as the repos read it (once per slice of intake). */
+  const metaAccount = (channel, accountId) => sliceAccount(channel, accountId, () => (channel === 'facebook' ? repos.fbPages?.get(accountId) : repos.igAccounts?.get(accountId)));
+
   async function findAccount(action, known) {
     const registered = channels?.get(action.channel);
     if (registered) {
@@ -240,17 +244,17 @@ export function createGate({ db, repos, config, now, limits, channels }) {
     let account = known ?? null;
     if (!account) {
       try {
-        account = facebook ? await repos.fbPages?.get(action.accountId) : await repos.igAccounts?.get(action.accountId);
+        account = await metaAccount(action.channel, action.accountId);
       } catch (err) {
         // A token that can no longer be decrypted is an account that needs reconnecting, never a crash in the send path.
         reportError(err, { msg: 'compliance.account_unreadable', account: action.accountId });
         account = { token: '' };
       }
     }
-    const [row] = await db.query(
+    const [row] = await sliceCached(`account-status:${action.channel}:${action.accountId}`, () => db.query(
       `SELECT status, token_version, token_updated_at FROM ${facebook ? 'fb_pages' : 'ig_accounts'} WHERE tenant_id = $1 AND ${facebook ? 'page_id' : 'ig_user_id'} = $2`,
       [tenantId(), action.accountId],
-    );
+    ));
     if (!row) return null; // not this business's account
     return { ...(account ?? { token: '' }), status: row.status, tokenVersion: row.token_version, tokenUpdatedAt: row.token_updated_at };
   }
@@ -372,5 +376,5 @@ export function createGate({ db, repos, config, now, limits, channels }) {
     return breaker && sw.breaker.state !== 'closed' ? 'paused.breaker' : '';
   }
 
-  return { load, findAccount, invalidate, rateState, switches, sendingPaused };
+  return { load, findAccount, metaAccount, invalidate, rateState, switches, sendingPaused };
 }

@@ -113,10 +113,16 @@ export function createBudgets({ db, now, random, limits }) {
       await db.query('UPDATE account_rate_state SET backoff_minutes = 0, messaging_paused_until = NULL WHERE tenant_id = $1 AND channel = $2 AND account_id = $3', [tenantId(), channel, accountId]);
     },
 
+    /** The usage header of a call: one write, since every call to Meta carries one (an insert-then-update was two per call). */
     async usage(channel, accountId, usage) {
       if (!usage) return null;
       const percent = Math.min(2_147_000_000, Math.round(usage.percent ?? 0));
-      const [row] = await upsertState(channel, accountId, 'usage_percent = $4, usage_at = $5::timestamptz', [percent, now()]);
+      const [row] = await db.query(
+        `INSERT INTO account_rate_state AS s (tenant_id, channel, account_id, usage_percent, usage_at, updated_at) VALUES ($1, $2, $3, $4, $5::timestamptz, now())
+         ON CONFLICT (tenant_id, channel, account_id) DO UPDATE SET usage_percent = EXCLUDED.usage_percent, usage_at = EXCLUDED.usage_at, updated_at = now()
+         RETURNING *`,
+        [tenantId(), channel, accountId, percent, now()],
+      );
       return row;
     },
 

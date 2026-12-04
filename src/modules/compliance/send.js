@@ -10,6 +10,7 @@ import { createBudgets } from './budgets.js';
 import { createChannels } from './channels.js';
 import { META_ACCESS_DROPPED, META_ACCESS_HELD, META_ACCESS_HOLD_MS, budgetMultiplier, callAllowed, createGate, evaluate, evaluateCreation, expiryReason, finalMessage, triggerOf } from './gate.js';
 import { createInbound } from './inbound.js';
+import { outsideIntake } from './intake-cache.js';
 import { complianceRepo } from './repo.js';
 import { createSlowMode } from './slow-mode.js';
 import { sendOutcomeLabels } from '../../platform/metrics.js';
@@ -622,7 +623,10 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     return undefined;
   }
 
-  async function send(input, options = {}) {
+  /** A send asked for now. Reads everything fresh, even when a consumer asks from inside a slice of intake (intake-cache.js). */
+  const send = (input, options = {}) => outsideIntake(() => sendNow(input, options));
+
+  async function sendNow(input, options = {}) {
     tenantId();
     const action = ComplianceAction.parse(input);
     const subject = await subjectOf(action);
@@ -828,7 +832,7 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
       if (budget && !(await budgets.mayTake(stream.channel, stream.accountId, budget))) break;
       const job = await claimOne(stream);
       if (!job) break;
-      const done = await processJob(job);
+      const done = await outsideIntake(() => processJob(job));
       if (done.sent) sent++;
       if (done.stop) break;
     }

@@ -1,5 +1,6 @@
 import { ApiError, planLimitMessage } from '../../contracts/api/index.js';
 import { tenantId } from '../../tenancy.js';
+import { sliceCached } from '../compliance/intake-cache.js';
 import { slugify } from '../../util.js';
 import { isRowId, pageOfFetched, readCursor } from '../admin-api/paging.js';
 import { writeAudit } from '../audit/index.js';
@@ -320,14 +321,19 @@ export function automationsRepo(db) {
 
     // ---- What the engine reads and writes while handling an event ----
 
-    /** The automation an active trigger maps this media to, in any state but archived. */
+    /**
+     * The automation an active trigger maps this media to, in any state but archived. Read once per slice of intake for each
+     * media (intake-cache.js; three statements each comment before): the gate still reads the automation's state when it sends.
+     */
     async forMedia(channel, mediaId) {
-      const rows = await db.query(
-        `SELECT a.* FROM automation_triggers t JOIN automations a ON a.tenant_id = t.tenant_id AND a.id = t.automation_id
-         WHERE t.tenant_id = $1 AND t.channel = $2 AND t.media_id = $3 AND t.active LIMIT 1`,
-        [tenantId(), channel, String(mediaId)],
-      );
-      return (await hydrate(db, rows))[0] ?? null;
+      return structuredClone(await sliceCached(`automation-for:${channel}:${mediaId}`, async () => {
+        const rows = await db.query(
+          `SELECT a.* FROM automation_triggers t JOIN automations a ON a.tenant_id = t.tenant_id AND a.id = t.automation_id
+           WHERE t.tenant_id = $1 AND t.channel = $2 AND t.media_id = $3 AND t.active LIMIT 1`,
+          [tenantId(), channel, String(mediaId)],
+        );
+        return (await hydrate(db, rows))[0] ?? null;
+      }));
     },
 
     /** The business's "any story reply" automation. */
@@ -352,16 +358,16 @@ export function automationsRepo(db) {
       return hydrate(db, rows);
     },
 
-    /** media_product_type decides the label shown in activity (PRD 6.1). */
+    /** media_product_type decides the label shown in activity (PRD 6.1). Once per slice of intake for a media and label. */
     async relabelTrigger(channel, mediaId, label) {
-      await db.query(
+      await sliceCached(`relabel:${channel}:${mediaId}:${label}`, () => db.query(
         `UPDATE automation_triggers SET target_type = $4 WHERE tenant_id = $1 AND channel = $2 AND media_id = $3 AND target_type IN ('reel', 'post') AND target_type <> $4`,
         [tenantId(), channel, String(mediaId), label],
-      );
+      ));
     },
 
     async sendSettings() {
-      const [row] = await db.query('SELECT utm_enabled FROM compliance_settings WHERE tenant_id = $1', [tenantId()]);
+      const [row] = await sliceCached('send-settings', () => db.query('SELECT utm_enabled FROM compliance_settings WHERE tenant_id = $1', [tenantId()]));
       return { utm: row?.utm_enabled ?? true };
     },
 
@@ -372,7 +378,7 @@ export function automationsRepo(db) {
     },
 
     async timeZone() {
-      const [row] = await db.query('SELECT timezone FROM tenants WHERE id = $1', [tenantId()]);
+      const [row] = await sliceCached('time-zone', () => db.query('SELECT timezone FROM tenants WHERE id = $1', [tenantId()]));
       return row?.timezone;
     },
 

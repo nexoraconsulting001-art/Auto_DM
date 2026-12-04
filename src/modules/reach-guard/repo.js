@@ -244,6 +244,20 @@ export function reachGuardRepo(db) {
       );
     },
 
+    /** Several hours' counts at once, each added to its row: { channel, accountId, hour, calls, errors, excluded, bucThrottles, usagePercent }. */
+    async recordCalls(rows) {
+      if (!rows.length) return;
+      await db.query(
+        `INSERT INTO meta_call_stats (tenant_id, channel, account_id, hour, calls, errors, excluded, buc_throttles, max_usage_percent)
+         SELECT $1::integer, x.channel, x."accountId", x.hour, x.calls, x.errors, x.excluded, x."bucThrottles", x."usagePercent"
+         FROM jsonb_to_recordset($2::jsonb) AS x(channel text, "accountId" text, hour timestamptz, calls integer, errors integer, excluded integer, "bucThrottles" integer, "usagePercent" integer)
+         ON CONFLICT (tenant_id, channel, account_id, hour) DO UPDATE SET calls = meta_call_stats.calls + EXCLUDED.calls, errors = meta_call_stats.errors + EXCLUDED.errors,
+           excluded = meta_call_stats.excluded + EXCLUDED.excluded, buc_throttles = meta_call_stats.buc_throttles + EXCLUDED.buc_throttles,
+           max_usage_percent = GREATEST(meta_call_stats.max_usage_percent, EXCLUDED.max_usage_percent)`,
+        [tenantId(), JSON.stringify(rows)],
+      );
+    },
+
     async callStats(channel, accountId, since) {
       const [row] = await db.query(
         `SELECT COALESCE(sum(calls), 0)::bigint AS calls, COALESCE(sum(errors), 0)::bigint AS errors, COALESCE(sum(excluded), 0)::bigint AS excluded,

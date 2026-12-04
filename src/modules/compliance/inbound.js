@@ -6,6 +6,7 @@ import { RELEASED_BY_OWNER } from '../../repos/connections.js';
 import { buyerBaseUrl, reelStoreUrl } from '../admin-api/urls.js';
 import { matchesKeywords } from '../automations/match.js';
 import { hasNegativeIntent, isOptOut, isStart, isTooShort, wantsHuman } from './words.js';
+import { intakeSlice, sliceCached } from './intake-cache.js';
 
 const MINUTE = 60_000;
 const INBOUND_LEASE_MS = 60_000;
@@ -116,6 +117,8 @@ function rowsOf(body, base) {
  */
 export function createInbound({ db, repos, log, meta, now, limits, config, platform, enqueue, cancelForPerson, cancelForComment, consumers, gate, callAllowedNow }) {
   const swallow = (msg) => (err) => reportError(err, { msg });
+  /** The business's opt-out, negative and handoff words: read once per slice of intake (intake-cache.js), not twice per comment. */
+  const wordsFor = (list) => sliceCached(`words:${list}`, () => log.wordsFor(list));
   const note = (ev, reason, { decision = 'skipped', kind = 'comment', details = {} } = {}) => log.record({
     channel: ev.channel, kind, subject: ev.subject ?? '', decision, reason, details, mediaId: ev.mediaId ?? '', commentId: ev.commentId ?? '', at: now(),
   });
@@ -242,7 +245,7 @@ export function createInbound({ db, repos, log, meta, now, limits, config, platf
 
   async function ownIds(ev) {
     if (ev.channel === 'facebook') return new Set([ev.accountId]);
-    const [row] = await db.query('SELECT app_scoped_id FROM ig_accounts WHERE tenant_id = $1 AND ig_user_id = $2', [tenantId(), ev.accountId]);
+    const [row] = await sliceCached(`own-ids:${ev.accountId}`, () => db.query('SELECT app_scoped_id FROM ig_accounts WHERE tenant_id = $1 AND ig_user_id = $2', [tenantId(), ev.accountId]));
     return new Set([ev.accountId, row?.app_scoped_id].filter(Boolean));
   }
 
@@ -264,7 +267,10 @@ export function createInbound({ db, repos, log, meta, now, limits, config, platf
     }
   }
 
-  async function isMapped(ev) {
+  /** Whether an automation or a reel mapping answers comments on this media: once per media per slice of intake. */
+  const isMapped = (ev) => sliceCached(`mapped:${ev.channel}:${ev.mediaId}`, () => readMapped(ev));
+
+  async function readMapped(ev) {
     const [trigger] = await db.query(`SELECT 1 FROM automation_triggers WHERE tenant_id = $1 AND channel = $2 AND media_id = $3 AND active LIMIT 1`, [tenantId(), ev.channel, ev.mediaId]);
     if (trigger) return true;
     if (ev.channel === 'facebook') {
@@ -301,7 +307,7 @@ export function createInbound({ db, repos, log, meta, now, limits, config, platf
   }
 
   async function onCommentEdited(ev) {
-    const negatives = await log.wordsFor('negative');
+    const negatives = await wordsFor('negative');
     const negative = hasNegativeIntent(ev.text, negatives);
     const cancelled = await cancelForComment(ev.channel, ev.commentId, 'comment.edited', async (job) => negative || !(await commentStillTriggers(job, ev.text)));
     if (!cancelled) await note({ ...ev, subject: await log.subjectHash(ev.channel, ev.personId) }, 'comment.edited', { decision: 'skipped', details: { cancelled: 0 } });
@@ -358,7 +364,7 @@ export function createInbound({ db, repos, log, meta, now, limits, config, platf
       await note(event, 'own_thread');
       return;
     }
-    const [optout, negatives] = [await log.wordsFor('optout'), await log.wordsFor('negative')];
+    const [optout, negatives] = [await wordsFor('optout'), await wordsFor('negative')];
     if (isOptOut(ev.text, optout)) {
       await log.addOptOut(ev.channel, subject, 'comment', now());
       await cancelForPerson(ev.channel, subject, 'cancelled.optout');
@@ -543,12 +549,12 @@ export function createInbound({ db, repos, log, meta, now, limits, config, platf
     await addInboxMessage(thread.id, event, { kind: inboxKind[ev.type] ?? 'text' });
 
     if (ev.type === 'dm' || ev.type === 'story_reply') {
-      if (isOptOut(ev.text, await log.wordsFor('optout'))) return onOptOut(event);
+      if (isOptOut(ev.text, await wordsFor('optout'))) return onOptOut(event);
       if (isStart(ev.text)) {
         if (await log.removeOptOut(ev.channel, subject)) await note(event, 'optout', { kind: 'optin', decision: 'cancelled', details: { lifted: true } });
         return undefined;
       }
-      if (wantsHuman(ev.text, await log.wordsFor('handoff'))) return onHandoff(event, thread);
+      if (wantsHuman(ev.text, await wordsFor('handoff'))) return onHandoff(event, thread);
     }
     const paused = thread.automation_paused_until && +new Date(thread.automation_paused_until) > +now();
     await runConsumers({ ...event, threadId: thread.id, threadPaused: paused ? thread.pause_reason : '' });
@@ -646,9 +652,10 @@ export function createInbound({ db, repos, log, meta, now, limits, config, platf
         const rows = queue.shift();
         if (!rows) return;
         const tenant = tenants.get(rows[0].tenant_id) ?? { id: rows[0].tenant_id };
-        await withTenant(tenant, async () => {
+        // One slice of intake: the account reads every event of it makes are made once (intake-cache.js).
+        await withTenant(tenant, () => intakeSlice(async () => {
           for (const row of rows) await processRow(row);
-        });
+        }));
       }
     };
     await Promise.all(Array.from({ length: concurrency }, lane));
