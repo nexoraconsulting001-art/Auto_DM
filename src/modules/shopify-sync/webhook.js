@@ -120,7 +120,7 @@ export function createShopifyWebhook(ctx, { products, connection }) {
    * business's deliveries are applied one at a time in the order they came (a delete never races the update before it).
    */
   const drainer = createWebhookDrain({
-    db: platformDb, name: 'shopify.webhook', providers: ['shopify'], scopes: ['tenant:%'], batch: BATCH, process: processOne,
+    db: platformDb, background: ctx.platform?.background, name: 'shopify.webhook', providers: ['shopify'], scopes: ['tenant:%'], batch: BATCH, process: processOne,
     subjects: { sql: 'ARRAY[scope]', of: (row) => [row.scope] },
   });
   const drain = async () => (await drainer.drain()).length;

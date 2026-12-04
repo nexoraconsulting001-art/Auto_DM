@@ -1,3 +1,4 @@
+import { createKicker } from './background.js';
 import { reportError } from './log.js';
 
 /**
@@ -30,7 +31,7 @@ import { reportError } from './log.js';
  *   order       'in_hand' (default) or 'strict'
  *   process     (row) -> result: the owner's work on one claimed event, which finishes it or records its failure itself
  */
-export function createWebhookDrain({ db, name, providers, scopes, subjects, order = 'in_hand', process, batch = 50, lease = '5 minutes' }) {
+export function createWebhookDrain({ db, name, providers, scopes, subjects, order = 'in_hand', process, batch = 50, lease = '5 minutes', background = null }) {
   if (!['in_hand', 'strict'].includes(order)) throw new Error(`unknown order ${order}`);
   const handle = typeof db === 'function' ? db : () => db;
   const mine = `provider = ANY($1::text[]) AND scope LIKE ANY($2::text[])`;
@@ -83,7 +84,7 @@ export function createWebhookDrain({ db, name, providers, scopes, subjects, orde
    * from its last attempt (5 s, 20 s, 80 s, 320 s, 1,280 s, then an hour each), so its tries are spread over hours, not
    * used up in the first hour after it arrived (R6-RECON-2, M-3).
    */
-  async function dispatch({ limit = batch, tried = new Set() } = {}) {
+  async function dispatch({ limit = batch, tried = new Set(), until = null } = {}) {
     const rows = await handle().query(
       `SELECT * FROM provider_webhook_events
        WHERE ${mine} AND status = 'received'
@@ -94,6 +95,8 @@ export function createWebhookDrain({ db, name, providers, scopes, subjects, orde
     );
     const results = [];
     for (const row of rows) {
+      // Shutting down: an event not yet taken stays 'received' and unclaimed, for the worker's sweep.
+      if (until?.()) break;
       tried.add(Number(row.id));
       const result = await take(row);
       if (result) results.push(result);
@@ -102,45 +105,33 @@ export function createWebhookDrain({ db, name, providers, scopes, subjects, orde
   }
 
   /** Passes until one does nothing, so an event left waiting behind another is taken up here. */
-  async function drain() {
+  async function drain({ until = null } = {}) {
     const all = [];
     const tried = new Set();
     for (let pass = 0; pass < 100; pass++) {
-      const results = await dispatch({ tried });
+      const results = await dispatch({ tried, until });
       all.push(...results);
-      if (!results.length) break;
+      if (!results.length || until?.()) break;
     }
     return all;
   }
 
-  let running = null;
-  let again = false;
-  /** Works through new events soon, in this process; one run at a time. -> the run in progress */
-  function kick() {
-    if (running) {
-      again = true;
-      return running;
-    }
-    running = (async () => {
-      try {
-        do {
-          again = false;
-          await drain();
-        } while (again);
-      } catch (err) {
-        reportError(err, { msg: `${name}_drain_failed` });
-      } finally {
-        running = null;
-      }
-    })();
-    return running;
-  }
+  // Works through new events in this process, one run at a time, starting at once. Registered with the process's background
+  // work, so a shutdown stops it and waits for the run in flight before the database closes (R13-CRASH-2).
+  const loop = createKicker((stopping) => drain({ until: stopping }), {
+    onError: (err) => reportError(err, { msg: `${name}_drain_failed` }),
+    soon: 'now',
+    background,
+    name,
+  });
+  /** -> the run in progress */
+  const kick = () => loop.kick();
 
   /** Waits for a run in progress, then drains what is left (tests and the worker). */
   async function settle() {
-    while (running) await running;
+    while (loop.running) await loop.running;
     return drain();
   }
 
-  return { dispatch, drain, kick, settle };
+  return { dispatch, drain, kick, settle, stop: () => loop.stop() };
 }

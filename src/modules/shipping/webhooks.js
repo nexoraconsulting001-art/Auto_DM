@@ -149,7 +149,7 @@ export function createWebhooks(ctx, { tracking }) {
    * while an earlier event of the same AWB is in another drainer's hands.
    */
   const { dispatch, drain, kick, settle } = createWebhookDrain({
-    db: platformDb, name: 'shipping.webhooks', providers: ['shiprocket'], scopes: ['managed'], batch: BATCH, process: processOne,
+    db: platformDb, background: ctx.platform?.background, name: 'shipping.webhooks', providers: ['shiprocket'], scopes: ['managed'], batch: BATCH, process: processOne,
     subjects: { sql: `array_remove(ARRAY[payload->>'awb'], NULL)`, of: (row) => [row.payload?.awb] },
   });
 

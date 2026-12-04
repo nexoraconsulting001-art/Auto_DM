@@ -1,4 +1,5 @@
 import { createAnalytics } from './analytics.js';
+import { createBackground } from './background.js';
 import { createCache } from './cache.js';
 import { createConsent } from './consent.js';
 import { createGeo } from './geo.js';
@@ -41,6 +42,8 @@ export function createPlatform(config, { db, service = 'web' }) {
     geo: createGeo(config),
     fetcher: createSafeFetch({ ...(transport.lookup ? { lookup: transport.lookup } : {}), dial: transport.dial ?? null, hostGate: db ? pgHostGate(db, { gapMs }) : memoryHostGate({ gapMs }) }),
     images: createImages(),
+    // What this process runs on its own beside requests and jobs; the drain stops it before anything closes (background.js).
+    background: createBackground(),
   };
   // Liveness, readiness and shutdown for both processes (src/platform/health.js): its checks read the drivers above.
   platform.health = createHealth({ db, platform, config });

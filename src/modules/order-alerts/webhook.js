@@ -203,7 +203,7 @@ export function createWhatsappWebhook(ctx) {
    * delivery waits while an earlier one about the same message is in another drainer's hands.
    */
   const drainer = createWebhookDrain({
-    db: platformDb, name: 'whatsapp.webhook', providers: ['whatsapp'], scopes: ['managed'], batch: BATCH, process: processOne,
+    db: platformDb, background: ctx.platform?.background, name: 'whatsapp.webhook', providers: ['whatsapp'], scopes: ['managed'], batch: BATCH, process: processOne,
     subjects: {
       sql: `ARRAY(SELECT s->>'messageId' FROM jsonb_array_elements(COALESCE(payload->'statuses', '[]'::jsonb)) s WHERE s->>'messageId' IS NOT NULL)`,
       of: (row) => (row.payload?.statuses ?? []).map((st) => st?.messageId),

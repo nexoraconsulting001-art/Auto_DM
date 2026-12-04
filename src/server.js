@@ -33,7 +33,7 @@ import { createTenantResolver, currentTenant, isSignInHost, normalizeHost, withT
 import { platformHostOf } from './modules/platform-console/host.js';
 import { createPlatform, describePlatform } from './platform/index.js';
 import { createErrorSink } from './platform/error-sink.js';
-import { HEALTH_PATHS, createHealth, drainOnSignals } from './platform/health.js';
+import { HEALTH_PATHS, createHealth, drainHttp, drainOnSignals } from './platform/health.js';
 import { log, onError, reportError, requestIds, routeOf } from './platform/log.js';
 import { secretRefreshFailed } from './platform/metrics.js';
 import { guardProduction } from './platform/production-guard.js';
@@ -83,7 +83,7 @@ export function createApp({ db, config = defaultConfig, modules = MODULES, metaC
   // Where a module asks to hear about DMs no rule answered (AI replies). The worker runs the handlers.
   const inbound = createInboundHooks({ platform });
   // Everything a seller is told goes through notify; everything a shopper is told goes through shopperMessages.
-  const notify = createNotify({ db, providers, config });
+  const notify = createNotify({ db, providers, config, background: platform.background });
   // What sign-up asks before it opens to the public: the golive module registers its checklist here in setup (Phase 9).
   const signupGuard = createSignupGuard({ enforce: Boolean(config.goliveEnforce) });
   const ctx = { db, repos, ig, meta, google, apple, eas, appStores, providers, compliance, shopperMessages, inbound, notify, auth, config, platform, modules, tenantResolver: tenants, signupGuard };
@@ -319,23 +319,39 @@ async function main(config = defaultConfig) {
     platform.health.markStarted();
   });
   secretSource.start(({ changed }) => log.info('secrets.refreshed', { settings: changed }));
-  // On a deploy (SIGTERM, SIGINT): readiness turns false, no new connection is taken, the requests in flight finish,
-  // and then everything closes, within SHUTDOWN_SECONDS. The runtime track adds its own steps with health.onDrain().
-  // The first moments are a grace pause (DRAIN_GRACE_SECONDS) with the listener still open: readiness is false and every other
-  // request gets a 503 that no load balancer treats as having run, so it moves on to another server. Closing the listener at once
-  // would reset the connections already waiting in its queue, and those requests would fail.
-  platform.health.onDrain('http', async () => {
-    await new Promise((resolve) => setTimeout(resolve, (config.drainGraceSeconds ?? 2) * 1000));
-    await new Promise((resolve) => {
-      server.close(() => resolve());
-      server.closeIdleConnections?.();
-    });
-  });
-  platform.health.onDrain('secrets', () => secretSource.stop());
-  platform.health.onDrain('errors', () => errorSink.flush());
-  platform.health.onDrain('cache', () => platform.cache.close());
-  platform.health.onDrain('database', () => db.close());
+  serverDrainSteps({ server, db, platform, config, secretSource, errorSink });
   drainOnSignals(platform.health, { log, name: 'server' });
+}
+
+/**
+ * The web server's shutdown (SIGTERM, SIGINT), in this order and within SHUTDOWN_SECONDS (src/platform/health.js drain):
+ *
+ *   http        readiness is false and a grace pause (DRAIN_GRACE_SECONDS) passes with the listener still open: every request
+ *               but the probes gets a 503 that no load balancer treats as having run, so it moves on to another server
+ *               (closing the listener at once would reset the connections waiting in its queue). Then the listener closes
+ *               and the requests in flight finish.
+ *   background  the runs this process started itself (order events, notify, the webhook drains) take no new turn, and
+ *               the turn in flight ends (platform.background)
+ *   batches     what waits to be written a moment later (ops-metrics events, Reach Guard call counts) is written now
+ *   secrets, errors, queue, cache, database   then everything closes, the database last.
+ *
+ * Each step runs whether the one before it failed or not; a failure is logged and the exit code says so. Before R13-CRASH-2 the
+ * database closed while the background runs and the ops-metrics batch were still going: they failed with "Cannot use a
+ * pool after calling end" and the batch was lost.
+ */
+export function serverDrainSteps({ server, db, platform, config, secretSource, errorSink }) {
+  const { health } = platform;
+  health.onDrain('http', async () => {
+    await new Promise((resolve) => setTimeout(resolve, (config.drainGraceSeconds ?? 2) * 1000));
+    await drainHttp(server, health);
+  });
+  health.onDrain('background', () => platform.background.stop());
+  health.onDrain('batches', () => platform.background.flush());
+  health.onDrain('secrets', () => secretSource.stop());
+  health.onDrain('errors', () => errorSink.flush());
+  health.onDrain('queue', () => platform.queue.close());
+  health.onDrain('cache', () => platform.cache.close());
+  health.onDrain('database', () => db.close());
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
