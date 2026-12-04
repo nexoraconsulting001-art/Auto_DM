@@ -1,0 +1,108 @@
+name: Mutation tests (Stryker)
+
+# Stryker mutation testing on money, sign-in, business separation and Meta compliance code. It runs only when
+# started by hand: a full run is many runner hours, too much for every push.
+#   gh workflow run stryker.yml --ref bhava/build                       every part
+#   gh workflow run stryker.yml --ref bhava/build -f parts=money,meta-ig-tokens
+# Then `node tools/stryker-results.mjs <sha>` downloads every part's report and writes the summary.
+#
+# The parts (what each mutates and which tests it runs) live in tools/stryker/parts.mjs; the Stryker settings in
+# tools/stryker/stryker.config.mjs. Stryker is installed here at a pinned version, in a folder of its own, so it is
+# never part of the project's install. Tests use the built-in database and the net guard, as `npm test` does; no
+# secrets are used and nothing is reached outside the runner except the npm registry.
+on:
+  workflow_dispatch:
+    inputs:
+      parts:
+        description: 'Areas (money, auth, tenancy, meta) or part ids, comma separated. Empty runs every part.'
+        required: false
+        default: ''
+      incremental:
+        description: 'Reuse the previous results of unchanged code and tests (Stryker incremental mode)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stryker-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SERVER_INSTALL: npm ci --workspace @bhava/console --workspace @bhava/api-client --include-workspace-root
+  STRYKER_VERSION: 10.1.1
+
+jobs:
+  plan:
+    name: Stryker parts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Every part's source files and tests exist; the parts asked for
+        id: plan
+        env:
+          PARTS: ${{ inputs.parts }}
+        run: |
+          node tools/stryker/parts.mjs check "$PARTS"
+          node tools/stryker/parts.mjs matrix "$PARTS"
+
+  mutate:
+    name: Stryker ${{ matrix.part }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - name: Install the server, the console and the shared client (no app packages)
+        run: ${{ env.SERVER_INSTALL }}
+      # Some tests load the console's own pages, which answer 503 until it is built.
+      - name: The seller console builds
+        run: npm run build:console
+      - name: Install Stryker ${{ env.STRYKER_VERSION }} and its node:test (TAP) runner, outside the project
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir stryker && cd stryker
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund --save-exact \
+            "@stryker-mutator/core@${STRYKER_VERSION}" "@stryker-mutator/tap-runner@${STRYKER_VERSION}"
+          ./node_modules/.bin/stryker --version
+      - name: Previous results of this part (incremental mode)
+        if: ${{ inputs.incremental }}
+        uses: actions/cache/restore@v4
+        with:
+          path: reports/stryker-incremental/${{ matrix.part }}.json
+          key: stryker-${{ matrix.part }}-${{ github.sha }}
+          restore-keys: stryker-${{ matrix.part }}-
+      - name: Stryker on ${{ matrix.part }} (${{ matrix.tests }} test files)
+        env:
+          NODE_ENV: test
+          STRYKER_PART: ${{ matrix.part }}
+          STRYKER_INCREMENTAL: ${{ inputs.incremental && '1' || '0' }}
+        run: '"$RUNNER_TEMP/stryker/node_modules/.bin/stryker" run tools/stryker/stryker.config.mjs'
+      - name: Save this part's results for the next run
+        if: ${{ success() && inputs.incremental }}
+        uses: actions/cache/save@v4
+        with:
+          path: reports/stryker-incremental/${{ matrix.part }}.json
+          key: stryker-${{ matrix.part }}-${{ github.sha }}-${{ github.run_id }}
+      # tools/stryker-results.mjs reads the JSON; the HTML is for a person. Source and mutant text only, no environment.
+      - name: Upload the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: stryker-${{ matrix.part }}
+          path: reports/stryker/${{ matrix.part }}/
+          if-no-files-found: warn
+          retention-days: 30
