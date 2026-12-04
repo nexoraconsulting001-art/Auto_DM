@@ -6,6 +6,9 @@ import { flagsRepo, flagRoutes } from './flags.js';
 
 export { flagsRepo } from './flags.js';
 
+/** The advisory lock every change to a business's entitlements takes (migration 1040), keyed with the business id. */
+const ENTITLEMENT_LOCK = 4_242_140;
+
 /**
  * What the current business may use: its plan's rows in plan_features, with any row in tenant_features
  * replacing the plan's row for that feature (add-ons, extra limits, or switching something off).
@@ -67,6 +70,15 @@ export function entitlementsRepo(db) {
 
   return {
     async can(feature) {
+      return (await resolve(feature)).enabled;
+    },
+    /**
+     * can(), with this business's entitlements held until the transaction it runs in ends (R11-FIX-E1, migration 1040): a
+     * change to them made meanwhile waits for that transaction, and one committed before is what this reads. It only holds
+     * inside a transaction (db.requestTx); a service operator's write and an approved draft are checked with it.
+     */
+    async canHeld(feature) {
+      await db.query('SELECT pg_advisory_xact_lock_shared($1, $2)', [ENTITLEMENT_LOCK, tenantId()]);
       return (await resolve(feature)).enabled;
     },
     async limit(feature) {

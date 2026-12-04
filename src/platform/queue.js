@@ -212,8 +212,9 @@ function pgQueue(db, config) {
          RETURNING id`,
         [queue, tenantId, JSON.stringify(payload), delayMs, dedupeKey, maxAttempts, retryInFlight],
       );
-      // A loop of this process waiting on the queue starts now; other processes' loops find it at their next probe.
-      if (row && !(delayMs > 0)) wake(queue);
+      // A loop of this process waiting on the queue starts now; other processes' loops find it at their next probe. Inside a
+      // request transaction (db.requestTx) the job is in that transaction, so the loop is woken once it has committed.
+      if (row && !(delayMs > 0)) (db.afterCommit ?? ((wakeNow) => wakeNow()))(() => wake(queue));
       return row ? String(row.id) : null;
     },
     /** Runs ready jobs once (also used by tests), after sweeping stale running jobs. Returns how many ran. */

@@ -92,8 +92,21 @@ async function readThing(route, handlers, { pathValues, query, body, user, req, 
  *   direct         before is read, the handler runs, after is read, and the change is recorded as applied
  * Either way the audit log gets a row naming the operator, the service, the task and the change.
  * Returns { draft, changeId, output }.
+ *
+ * All of it is one transaction (db.requestTx), which starts by checking the service again with the business's entitlements
+ * held (entitlements.canHeld, migration 1040): checkOperator's check before the handler is the early answer, and a lapse
+ * committed after it used to let the write and its record land after the lapse (F-92, R11-FIX-E1). Now a lapse committed
+ * first is refused here, and one made meanwhile waits until this write has committed.
  */
-export async function serviceWrite(route, handlers, ctx, { params, query, body, user, req, res }, apply) {
+export function serviceWrite(route, handlers, ctx, call, apply) {
+  return ctx.db.requestTx(async () => {
+    const operator = call.req.session.operator;
+    if (ctx.repos.entitlements && !(await ctx.repos.entitlements.canHeld(serviceFeature(operator.service)))) throw new ApiError('service.ended');
+    return writeAsService(route, handlers, ctx, call, apply);
+  });
+}
+
+async function writeAsService(route, handlers, ctx, { params, query, body, user, req, res }, apply) {
   const { repos } = ctx;
   const operator = req.session.operator;
   const reading = { query, body, user, req, res };
