@@ -566,6 +566,8 @@ export function createInbound({ db, repos, log, meta, now, limits, config, platf
       const subject = await log.subjectHash(ev.channel, ev.personId);
       const [thread] = await db.query('SELECT id, username FROM inbox_threads WHERE tenant_id = $1 AND channel = $2 AND subject_hash = $3', [tenantId(), ev.channel, subject]);
       if (!thread || thread.username) return;
+      // A read like any other (PRD 4.3): it waits while the usage header is high or reads are paused; the next message tries again.
+      if (!(await callAllowedNow(ev.channel, ev.accountId, 'person')).allow) return;
       const account = await gate.findAccount({ channel: ev.channel, accountId: ev.accountId });
       if (!account?.token || !meta?.client) return;
       const username = String((await meta.client.forAccount(account).getPerson(ev.personId))?.username ?? '').slice(0, 100);
