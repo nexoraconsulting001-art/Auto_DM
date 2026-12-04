@@ -319,7 +319,7 @@ export function couponBody(form) {
  * Every field the app sends that holds a key, a password or a token. The screens keep each in a write-only field: masked,
  * never filled from the server, never kept in the query cache, cleared once sent. A test reads this list.
  */
-export const WRITE_ONLY_FIELDS = Object.freeze(['razorpayKeySecret', 'ownPassword', 'accessToken', 'webhookSecret', 'password']);
+export const WRITE_ONLY_FIELDS = Object.freeze(['razorpayKeySecret', 'ownPassword', 'accessToken', 'webhookSecret', 'password', 'keySecret']);
 
 /** Only the fields with something typed in them, trimmed when they are not secrets: a field left empty keeps what is saved. */
 export function filledOnly(values, secrets = WRITE_ONLY_FIELDS) {
