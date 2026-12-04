@@ -90,7 +90,21 @@ jobs:
           NODE_ENV: test
           STRYKER_PART: ${{ matrix.part }}
           STRYKER_INCREMENTAL: ${{ inputs.incremental && '1' || '0' }}
-        run: '"$RUNNER_TEMP/stryker/node_modules/.bin/stryker" run tools/stryker/stryker.config.mjs'
+        # Memory: a mutant can make a test allocate without end, and four test processes doing that can fill the runner
+        # until it stops answering ("lost communication", "received a shutdown signal"): the part ends with no
+        # report. So Stryker and everything it starts run in a cgroup that leaves the runner 2 GiB and may not swap;
+        # at the limit the kernel ends a test process (tools/stryker/test-process.mjs makes those the first choice),
+        # Stryker records that mutant's run as failed and goes on. nice keeps the runner's own processes responsive.
+        run: |
+          grep -qw memory /sys/fs/cgroup/cgroup.subtree_control || { echo "::error::No cgroup v2 memory controller on this runner"; exit 1; }
+          cg=/sys/fs/cgroup/stryker
+          sudo mkdir -p "$cg"
+          total_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+          echo $(( (total_kb - 2 * 1024 * 1024) * 1024 )) | sudo tee "$cg/memory.max" > /dev/null
+          if [ -e "$cg/memory.swap.max" ]; then echo 0 | sudo tee "$cg/memory.swap.max" > /dev/null; fi
+          echo $$ | sudo tee "$cg/cgroup.procs" > /dev/null
+          echo "Stryker runs with $(( $(cat "$cg/memory.max") / 1024 / 1024 )) MiB of the runner's $(( total_kb / 1024 )) MiB"
+          nice -n 5 "$RUNNER_TEMP/stryker/node_modules/.bin/stryker" run tools/stryker/stryker.config.mjs
       - name: Save this part's results for the next run
         if: ${{ success() && inputs.incremental }}
         uses: actions/cache/save@v4

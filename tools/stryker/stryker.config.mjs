@@ -18,6 +18,12 @@ const id = process.env.STRYKER_PART;
 if (!id) throw new Error('Set STRYKER_PART to a part id from tools/stryker/parts.mjs');
 const part = resolvePart(id);
 const out = `reports/stryker/${part.id}`;
+const concurrency = Number(process.env.STRYKER_CONCURRENCY) || Math.max(1, os.availableParallelism?.() ?? os.cpus().length);
+// Each test process's JavaScript heap gets its share of the machine, less what Stryker, its runner processes and the
+// GitHub runner itself need. A test file uses under 1 GB; a mutant that allocates without end now stops at this limit
+// (the test process fails, the mutant is detected) instead of growing to Node's default of about a quarter of the
+// machine in each of the four processes. The workflow's cgroup bounds the rest (PGlite's memory is outside this heap).
+const heapMb = Math.min(4096, Math.max(1024, Math.floor((os.totalmem() / 2 ** 20 - 3072) / concurrency)));
 
 export default {
   testRunner: 'tap',
@@ -26,7 +32,19 @@ export default {
   tap: {
     testFiles: part.testFiles,
     // Relative paths resolve in Stryker's sandbox (a copy of the checkout), so the net guard is the sandbox's copy.
-    nodeArgs: ['--import', './tools/net-guard.mjs', '--test-reporter=tap', '--test-force-exit', '-r', '{{hookFile}}', '{{testFile}}'],
+    // test-process.mjs makes a test process, not Stryker, the one ended when the workflow's memory limit is reached.
+    nodeArgs: [
+      `--max-old-space-size=${heapMb}`,
+      '--import',
+      './tools/stryker/test-process.mjs',
+      '--import',
+      './tools/net-guard.mjs',
+      '--test-reporter=tap',
+      '--test-force-exit',
+      '-r',
+      '{{hookFile}}',
+      '{{testFile}}',
+    ],
     forceBail: true,
   },
   reporters: ['json', 'html', 'clear-text', 'progress-append-only'],
@@ -38,7 +56,7 @@ export default {
   thresholds: { high: 80, low: 60, break: null },
   incremental: process.env.STRYKER_INCREMENTAL === '1',
   incrementalFile: `reports/stryker-incremental/${part.id}.json`,
-  concurrency: Number(process.env.STRYKER_CONCURRENCY) || Math.max(1, os.availableParallelism?.() ?? os.cpus().length),
+  concurrency,
   // Each test file boots its own database, so runs are seconds long and vary under load.
   timeoutMS: 30_000,
   timeoutFactor: 2,
