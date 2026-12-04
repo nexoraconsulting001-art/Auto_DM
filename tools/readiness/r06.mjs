@@ -306,7 +306,11 @@ export async function run({ env = process.env, keep = false, log = () => {} } = 
       if (results.getFailures.length) problems.push(`${results.getFailures.length} of ${results.gets} requests failed while server A stopped (${[...new Set(results.getFailures)].join(', ')})`);
       if (results.hookFailures.length) problems.push(`${results.hookFailures.length} of ${results.hooks.length} webhooks were not answered 200 while server A stopped`);
       if (lb.failures().length) problems.push(`the balancer could not answer ${lb.failures().length} requests (${[...new Set(lb.failures().map((f) => f.reason))].join(', ')})`);
-      if (exit.code !== 0 && process.platform !== 'win32') problems.push(`server A stopped with exit code ${exit.code ?? exit.signal}, not 0`);
+      // Why it did not stop cleanly is in what it printed last: its drain summary (server.drained: each step, whether it timed out)
+      // or the uncaught error that ended it. Other info lines and stack frames are left out; the report scrubs addresses and secrets.
+      const said = (l) => l.trim() && !/^\s+at |^Node\.js v/.test(l) && (!l.includes('"level":"info"') || l.includes('server.drain'));
+      const lastWords = () => serverA.output().split('\n').filter(said).slice(-4).join(' | ').slice(0, 600);
+      if (exit.code !== 0 && process.platform !== 'win32') problems.push(`server A stopped with exit code ${exit.code ?? exit.signal} after ${exitMs} ms, not 0: ${lastWords()}`);
       // The session and the work carry on, on the server that is left.
       const afterCounts = lb.counts();
       const res = await client.request({ path: '/api/v1/products', host: shop.host, headers: authed(token) });
