@@ -23,6 +23,12 @@ export const CODE_RULES = Object.freeze({
 export const AUTH_LIMITS = Object.freeze({
   codeSendsPerNumber: Object.freeze({ scope: 'seller_code_sends_number', limit: 5, windowMs: 60 * 60_000 }),
   codeSendsPerAddress: Object.freeze({ scope: 'seller_code_sends_ip', limit: 20, windowMs: 60 * 60_000 }),
+  /** One address's share of a number's sends: no one address can use up the number's hour. */
+  codeSendsPerNumberAddress: Object.freeze({ scope: 'seller_code_sends_number_ip', limit: 3, windowMs: 60 * 60_000 }),
+  /**
+   * Tries at a number from addresses other than the one that asked for its live code. The asker's own tries are held by
+   * the code (CODE_RULES.maxAttempts) and codeTriesPerAddress instead, so others' tries never keep the asker out.
+   */
   codeTriesPerNumber: Object.freeze({ scope: 'seller_code_tries_number', limit: 10, windowMs: 15 * 60_000 }),
   codeTriesPerAddress: Object.freeze({ scope: 'seller_code_tries_ip', limit: 30, windowMs: 15 * 60_000 }),
   /**

@@ -65,11 +65,15 @@ const invitation = (row) => ({
  */
 export const team = {
   name: 'team',
-  /** Seats in use, for team.invite's limit (staff.seats): managers and staff still in the team, and invitations still open. */
+  /**
+   * Seats in use, for team.invite's limit (staff.seats): every owner, manager and staff account still on the team past
+   * the first owner, and every invitation still open, whatever its role. A role change neither takes nor frees a seat.
+   * The database counts the same way and holds the limit on every write that takes a seat (migration 1016).
+   */
   counters: (ctx) => ({
     'team.seats': async () => {
       const [row] = await ctx.db.query(
-        `SELECT (SELECT count(*) FROM users WHERE tenant_id = $1 AND role IN ('manager', 'staff') AND removed_at IS NULL)
+        `SELECT GREATEST((SELECT count(*) FROM users WHERE tenant_id = $1 AND role IN ('owner', 'manager', 'staff') AND removed_at IS NULL) - 1, 0)
               + (SELECT count(*) FROM team_invites WHERE tenant_id = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()) AS used`,
         [tenantId()],
       );

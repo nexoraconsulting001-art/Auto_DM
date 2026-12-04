@@ -10,11 +10,15 @@ const NOTHING = 'no-code-was-sent';
  * CODE_RULES.maxAttempts wrong tries. Only keyed hashes are stored: subjectHash of the number and codeHash of the code,
  * which also names the number and the purpose, so a code opens nothing else. A code is never logged, never returned
  * and never put in an error. `personId` binds a re-auth or link code to the person who asked.
+ *
+ * A sign-in code also keeps a keyed hash of the address that asked for it (`asker`), so the per-number try limit can
+ * leave the asker's own tries to the code's (askedFrom; src/modules/accounts/sign-in.js).
  */
 export function codesService(ctx) {
   const db = () => platformOf(ctx.db);
   const secret = () => ctx.config.sessionSecret;
   const subjectOf = (subject) => subjectHash(secret(), 'phone', subject);
+  const askerOf = (asker) => (asker ? subjectHash(secret(), 'address', asker) : null);
 
   /** True while a code sent in the last CODE_RULES.resendAfterMs is still waiting: a resend inside that time sends nothing. */
   async function waiting({ subject, purpose, personId = null }) {
@@ -34,7 +38,7 @@ export function codesService(ctx) {
    * this transaction, under the lock, only when this call is the one that makes the code (the send limits: they count codes that go out,
    * so a burst of requests counts once); when it throws, no code is made.
    */
-  async function issue({ subject, purpose, personId = null, beforeIssue = null }) {
+  async function issue({ subject, purpose, personId = null, asker = null, beforeIssue = null }) {
     const hash = subjectOf(subject);
     return db().tx(async (t) => {
       // One number at a time, across every process: the check and the new row are one step.
@@ -53,11 +57,24 @@ export function codesService(ctx) {
       );
       const code = newCode();
       await t.query(
-        `INSERT INTO seller_login_codes (subject_hash, code_hash, purpose, person_id, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5::float))`,
-        [hash, codeHash(secret(), { purpose, subject, code }), purpose, personId, CODE_RULES.ttlMs / 1000],
+        `INSERT INTO seller_login_codes (subject_hash, code_hash, purpose, person_id, asker_hash, expires_at) VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6::float))`,
+        [hash, codeHash(secret(), { purpose, subject, code }), purpose, personId, personId ? null : askerOf(asker), CODE_RULES.ttlMs / 1000],
       );
       return code;
     });
+  }
+
+  /** True when the live sign-in code for this number was asked for from `asker`'s address. */
+  async function askedFrom({ subject, purpose, asker }) {
+    const mine = askerOf(asker);
+    if (!mine) return false;
+    const [live] = await db().query(
+      `SELECT asker_hash FROM seller_login_codes
+       WHERE subject_hash = $1 AND purpose = $2 AND person_id IS NULL AND used_at IS NULL AND expires_at > now()
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [subjectOf(subject), purpose],
+    );
+    return Boolean(live?.asker_hash) && sameSecret(mine, live.asker_hash);
   }
 
   /**
@@ -103,5 +120,5 @@ export function codesService(ctx) {
     await db().query(`DELETE FROM seller_login_codes WHERE expires_at < now() - interval '1 day'`);
   }
 
-  return { waiting, issue, check, send, purge };
+  return { waiting, issue, askedFrom, check, send, purge };
 }

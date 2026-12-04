@@ -3,7 +3,7 @@
 // PRD 5.11 (roles and authentication), 5.20 (sign-up modes and the day's cap), 10.2 and 10.3 (app sessions, re-auth).
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tokenHash } from '../../../src/contracts/accounts.js';
+import { AUTH_LIMITS, CODE_RULES, tokenHash } from '../../../src/contracts/accounts.js';
 import { OWNER, accountsApp, call, codeSignIn, freshIp, random10, sellerCodeFor, sentCount, testDevice } from '../../p5/accounts/support.js';
 
 let app;
@@ -104,6 +104,179 @@ describe('team seats under concurrency (PRD 5.7, 5.11)', () => {
       await app.db.platform.query(`DELETE FROM tenant_features WHERE tenant_id = $1 AND feature = 'staff.seats'`, [app.tenant.id]);
       await app.db.platform.query(`DELETE FROM team_invites WHERE tenant_id = $1`, [app.tenant.id]);
     }
+  });
+
+  /** Seats in use now: every seller account still on the team past the first owner, and every open invitation. */
+  const seatsUsed = async () => {
+    const [row] = await app.db.platform.query(
+      `SELECT GREATEST((SELECT count(*) FROM users WHERE tenant_id = $1 AND role IN ('owner', 'manager', 'staff') AND removed_at IS NULL) - 1, 0)
+            + (SELECT count(*) FROM team_invites WHERE tenant_id = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()) AS n`,
+      [app.tenant.id],
+    );
+    return Number(row.n);
+  };
+  const setSeats = (n) => app.db.platform.query(
+    `INSERT INTO tenant_features (tenant_id, feature, enabled, limit_value) VALUES ($1, 'staff.seats', true, $2)
+     ON CONFLICT (tenant_id, feature) DO UPDATE SET enabled = true, limit_value = $2`,
+    [app.tenant.id, n],
+  );
+  const invite = (role = 'staff', contact = random10()) => call(app, '/api/v1/team/invites', {
+    method: 'POST', headers: owner.auth, body: { contact, role, permissions: role === 'staff' ? ['orders'] : [] },
+  });
+  const acceptAs = async (phone, code) => {
+    await reset();
+    const person = await codeSignIn(app, { phone, device: testDevice('Team phone') });
+    return call(app, '/api/v1/auth/invites/accept', { method: 'POST', headers: person.auth, body: { code } });
+  };
+  const cleanSeats = async () => {
+    await app.db.platform.query(`DELETE FROM tenant_features WHERE tenant_id = $1 AND feature = 'staff.seats'`, [app.tenant.id]);
+    await app.db.platform.query(`DELETE FROM team_invites WHERE tenant_id = $1`, [app.tenant.id]);
+  };
+
+  test('every team account past the first owner holds a seat: changing roles never frees one', async () => {
+    await reset();
+    await makeFresh(owner.accessToken);
+    await app.db.platform.query(`DELETE FROM team_invites WHERE tenant_id = $1`, [app.tenant.id]);
+    const seats = (await seatsUsed()) + 1;
+    await setSeats(seats);
+    try {
+      const phone = random10();
+      const made = await invite('staff', phone);
+      assert.equal(made.status, 201, made.text);
+      const yes = await acceptAs(phone, made.json.code);
+      assert.equal(yes.status, 201, yes.text);
+      const [{ id }] = await app.db.platform.query('SELECT accepted_user_id AS id FROM team_invites WHERE id = $1', [made.json.id]);
+      await makeFresh(owner.accessToken);
+      const up = await call(app, `/api/v1/team/${id}`, { method: 'PATCH', headers: owner.auth, body: { role: 'owner' } });
+      assert.equal(up.status, 200, up.text);
+      const more = await invite('staff');
+      assert.deepEqual([more.status, more.json?.code], [403, 'plan.limit_reached'], `an owner past the first holds a seat too: ${more.text}`);
+      const owners = await invite('owner');
+      assert.deepEqual([owners.status, owners.json?.code], [403, 'plan.limit_reached'], `an invitation for an owner needs a seat too: ${owners.text}`);
+      const down = await call(app, `/api/v1/team/${id}`, { method: 'PATCH', headers: owner.auth, body: { role: 'staff', permissions: ['orders'] } });
+      assert.equal(down.status, 200, down.text);
+      assert.equal(await seatsUsed(), seats, 'seats in use never went past the limit');
+      assert.deepEqual([(await invite('manager')).status], [403], 'and the limit still holds after the round trip');
+    } finally {
+      await cleanSeats();
+    }
+  });
+
+  test('no way of adding a team account goes past the seats: a late acceptance, or a row made or brought back directly', async () => {
+    await reset();
+    await makeFresh(owner.accessToken);
+    await app.db.platform.query(`DELETE FROM team_invites WHERE tenant_id = $1`, [app.tenant.id]);
+    await setSeats((await seatsUsed()) + 1);
+    try {
+      // An invitation made while a seat was free, accepted after the seats went down, adds nobody and stays open.
+      const phone = random10();
+      const made = await invite('staff', phone);
+      assert.equal(made.status, 201, made.text);
+      await setSeats((await seatsUsed()) - 1);
+      const late = await acceptAs(phone, made.json.code);
+      assert.ok(late.status >= 400 && late.status < 500, `accepted past the seats: ${late.status} ${late.text}`);
+      const [open] = await app.db.platform.query('SELECT accepted_at FROM team_invites WHERE id = $1', [made.json.id]);
+      assert.equal(open.accepted_at, null, 'the invitation stays open');
+
+      // At the limit the database refuses any row that would become a team account, whoever writes it.
+      await app.db.platform.query(`DELETE FROM team_invites WHERE tenant_id = $1`, [app.tenant.id]);
+      await setSeats(await seatsUsed());
+      const [shopper] = await app.db.platform.query(
+        `INSERT INTO users (tenant_id, name, phone, email, password_hash, role) VALUES ($1, 'Seat Shopper', $2, '', NULL, 'customer') RETURNING id`,
+        [app.tenant.id, random10()],
+      );
+      await assert.rejects(app.db.platform.query(`UPDATE users SET role = 'manager' WHERE id = $1`, [shopper.id]), /plan\.limit_reached/);
+      await assert.rejects(
+        app.db.platform.query(`INSERT INTO users (tenant_id, name, phone, email, password_hash, role) VALUES ($1, 'Seat Owner', $2, '', NULL, 'owner')`, [app.tenant.id, random10()]),
+        /plan\.limit_reached/,
+      );
+      // A removed member frees a seat; bringing them back after it is taken is refused; taking someone off never is.
+      await setSeats((await seatsUsed()) + 1);
+      const [member] = await app.db.platform.query(
+        `INSERT INTO users (tenant_id, name, phone, email, password_hash, role) VALUES ($1, 'Seat Staff', $2, '', NULL, 'staff') RETURNING id`,
+        [app.tenant.id, random10()],
+      );
+      await app.db.platform.query('UPDATE users SET removed_at = now() WHERE id = $1', [member.id]);
+      await app.db.platform.query('UPDATE users SET role = $2 WHERE id = $1', [shopper.id, 'staff']);
+      await assert.rejects(app.db.platform.query('UPDATE users SET removed_at = NULL WHERE id = $1', [member.id]), /plan\.limit_reached/);
+      await setSeats(0);
+      await app.db.platform.query('UPDATE users SET removed_at = now() WHERE id = $1', [shopper.id]);
+    } finally {
+      await cleanSeats();
+    }
+  });
+});
+
+// ---- a number's sign-in stays the owner's while others ask for codes and guess at them --------------------------------------
+
+describe('others cannot keep a number from signing in (PRD 5.11, F-117)', () => {
+  const start = (phone, ip) => call(app, '/api/v1/auth/start', { method: 'POST', body: { phone }, ip });
+  const verify = (phone, code, ip) => call(app, '/api/v1/auth/verify', { method: 'POST', body: { phone, code, transport: 'bearer' }, ip });
+  const pastResendWait = () => app.db.platform.query(`UPDATE seller_login_codes SET created_at = created_at - interval '31 seconds'`);
+  const wrong = (code) => String((Number(code) + 1) % 1_000_000).padStart(6, '0');
+
+  test('after others\' wrong tries use up the number\'s tries, the owner asks for a code and signs in with it', async () => {
+    await reset();
+    const phone = random10();
+    assert.equal((await start(phone, freshIp())).status, 202);
+    const code = await sellerCodeFor(app.whatsapp, phone);
+    for (let i = 0; i < AUTH_LIMITS.codeTriesPerNumber.limit + 5; i++) {
+      const res = await verify(phone, wrong(code), freshIp());
+      assert.ok([401, 429].includes(res.status), `a wrong try answered ${res.status}`);
+    }
+    assert.equal((await verify(phone, wrong(code), freshIp())).status, 429, 'others are still held by the number\'s tries');
+    await pastResendWait();
+    const mine = freshIp();
+    assert.equal((await start(phone, mine)).status, 202);
+    const res = await verify(phone, await sellerCodeFor(app.whatsapp, phone), mine);
+    assert.equal(res.status, 201, `the owner was kept out by others' wrong tries: ${res.status} ${res.text}`);
+  });
+
+  test('one address asking for codes again and again and guessing at them leaves the owner a code to sign in with', async () => {
+    await reset();
+    const phone = random10();
+    const other = freshIp();
+    for (let i = 0; i < AUTH_LIMITS.codeSendsPerNumber.limit + 1; i++) {
+      await pastResendWait();
+      await start(phone, other);
+      const sent = await sellerCodeFor(app.whatsapp, phone);
+      for (let j = 0; j < CODE_RULES.maxAttempts; j++) await verify(phone, wrong(sent), other);
+    }
+    await pastResendWait();
+    const mine = freshIp();
+    const asked = await start(phone, mine);
+    assert.equal(asked.status, 202, `the owner could not get a code: ${asked.status} ${asked.text}`);
+    const res = await verify(phone, await sellerCodeFor(app.whatsapp, phone), mine);
+    assert.equal(res.status, 201, `the owner could not sign in: ${res.status} ${res.text}`);
+  });
+
+  test('guessing stays bounded: a code takes at most its tries in all, wherever they come from, and the number\'s sends stay capped', async () => {
+    await reset();
+    const phone = random10();
+    const mine = freshIp();
+    assert.equal((await start(phone, mine)).status, 202);
+    const code = await sellerCodeFor(app.whatsapp, phone);
+    for (let i = 0; i < CODE_RULES.maxAttempts; i++) await verify(phone, wrong(code), mine);
+    for (let i = 0; i < CODE_RULES.maxAttempts; i++) await verify(phone, wrong(code), freshIp());
+    const [row] = await app.db.platform.query('SELECT attempts FROM seller_login_codes ORDER BY id DESC LIMIT 1');
+    assert.equal(row.attempts, CODE_RULES.maxAttempts, `${row.attempts} tries were checked against one code`);
+    assert.ok([401, 429].includes((await verify(phone, code, mine)).status), 'the right code after the tries are used is refused, from the asker');
+    assert.ok([401, 429].includes((await verify(phone, code, freshIp())).status), 'and from anywhere else');
+    // The asker gets only its share of the number's codes, so its own tries stay bounded too.
+    let before = await sentCount(app.whatsapp);
+    for (let i = 0; i < AUTH_LIMITS.codeSendsPerNumber.limit; i++) {
+      await pastResendWait();
+      await start(phone, mine);
+    }
+    assert.equal((await sentCount(app.whatsapp)) - before, AUTH_LIMITS.codeSendsPerNumberAddress.limit - 1, 'one address got more than its share of the number\'s codes');
+    // Codes from many addresses: the number still gets at most its hourly sends.
+    await app.db.platform.query('DELETE FROM rate_limit_hits');
+    before = await sentCount(app.whatsapp);
+    for (let i = 0; i < AUTH_LIMITS.codeSendsPerNumber.limit + 2; i++) {
+      await pastResendWait();
+      await start(phone, freshIp());
+    }
+    assert.ok((await sentCount(app.whatsapp)) - before <= AUTH_LIMITS.codeSendsPerNumber.limit, 'more codes than the number\'s hourly sends');
   });
 });
 
