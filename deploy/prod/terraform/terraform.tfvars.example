@@ -17,6 +17,9 @@ release      = "0.0.0"
 platform_domain = "example.com"
 public_base_url = "https://app.example.com"
 
+# The ingress controller's pod range, then Cloudflare's published ranges.
+trust_proxy_cidrs = ["192.0.2.0/24", "198.51.100.0/24"]
+
 postgres = {
   host     = "postgres.example.com"
   database = "bhava"

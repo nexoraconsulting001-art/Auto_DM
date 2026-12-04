@@ -113,6 +113,19 @@ variable "public_base_url" {
   }
 }
 
+# The visitor's address (req.ip, which every per-address limit uses): X-Forwarded-For is read from the right, skipping
+# only these ranges. Required, because unset the app trusts exactly one proxy, which behind Cloudflare and an ingress
+# controller would be Cloudflare's edge. The same setting as TRUST_PROXY_CIDRS in ../k8s/overlays/production/config.yaml.
+variable "trust_proxy_cidrs" {
+  description = "The proxies in front of the app, as address ranges: the ingress controller's pod range and Cloudflare's published ranges."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.trust_proxy_cidrs) > 0 && alltrue([for c in var.trust_proxy_cidrs : can(cidrhost(c, 0)) && !endswith(c, "/0")])
+    error_message = "List the ingress controller's pod range and Cloudflare's ranges as address ranges (a /0 range would trust everyone)."
+  }
+}
+
 variable "extra_hosts" {
   description = "More hosts the Ingress names (sellers' own domains need none: they reach the default backend)."
   type        = list(string)
