@@ -1,5 +1,7 @@
 /**
- * Stryker config for one part of tools/stryker/parts.mjs, picked by STRYKER_PART. Used only by
+ * Stryker config for one shard of a part of tools/stryker/parts.mjs: STRYKER_PART the part (its tests), STRYKER_SHARD
+ * the shard's id (its report and incremental file) and STRYKER_MUTATE its source lines, comma separated, as the
+ * workflow's matrix gives them. Without the last two the shard is the whole part. Used only by
  * .github/workflows/stryker.yml, which installs Stryker itself (a pinned version, outside package-lock.json):
  *
  *   STRYKER_PART=money-refunds NODE_ENV=test stryker run tools/stryker/stryker.config.mjs
@@ -12,12 +14,17 @@
  * the built-in database (PGlite) as `npm test` does.
  */
 import os from 'node:os';
-import { resolvePart } from './parts.mjs';
+import { mutateFiles, resolvePart } from './parts.mjs';
 
 const id = process.env.STRYKER_PART;
 if (!id) throw new Error('Set STRYKER_PART to a part id from tools/stryker/parts.mjs');
 const part = resolvePart(id);
-const out = `reports/stryker/${part.id}`;
+const shard = process.env.STRYKER_SHARD || part.id;
+if (!/^[a-z0-9-]+$/.test(shard) || !shard.startsWith(part.id)) throw new Error(`STRYKER_SHARD "${shard}" is not a shard of ${part.id}`);
+const mutate = process.env.STRYKER_MUTATE ? process.env.STRYKER_MUTATE.split(',').map((e) => e.trim()).filter(Boolean) : part.mutate;
+const own = new Set(part.mutate.flatMap(mutateFiles));
+for (const entry of mutate) if (!mutateFiles(entry).every((f) => own.has(f)) || !mutateFiles(entry).length) throw new Error(`STRYKER_MUTATE: ${entry} is not source of ${part.id}`);
+const out = `reports/stryker/${shard}`;
 const concurrency = Number(process.env.STRYKER_CONCURRENCY) || Math.max(1, os.availableParallelism?.() ?? os.cpus().length);
 // Each test process's JavaScript heap gets its share of the machine, less what Stryker, its runner processes and the
 // GitHub runner itself need. A test file uses under 1 GB; a mutant that allocates without end now stops at this limit
@@ -28,7 +35,7 @@ const heapMb = Math.min(4096, Math.max(1024, Math.floor((os.totalmem() / 2 ** 20
 export default {
   testRunner: 'tap',
   coverageAnalysis: 'perTest',
-  mutate: part.mutate,
+  mutate,
   tap: {
     testFiles: part.testFiles,
     // Relative paths resolve in Stryker's sandbox (a copy of the checkout), so the net guard is the sandbox's copy.
@@ -55,12 +62,12 @@ export default {
   // tools/stryker-results.mjs). Until then a low score never fails the job.
   thresholds: { high: 80, low: 60, break: null },
   incremental: process.env.STRYKER_INCREMENTAL === '1',
-  incrementalFile: `reports/stryker-incremental/${part.id}.json`,
+  incrementalFile: `reports/stryker-incremental/${shard}.json`,
   concurrency,
   // Each test file boots its own database, so runs are seconds long and vary under load.
   timeoutMS: 30_000,
   timeoutFactor: 2,
-  // The dry run runs every test file of the part once, one after another.
+  // The dry run runs every test file of the part once, one after another (meta-gates' take about 45 minutes).
   dryRunTimeoutMinutes: 120,
   tempDirName: '.stryker-tmp',
   cleanTempDir: true,

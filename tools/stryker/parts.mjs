@@ -1,22 +1,31 @@
 /**
- * The parts Stryker mutation testing is split into, for .github/workflows/stryker.yml. Each part mutates a few source
- * files (or a line range of a big one) and runs only the test files that exercise them, so a part fits in one GitHub
- * runner's time limit. Four areas: money, auth (sign-in), tenancy (business separation) and meta (Meta compliance).
+ * The parts Stryker mutation testing is split into, for .github/workflows/stryker.yml, and the shards (one GitHub job
+ * each) every part is cut into so each job finishes well inside the runner's time limit. A part mutates a few source
+ * files and runs only the test files that exercise them. Four areas: money, auth (sign-in), tenancy (business
+ * separation) and meta (Meta compliance).
  *
- *   node tools/stryker/parts.mjs check            checks every part (files exist, tests found) and prints its size
- *   node tools/stryker/parts.mjs matrix [filter]  the workflow's matrix as JSON; in GitHub Actions also written to
- *                                                 GITHUB_OUTPUT as `matrix`. filter: comma-separated areas or part ids
+ *   node tools/stryker/parts.mjs check [filter]   checks every part (files exist, tests found) and prints its size:
+ *                                                 mutants, test time, estimated minutes and its shards
+ *   node tools/stryker/parts.mjs matrix [filter]  the workflow's matrix as JSON, one entry per shard; in GitHub Actions
+ *                                                 also written to GITHUB_OUTPUT as `matrix`
+ * filter: comma-separated areas, part ids or (matrix only) shard ids. Both commands count mutants with Stryker's own instrumenter: the
+ * workflow installs it (STRYKER_HOME); locally it is the project's dev dependency.
  *
- * tools/stryker/stryker.config.mjs reads one part (STRYKER_PART) through resolvePart().
+ * tools/stryker/stryker.config.mjs reads one part (STRYKER_PART) through resolvePart(), and a shard's source lines
+ * from STRYKER_MUTATE.
  *
  * Tests: a path ending in "/" means every *.test.js under that folder; anything else is one test file. Every entry
  * must match at least one file, so a moved or renamed test fails `check` instead of silently dropping out.
  *
- * Sizing: Stryker runs each test file of a part once with coverage (the dry run), then, for every mutant, only the
- * test files that reached it. A part that grows past the runner limit should be split by file or by line range.
+ * Sizing: Stryker runs each test file of a part once with coverage (the dry run), then, for every mutant, the test
+ * files that reached it, a whole file at a time (the tap runner has no smaller unit). So a job's time is the dry run
+ * plus mutants x test time, not the dry run alone: a part of 1,700 mutants whose files take 8 minutes needs days of
+ * runner time, however short its dry run. estimateMinutes() is that model; planShards() cuts a part into as many
+ * line ranges as it needs to keep every shard under SHARD_BUDGET_MIN.
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -28,11 +37,25 @@ export const AREAS = {
   meta: 'Meta compliance: send rules, gates, budgets, Instagram token rules',
 };
 
-/** A line range of one file, as Stryker's mutate syntax ("file:from-to"); `to` null means the last line. */
-function lines(file, from, to = null) {
-  const end = to ?? fs.readFileSync(path.join(root, file), 'utf8').split('\n').length;
-  return `${file}:${from}-${end}`;
-}
+/**
+ * The time model, calibrated on run 47271371824 (6fab0f7), the first whose parts finished: tenancy-entitlements,
+ * 207 mutants over test files of 89 s (tools/ci-timings.json), took 27 minutes of mutation on 4 runner processes;
+ * money-referrals, 175 mutants over 44 s, took 10. That is 0.30-0.34 of a full pass over the part's test files per
+ * mutant (Stryker runs only the files that reached the mutant and stops a file list at the first failure).
+ * The budget leaves the job's limit (the workflow's timeout-minutes, 350) about 45% for a part whose mutants cost more
+ * than the calibration said; the workflow also stops Stryker at its own time limit and keeps what it finished.
+ */
+export const SIZING = {
+  mutantFactor: 0.35,
+  runnerCpus: 4,
+  setupMinutes: 4,
+  budgetMinutes: 240,
+};
+export const SHARD_BUDGET_MIN = SIZING.budgetMinutes;
+/** A shard's id: its part's id, then its number and the part's shard count (money-usage-2of3). */
+const SHARD_ID = /-\d+of\d+$/;
+/** How far (a share of one shard) a cut may move from its ideal line to cross fewer mutants. */
+const CUT_SLACK = 0.25;
 
 const BILLING_TESTS = [
   'test/p7/billing/',
@@ -97,8 +120,7 @@ export const PARTS = [
       'test/attack/final/money-rca.test.js',
     ],
   },
-  { id: 'money-billing-service-a', mutate: [lines('src/modules/billing/service.js', 1, 804)], tests: BILLING_TESTS },
-  { id: 'money-billing-service-b', mutate: [lines('src/modules/billing/service.js', 805)], tests: BILLING_TESTS },
+  { id: 'money-billing-service', mutate: ['src/modules/billing/service.js'], tests: BILLING_TESTS },
   {
     id: 'money-billing-rest',
     mutate: ['src/modules/billing/money.js', 'src/modules/billing/platform.js', 'src/modules/billing/reconcile.js', 'src/modules/billing/statements.js', 'src/modules/billing/webhooks.js', 'src/modules/billing/files.js', 'src/modules/billing/index.js'],
@@ -229,8 +251,7 @@ export const PARTS = [
     ],
   },
   // meta
-  { id: 'meta-send-a', mutate: [lines('src/modules/compliance/send.js', 1, 746)], tests: SEND_TESTS },
-  { id: 'meta-send-b', mutate: [lines('src/modules/compliance/send.js', 747)], tests: SEND_TESTS },
+  { id: 'meta-send', mutate: ['src/modules/compliance/send.js'], tests: SEND_TESTS },
   {
     id: 'meta-inbound',
     mutate: ['src/modules/compliance/inbound.js', 'src/modules/compliance/intake.js', 'src/modules/compliance/words.js', 'src/modules/compliance/channels.js'],
@@ -313,7 +334,7 @@ function walk(rel) {
 }
 
 /** The files one mutate entry names: a file, a file with a line range, or "dir/*.js". */
-function mutateFiles(entry) {
+export function mutateFiles(entry) {
   const file = entry.replace(/:\d+-\d+$/, '');
   if (file.endsWith('/*.js')) {
     const dir = file.slice(0, -'/*.js'.length);
@@ -345,43 +366,210 @@ export function selectParts(filter = '') {
   return PARTS.filter((p) => !wanted.length || wanted.includes(p.id) || wanted.includes(areaOf(p.id))).map((p) => resolvePart(p.id));
 }
 
-/** Seconds the part's tests took in CI (tools/ci-timings.json); files with no time count as the median. */
-function testSeconds(files) {
-  let timings = {};
-  try {
-    timings = JSON.parse(fs.readFileSync(path.join(root, 'tools', 'ci-timings.json'), 'utf8'));
-  } catch {
-    /* no timings: every file counts as the fallback */
-  }
+
+/** Seconds the files took in CI (tools/ci-timings.json); files with no time count as the median. */
+export function testSeconds(files, timings = readTimings()) {
   const known = Object.values(timings).sort((a, b) => a - b);
   const median = known.length ? known[known.length >> 1] : 20_000;
   return Math.round(files.reduce((sum, f) => sum + (timings[f] ?? median), 0) / 1000);
 }
 
-function sourceLines(entry) {
-  const range = /:(\d+)-(\d+)$/.exec(entry);
-  if (range) return Number(range[2]) - Number(range[1]) + 1;
-  return mutateFiles(entry).reduce((n, f) => n + fs.readFileSync(path.join(root, f), 'utf8').split('\n').length, 0);
+function readTimings() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, 'tools', 'ci-timings.json'), 'utf8'));
+  } catch {
+    return {}; // no timings: every file counts as the fallback
+  }
+}
+
+/** Minutes one job of `mutants` mutants takes when the part's test files run for `testSec` seconds. */
+export function estimateMinutes(mutants, testSec, sizing = SIZING) {
+  const perMutant = (sizing.mutantFactor * testSec) / sizing.runnerCpus / 60;
+  return sizing.setupMinutes + testSec / 60 + mutants * perMutant;
+}
+
+/**
+ * Cuts one part into shards of at most sizing.budgetMinutes each.
+ * segments: the part's source, in mutate order: [{ file, from, to, whole, spans: [[startLine, endLine], ...] }], one
+ * per mutate entry and file, `spans` the lines of each mutant Stryker makes there (whole: the entry named the file
+ * without a line range). Returns { shards: [{ id, mutate, mutants, minutes }], mutants, lost }.
+ *
+ * Stryker's line ranges take a mutant only when it lies wholly inside one, so a cut is placed where the fewest mutants
+ * cross it (a mutant that spans the cut, such as the body of a function around both sides, is tested by no shard);
+ * `lost` counts them. A cut moves at most CUT_SLACK of a shard from its ideal place to find such a line, and no
+ * shard gets more than 1 + CUT_SLACK shares, so planning CUT_SLACK under the budget keeps every shard inside it.
+ */
+export function planShards(partId, segments, testSec, sizing = SIZING) {
+  const total = segments.reduce((n, s) => n + s.spans.length, 0);
+  const room = sizing.budgetMinutes - estimateMinutes(0, testSec, sizing);
+  const perMutant = estimateMinutes(1, testSec, sizing) - estimateMinutes(0, testSec, sizing);
+  if (room < perMutant * sizing.runnerCpus) {
+    throw new Error(`Part ${partId}: its dry run alone (${(sizing.budgetMinutes - room).toFixed(0)} min) leaves no room in a ${sizing.budgetMinutes}-minute job; give it fewer or faster test files`);
+  }
+  // A cut may land a quarter of a shard late, so shards are planned that much under the budget.
+  const count = Math.max(1, Math.ceil((total * perMutant * (1 + CUT_SLACK)) / room));
+  const target = total / count;
+  const shards = [];
+  let mutate = [];
+  let inShard = 0;
+  let assigned = 0;
+  let lost = 0;
+  const close = () => {
+    if (!mutate.length) return;
+    shards.push({ mutate, mutants: inShard });
+    mutate = [];
+    inShard = 0;
+  };
+  const entry = (seg, from, to) => (seg.whole && from === seg.from && to === seg.to ? seg.file : `${seg.file}:${from}-${to}`);
+
+  for (const seg of segments) {
+    let from = seg.from;
+    for (;;) {
+      const spans = seg.spans.filter(([s]) => s >= from);
+      const goal = (shards.length + 1) * target;
+      const cap = target * (1 + CUT_SLACK) - inShard;
+      if (shards.length >= count - 1 || (assigned + spans.length <= goal + target * 0.05 && spans.length <= cap)) {
+        if (spans.length || (seg.whole && from === seg.from)) mutate.push(entry(seg, from, seg.to));
+        inShard += spans.length;
+        assigned += spans.length;
+        break;
+      }
+      // A shard that is already full (the last cut came late) closes here; an empty one takes a whole share.
+      if (goal - assigned < target * 0.05 && mutate.length) {
+        close();
+        continue;
+      }
+      const need = Math.max(goal - assigned, target * 0.05);
+      // For every cut line L (the shard takes from..L-1): mutants wholly before it, and mutants across it.
+      const endsBefore = new Array(seg.to - from + 2).fill(0);
+      const startsBefore = new Array(seg.to - from + 2).fill(0);
+      for (const [s, e] of spans) {
+        startsBefore[s - from + 1]++;
+        endsBefore[e - from + 1]++;
+      }
+      let best = null;
+      for (let i = 1, started = 0, ended = 0; from + i <= seg.to; i++) {
+        started += startsBefore[i];
+        ended += endsBefore[i];
+        const take = ended;
+        const across = started - ended;
+        const off = Math.abs(take - need);
+        const fits = take <= cap;
+        const candidate = { at: from + i, take, across, off, fits, near: fits && off <= target * CUT_SLACK };
+        const better = !best
+          || (candidate.near !== best.near ? candidate.near
+            : candidate.near ? across < best.across || (across === best.across && off < best.off)
+              : candidate.fits !== best.fits ? candidate.fits : off < best.off);
+        if (better) best = candidate;
+      }
+      if (!best || best.take === 0) {
+        // No line in this file ends a mutant before the cut: close the shard there, or (an empty shard) take the rest.
+        if (best && mutate.length) {
+          close();
+          continue;
+        }
+        mutate.push(entry(seg, from, seg.to));
+        inShard += spans.length;
+        assigned += spans.length;
+        break;
+      }
+      mutate.push(`${seg.file}:${from}-${best.at - 1}`);
+      inShard += best.take;
+      assigned += best.take + best.across;
+      lost += best.across;
+      close();
+      from = best.at;
+    }
+  }
+  close();
+  const n = shards.length;
+  return {
+    mutants: total,
+    lost,
+    shards: shards.map((s, i) => ({ id: n === 1 ? partId : `${partId}-${String(i + 1).padStart(String(n).length, '0')}of${n}`, ...s, minutes: Math.round(estimateMinutes(s.mutants, testSec, sizing)) })),
+  };
+}
+
+/** Stryker's instrumenter (the version the workflow installs in STRYKER_HOME, else the project's dev dependency). */
+async function loadInstrumenter() {
+  for (const home of [process.env.STRYKER_HOME, root].filter(Boolean)) {
+    try {
+      const entry = createRequire(path.join(home, 'package.json')).resolve('@stryker-mutator/instrumenter');
+      return (await import(pathToFileURL(entry).href)).Instrumenter;
+    } catch {
+      /* not installed there */
+    }
+  }
+  throw new Error('Stryker\'s instrumenter is not installed: npm install, or set STRYKER_HOME to a folder with @stryker-mutator/instrumenter');
+}
+
+/** The segments planShards() takes, for one resolved part: each mutate entry's files with the lines of their mutants. */
+export async function partSegments(part) {
+  const Instrumenter = await loadInstrumenter();
+  const quiet = { debug() {}, info() {}, trace() {}, warn: console.warn, error: console.error, isDebugEnabled: () => false, isTraceEnabled: () => false, isInfoEnabled: () => false };
+  const segments = [];
+  for (const entry of part.mutate) {
+    const range = /:(\d+)-(\d+)$/.exec(entry);
+    for (const file of mutateFiles(entry)) {
+      const content = fs.readFileSync(path.join(root, file), 'utf8');
+      const last = content.split('\n').length;
+      const from = range ? Number(range[1]) : 1;
+      const to = range ? Math.min(Number(range[2]), last) : last;
+      const { mutants } = await new Instrumenter(quiet).instrument([{ name: path.join(root, file), mutate: true, content }], { plugins: null, excludedMutations: [], ignorers: [] });
+      const spans = mutants
+        .filter((m) => !m.status)
+        .map((m) => [m.location.start.line + 1, m.location.end.line + 1])
+        .filter(([s, e]) => s >= from && e <= to)
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      segments.push({ file, from, to, whole: !range, spans });
+    }
+  }
+  return segments;
+}
+
+/** Every selected part with its shards: [{ ...part, testSec, plan }]. */
+export async function planParts(filter = '') {
+  const timings = readTimings();
+  const out = [];
+  for (const part of selectParts(filter)) {
+    const testSec = testSeconds(part.testFiles, timings);
+    out.push({ ...part, testSec, plan: planShards(part.id, await partSegments(part), testSec) });
+  }
+  return out;
 }
 
 if (import.meta.url === `file://${process.argv[1]?.startsWith('/') ? '' : '/'}${path.resolve(process.argv[1] ?? '').replaceAll('\\', '/')}`) {
   const [command = 'check', filter = ''] = process.argv.slice(2);
   try {
     if (command === 'matrix') {
-      const matrix = selectParts(filter).map((p) => ({ part: p.id, area: p.area, tests: p.testFiles.length }));
+      // A shard id (money-usage-2of3) picks that shard alone, to run one again.
+      const wanted = filter.split(',').map((w) => w.trim()).filter(Boolean);
+      const shardIds = wanted.filter((w) => SHARD_ID.test(w));
+      const parts = await planParts([...new Set(wanted.map((w) => w.replace(SHARD_ID, '')))].join(','));
+      const matrix = parts.flatMap((p) =>
+        p.plan.shards
+          .filter((s) => !shardIds.length || shardIds.includes(s.id) || wanted.includes(p.id) || wanted.includes(p.area))
+          .map((s) => ({ part: s.id, base: p.id, area: p.area, tests: p.testFiles.length, minutes: s.minutes, mutate: s.mutate.join(',') })),
+      );
       if (!matrix.length) throw new Error('The filter picked no part');
+      if (matrix.length > 256) throw new Error(`${matrix.length} shards: a GitHub matrix takes at most 256 jobs; pick fewer parts`);
       const json = JSON.stringify(matrix);
       console.log(json);
       if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${json}\n`);
     } else if (command === 'check') {
-      const parts = selectParts(filter);
-      console.log('| Part | Area | Source lines | Test files | Test time in CI (dry run) |');
-      console.log('|---|---|---|---|---|');
+      const parts = await planParts(filter);
+      console.log('| Part | Area | Mutants | Test files | Test time in CI | Estimated minutes, one job | Shards | Longest shard (min) | Mutants across a cut |');
+      console.log('|---|---|---|---|---|---|---|---|---|');
+      let jobs = 0;
+      let minutes = 0;
       for (const p of parts) {
-        const sec = testSeconds(p.testFiles);
-        console.log(`| ${p.id} | ${p.area} | ${p.mutate.reduce((n, e) => n + sourceLines(e), 0)} | ${p.testFiles.length} | ${(sec / 60).toFixed(1)} min |`);
+        const longest = Math.max(...p.plan.shards.map((s) => s.minutes));
+        jobs += p.plan.shards.length;
+        minutes += p.plan.shards.reduce((n, s) => n + s.minutes, 0);
+        console.log(`| ${p.id} | ${p.area} | ${p.plan.mutants} | ${p.testFiles.length} | ${(p.testSec / 60).toFixed(1)} min | ${Math.round(estimateMinutes(p.plan.mutants, p.testSec))} | ${p.plan.shards.length} | ${longest} | ${p.plan.lost} |`);
+        if (longest > SHARD_BUDGET_MIN) throw new Error(`Part ${p.id}: a shard is estimated at ${longest} min, over the ${SHARD_BUDGET_MIN}-minute budget`);
       }
-      console.log(`${parts.length} parts, all source files and test entries found.`);
+      console.log(`${parts.length} parts in ${jobs} jobs, about ${Math.round(minutes / 60)} runner hours; all source files and test entries found.`);
     } else {
       throw new Error(`Unknown command "${command}" (check, matrix)`);
     }
