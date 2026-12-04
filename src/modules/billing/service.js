@@ -11,6 +11,7 @@ import { notePaymentMethod } from '../referrals/service.js';
 import { previousMonth } from '../usage/meter.js';
 import { createPassThrough, usageChargesSql } from '../usage/pass-through.js';
 import { creditLines, discountFor, taxedLine, totalsOf } from './money.js';
+import { createReferralDays, paidUntil } from './referral-days.js';
 
 /**
  * Bhava's own billing (PRD 3, 5.12), for one process's ctx. Prices, add-ons, the offer and every open rule are rows
@@ -78,6 +79,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     await lock(t);
     return fn(t);
   });
+  // R7-MONEY-3b (provisional): referral credits paid out as free days past the paid period (referral-days.js).
+  const referralDays = createReferralDays({ db, platformDb, locked, at });
 
   // ---- reading ----
 
@@ -170,10 +173,11 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
    */
   async function syncPlan(business, { actor = 'billing', source = 'billing', reason = '' } = {}) {
     return platformDb.tx(async (p) => {
-      const [s] = await p.query('SELECT plan, cycle, status, current_period_end FROM subscriptions WHERE tenant_id = $1 FOR UPDATE', [business]);
+      const [s] = await p.query('SELECT plan, cycle, status, current_period_end, free_days FROM subscriptions WHERE tenant_id = $1 FOR UPDATE', [business]);
       if (!s) return null;
       const [t] = await p.query('SELECT plan, billing_cycle FROM tenants WHERE id = $1 FOR UPDATE', [business]);
-      const paidAhead = Boolean(s.current_period_end) && new Date(s.current_period_end) > at();
+      // Paid until the period's end plus the referral free days not used yet (R7-MONEY-3b).
+      const paidAhead = Boolean(s.current_period_end) && paidUntil(s) > at();
       const want = s.status === 'cancelled' ? (paidAhead ? null : { plan: 'free', cycle: t.billing_cycle }) : s.current_period_end ? { plan: s.plan, cycle: s.cycle } : null;
       if (!want || (t.plan === want.plan && t.billing_cycle === want.cycle)) return null;
       await p.query(
@@ -313,6 +317,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       nextPlan: s?.next_plan ?? (pending ? s.plan : null), nextCycle: s?.next_cycle ?? (pending && s.cycle !== t.billing_cycle ? s.cycle : null),
       offer: offer && { code: offer.code, name: offer.name, percentOff: offer.percentOff, forLife: offer.forLife },
       hasPaymentMethod: Boolean(paid), items: items.map((row) => toItem(row, addons)),
+      freeDays: Number(s?.free_days ?? 0), referralDays: await referralDays.history(q),
     };
   }
 
@@ -1264,12 +1269,15 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       if (stale(eventAtMs, lastMs) || s.status === 'cancelled') return 'stale';
       if (s.status === 'suspended') return 'processed';
       if (s.status === 'grace' || s.status === 'past_due') return 'processed'; // grace runs from the first failure, never longer
-      const from = eventAtMs ?? +at();
+      // Referral free days not used yet run first: grace starts once they are used (R7-MONEY-3b).
+      const failedAt = eventAtMs ?? +at();
+      const from = Number(s.free_days) > 0 ? Math.max(failedAt, +paidUntil(s)) : failedAt;
       const until = new Date(from + Number(settings.grace_days) * DAY);
+      const days = from > failedAt ? Math.ceil((+until - failedAt) / DAY) : Number(settings.grace_days);
       await t.query(`UPDATE subscriptions SET status = 'grace', grace_until = $2::timestamptz, updated_at = now() WHERE id = $1`, [s.id, iso(until)]);
       await tell(t, {
-        kind: 'billing.payment_failed', key: `billing:failed:${s.id}:${+until}`, data: { days: Number(settings.grace_days), subscriptionId: Number(s.id) },
-        message: `Your Bhava payment didn’t go through. Update your payment method within ${settings.grace_days} days to keep sending.`,
+        kind: 'billing.payment_failed', key: `billing:failed:${s.id}:${+until}`, data: { days, subscriptionId: Number(s.id) },
+        message: `Your Bhava payment didn’t go through. Update your payment method within ${days} days to keep sending.`,
       });
       await writeAudit(t, { actor: 'billing', action: 'billing.payment_failed', target: `subscription:${s.id}`, details: { graceUntil: iso(until), halted } });
       return 'processed';
@@ -1352,7 +1360,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
   async function fallBackEnded(done) {
     const rows = await platformDb.query(
       `SELECT s.tenant_id FROM subscriptions s JOIN tenants t ON t.id = s.tenant_id
-       WHERE s.status = 'cancelled' AND t.plan <> 'free' AND t.plan = s.plan AND (s.current_period_end IS NULL OR s.current_period_end <= $1::timestamptz)
+       WHERE s.status = 'cancelled' AND t.plan <> 'free' AND t.plan = s.plan
+         AND (s.current_period_end IS NULL OR s.current_period_end + make_interval(days => s.free_days) <= $1::timestamptz)
          AND NOT EXISTS (SELECT 1 FROM plan_changes c WHERE c.tenant_id = s.tenant_id AND c.source = 'console' AND c.created_at > COALESCE(s.cancelled_at, s.updated_at))
        ORDER BY s.tenant_id`,
       [iso(at())],
@@ -1362,6 +1371,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       try {
         if (await withTenant(business, () => syncPlan(business))) {
           moved += 1;
+          // The plan ran to the end of its free days: they are used (R7-MONEY-3b).
+          await platformDb.query(`UPDATE subscriptions SET free_days = 0, updated_at = now() WHERE tenant_id = $1 AND status = 'cancelled' AND free_days > 0`, [business]);
           // Moved to Free: its pass-through costs so far are billed now (M-2).
           await withTenant(business, () => finalBill());
         }
@@ -1418,6 +1429,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     const done = { queued: 0, passThrough: 0, failed: 0, fellBack: 0 };
     done.fellBack = await fallBackEnded(done);
     done.offerHoldsReleased = await releaseOfferHolds(done);
+    done.referralDays = await referralDays.grantAll(done);
     if (!complete(settings)) return done;
     // Cancelled subscriptions: lines still open, or a paid period that has since ended with its feature still on (money-10).
     const ending = await platformDb.query(
@@ -1601,12 +1613,13 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
             if (!s) return null;
             if (settings.after_grace === 'move_to_free') {
               // The period that went unpaid is not a paid period: it ends now, so the plan falls back at once (F-51).
-              await t.query(`UPDATE subscriptions SET status = 'cancelled', cancelled_at = now(), grace_until = NULL, next_plan = NULL, next_cycle = NULL,
+              // Its referral free days ran before the grace did (applyFailure): they are used.
+              await t.query(`UPDATE subscriptions SET status = 'cancelled', cancelled_at = now(), grace_until = NULL, next_plan = NULL, next_cycle = NULL, free_days = 0,
                 current_period_end = LEAST(current_period_end, $2::timestamptz), provider_cancel_pending = provider_subscription_id, updated_at = now() WHERE id = $1`, [s.id, iso(nowAt)]);
               await writeAudit(t, { actor: 'billing', action: 'billing.moved_to_free', target: `subscription:${s.id}` });
               return { s, how: 'free' };
             }
-            await t.query(`UPDATE subscriptions SET status = 'suspended', suspended_at = now(), updated_at = now() WHERE id = $1`, [s.id]);
+            await t.query(`UPDATE subscriptions SET status = 'suspended', suspended_at = now(), free_days = 0, updated_at = now() WHERE id = $1`, [s.id]);
             await holdSends(t);
             await tell(t, { kind: 'billing.suspended', key: `billing:suspended:${s.id}:${+new Date(s.grace_until)}`, data: { subscriptionId: Number(s.id) }, message: 'Sending is paused because your Bhava payment is overdue. Your data is safe. Pay to start again.' });
             await writeAudit(t, { actor: 'billing', action: 'billing.suspended', target: `subscription:${s.id}` });
@@ -1735,7 +1748,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
 
   return {
     plan, catalog, change, addItem, removeItem, invoices, issue, syncPlan, renewals, graceSweep, platform, settingsOf, complete, planByProviderId, lastApplied,
-    applyCharge, applyFailure, applyCancel, applyPeriod, settleProviderCancel, queueItem, applyBill, openBill, expireBill, billPassThrough, finalBill, passThroughBills, holdSends, releaseSends, financialYearOf, buyerOf, sellerOf, at,
+    applyCharge, applyFailure, applyCancel, applyPeriod, settleProviderCancel, referralDays, queueItem, applyBill, openBill, expireBill, billPassThrough, finalBill, passThroughBills, holdSends, releaseSends, financialYearOf, buyerOf, sellerOf, at,
     newRequestKey: () => crypto.randomUUID(),
   };
 }
