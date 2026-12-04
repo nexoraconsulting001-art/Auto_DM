@@ -213,7 +213,9 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
   const gate = { open: worker, waiters: [] };
   const workers = [];
   function addWorker() {
-    const drivers = createPlatform(config, { db });
+    // A worker reads the files the web server stored (an app build reads the uploaded icon), as on a deployment, where both
+    // point at one bucket or folder. The 'memory' driver is one Map per createPlatform(), so the worker uses the server's.
+    const drivers = { ...createPlatform(config, { db }), storage: webDrivers.storage };
     const queue = {
       ...drivers.queue,
       work: (name, handler, options) => drivers.queue.work(name, async (job) => {
@@ -589,8 +591,11 @@ export async function connectInstagramFlow(world, shop, nextLogin = {}) {
   // it with its API token, as the owner app does, so Meta's answer comes back to the app's scheme and the app finishes.
   const location = done.headers?.location ?? (typeof done.headers?.get === 'function' ? done.headers.get('location') : null);
   const next = location ? new URL(location, 'http://relative.invalid') : null;
-  if (next?.searchParams.get('instagram') === 'finish') {
-    await shop.call('/instagram/connect/finish', 200, { method: 'POST', body: { finishToken: next.searchParams.get('f') } }, 'Finishing the Instagram connection');
+  // How the connect ended, for a test that needs it to have worked: the finish step's outcome, or the word the callback
+  // sent back when there was nothing to finish (failed, denied...).
+  done.outcome = next?.searchParams.get('instagram') ?? null;
+  if (done.outcome === 'finish') {
+    done.outcome = (await shop.call('/instagram/connect/finish', 200, { method: 'POST', body: { finishToken: next.searchParams.get('f') } }, 'Finishing the Instagram connection')).outcome;
   }
   return done;
 }

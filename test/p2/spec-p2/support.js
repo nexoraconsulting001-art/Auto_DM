@@ -275,7 +275,9 @@ export async function openP2World({ overrides = {}, defaultTenant = '' } = {}) {
   const gate = { open: true, waiters: [], running: 0, idle: [] };
   const workers = [];
   function addWorker() {
-    const drivers = { ...createPlatform(config, { db: rawDb }), consent: consentInterface };
+    // A worker reads the files the web server stored, as on a deployment, where both point at one bucket or folder. The
+    // 'memory' driver is one Map per createPlatform(), so the worker uses the server's.
+    const drivers = { ...createPlatform(config, { db: rawDb }), storage: webDrivers.storage, consent: consentInterface };
     const queue = {
       ...drivers.queue,
       work: (name, handler, options) => drivers.queue.work(name, async (job) => {

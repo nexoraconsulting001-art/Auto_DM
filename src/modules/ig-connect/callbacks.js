@@ -54,8 +54,11 @@ export function createCallbacks({ db, repos, config, gates }) {
       log.warn('meta.deauthorize_unknown_account', { accountId: payload.user_id });
       return res.json({ success: true });
     }
+    // The removal is news about the connection as it was when Meta signed it: a reconnect after that (this callback late,
+    // slow or sent again) is a newer consent, and its token stays.
+    const issuedAt = Number.isFinite(payload.issued_at) && payload.issued_at > 0 ? new Date(payload.issued_at * 1000) : null;
     await withTenant(account.tenant_id, async () => {
-      const changed = await repos.igAccounts.loseToken(account.ig_user_id, 'token.deauthorized', { actor: 'meta:deauthorize' });
+      const changed = await repos.igAccounts.loseToken(account.ig_user_id, 'token.deauthorized', { actor: 'meta:deauthorize', issuedAt });
       if (changed) await reEvaluateGates();
     });
     res.json({ success: true });

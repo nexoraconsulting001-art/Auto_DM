@@ -417,13 +417,37 @@ test('C-08: reconnecting replaces the token and leaves no half state; an old ver
   const shop = await addShop(world);
   const before = await shop.account();
   await deauthorize(shop);
-  await connectInstagramFlow(world, shop);
+  const connected = await connectInstagramFlow(world, shop);
+  assert.equal(connected.outcome, 'connected', 'The reconnect itself worked');
   const after = await shop.account();
   assert.equal(after.status, 'active');
   assert.notEqual(after.access_token_enc, '');
   assert.notEqual(after.access_token_enc, before.access_token_enc);
   assert.ok(after.token_version > before.token_version, 'Reconnecting bumps the version, so an in-flight refresh loses its compare-and-swap');
   assert.ok(after.subscribed_fields.includes('comments'), 'Webhooks are subscribed again');
+});
+
+test('C-08: a deauthorize Meta signed before a reconnect, arriving after it, leaves the new connection; one signed after it ends it', async () => {
+  const shop = await addShop(world);
+  await deauthorize(shop);
+  // The owner connects again, and only then does a callback for a removal Meta signed a minute before arrive (late or repeated).
+  const removedAt = Math.floor(Date.now() / 1000) - 60;
+  const connected = await connectInstagramFlow(world, shop);
+  assert.equal(connected.outcome, 'connected', 'The reconnect itself worked');
+  const fresh = await shop.account();
+  const late = signedRequest({ algorithm: 'HMAC-SHA256', issued_at: removedAt, user_id: shop.igUserId }, APP_SECRET);
+  assert.equal((await world.callback('/meta/deauthorize', late)).status, 200);
+  const after = await shop.account();
+  assert.equal(after.status, 'active', 'A removal from before the reconnect ended the new connection');
+  assert.equal(after.access_token_enc, fresh.access_token_enc);
+  assert.equal(after.token_version, fresh.token_version);
+  assert.equal((await shop.events(`reason = 'token.deauthorized'`)).length, 1, 'Only the first removal is logged');
+  // A removal Meta signs after the reconnect is about the new connection, and ends it.
+  const now = signedRequest({ algorithm: 'HMAC-SHA256', issued_at: Math.floor(Date.now() / 1000), user_id: shop.igUserId }, APP_SECRET);
+  assert.equal((await world.callback('/meta/deauthorize', now)).status, 200);
+  const ended = await shop.account();
+  assert.equal(ended.access_token_enc, '');
+  assert.equal(ended.status, 'deauthorized');
 });
 
 test('C-08: someone else\'s Instagram account can\'t be connected over this business\'s connection', async () => {

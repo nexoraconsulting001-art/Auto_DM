@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { MediaUploaded } from '../../../src/contracts/api/index.js';
 import { at, bearer, ok, refused, secondBusiness, withApp } from './support.js';
 
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// A real 1x1 PNG: the upload checks the bytes are an image, not only the type the browser names.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const upload = (app, token, blob = new Blob([PNG], { type: 'image/png' }), name = 'a.png') => {
   const form = new FormData();
   form.append('file', blob, name);

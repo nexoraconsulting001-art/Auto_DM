@@ -117,12 +117,16 @@ export function igAccountsRepo(db, { secrets }) {
     [tenantId(), igUserId],
   );
 
-  const removeToken = (t, igUserId, status, reason, expectedVersion = null) => t.query(
+  // issuedAt: news signed at that second ends only a connection made before the end of that second. A connection made
+  // later is a consent given after it, so it stays. On a skewed clock the doubt falls on keeping a token Meta has
+  // already ended, which the next call then finds (190, reconnect needed), never on ending a working one.
+  const removeToken = (t, igUserId, status, reason, expectedVersion = null, issuedAt = null) => t.query(
     `UPDATE ig_accounts SET access_token_enc = '', status = $3, status_reason = $4, status_changed_at = now(), token_updated_at = now(),
        granted_scopes = '{}', subscribed_fields = '{}', subscribed_at = NULL, next_refresh_at = NULL
      WHERE tenant_id = $1 AND ig_user_id = $2 AND access_token_enc <> '' AND ($5::integer IS NULL OR token_version = $5::integer)
+       AND ($6::timestamptz IS NULL OR connected_at IS NULL OR connected_at < $6::timestamptz + interval '1 second')
      RETURNING token_version`,
-    [tenantId(), igUserId, status, reason, expectedVersion],
+    [tenantId(), igUserId, status, reason, expectedVersion, issuedAt],
   );
 
   /** True while any Instagram account of this business still holds a token: it is live, and its data is not the deleted account's. */
@@ -292,14 +296,16 @@ export function igAccountsRepo(db, { secrets }) {
      * token.deauthorized). The token goes, jobs wait for a reconnect, and the log and the alerts land in the same transaction.
      * False when there was no token to lose, so a repeat changes nothing and alerts nobody.
      *
-     * Pass expectedVersion when the news is about one particular token, so an old refusal can't end a newer token.
+     * Pass expectedVersion when the news is about one particular token, so an old refusal can't end a newer token. Pass
+     * issuedAt (when Meta signed the news, to the second) when it is about the connection as it was then: a connection made
+     * after it (a reconnect while Meta's callback was late, slow or repeated) is a newer consent and stays.
      */
-    async loseToken(igUserId, decision, { expectedVersion = null, actor = 'system', details = {} } = {}) {
+    async loseToken(igUserId, decision, { expectedVersion = null, issuedAt = null, actor = 'system', details = {} } = {}) {
       const loss = LOSSES[decision];
       if (!loss) throw new Error(`Unknown token loss: ${decision}`);
       const id = String(igUserId);
       return db.tx(async (t) => {
-        const [row] = await removeToken(t, id, loss.status, decision, expectedVersion);
+        const [row] = await removeToken(t, id, loss.status, decision, expectedVersion, issuedAt);
         if (!row) return false;
         const held = await holdJobs(t, id);
         const facts = { tokenVersion: row.token_version, jobsHeld: held.length, ...details };
