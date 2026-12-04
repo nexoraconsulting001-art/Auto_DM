@@ -75,14 +75,18 @@ test('S-28: the same tap twice is one refund, and a session without a fresh re-a
   await world.quiet(800);
   assert.equal(sum(await gatewayRefunds(paymentId), (r) => r.amount), 10000, 'The gateway refunded twice');
   await world.sql(`UPDATE sessions SET fresh_until = now() - interval '1 minute' WHERE tenant_id = $1`, [shop.tenantId]);
-  refused(await shop.refund(row.id, { amountPaise: 1000 }), 'A refund from a session whose re-auth ran out', [403]);
+  assert.equal(refused(await shop.refund(row.id, { amountPaise: 1000 }), 'A refund from a session whose re-auth ran out', [403]).json().code, 'reauth_required');
   await world.sql(`UPDATE sessions SET fresh_until = now() + interval '10 minutes' WHERE tenant_id = $1`, [shop.tenantId]);
   const product = await shop.item({ pricePaise: 50000 });
   const unpaid = await buyer(world, shop).order({ lines: [line(product)] });
   const unpaidRow = await shop.order(unpaid.orderNumber);
   refused(await shop.refund(unpaidRow.id, { amountPaise: 1000 }), 'Refunding an unpaid order');
   const other = await addP4Shop(world);
-  refused(await shop.as(other.token)('POST', `/orders/${row.id}/refunds`, { amountPaise: 1000, idempotencyKey: idemKey() }), 'Another business’s owner refunding this order', [401, 403, 404]);
+  // Its token on this business's own address is refused like a bad token, before any route runs (src/server.js): 401.
+  refused(await shop.as(other.token)('POST', `/orders/${row.id}/refunds`, { amountPaise: 1000, idempotencyKey: idemKey() }), 'Another business’s owner refunding this order on this address', [401]);
+  // On its own address, with its own fresh session, it reaches the refund route, and this order is not one it can see (404,
+  // as in test/p4/payments/refunds.test.js; a 403 here would be a stale session or a role refusal, not the business fence).
+  refused(await other.refund(row.id, { amountPaise: 1000 }), 'Another business’s owner refunding this order from its own address', [404]);
   assert.equal((await shop.refunds(row.id)).length, 1);
 });
 
