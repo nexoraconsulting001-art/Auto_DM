@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,7 +41,8 @@ export const ensureAppRole = (db) => db.exec(ENSURE_APP_ROLE);
  * - `url` empty: embedded Postgres (PGlite) in `dataDir`, or in memory when `dataDir` is omitted.
  *   Only for tests and quick local runs: PGlite can be open in one process at a time, so it cannot
  *   serve a web server and a worker together.
- * Returns { query(sql, params) -> rows, exec(sql), tx(fn), close(), kind, logins, platform }. Inside tx, fn receives { query, exec }.
+ * Returns { query(sql, params) -> rows, exec(sql), tx(fn), requestTx(fn), afterCommit(hook), close(), kind, logins, platform }.
+ * Inside tx, fn receives { query, exec }. requestTx: see requestTransactions() below.
  *
  * Inside withTenant() every query and transaction runs as APP_ROLE with app.tenant_id set for that transaction, so
  * row-level security holds it to the current business. `platform` is the same three calls without that fence, for
@@ -206,6 +208,7 @@ function fenced(app, owner) {
     if (twoLogins) return `SELECT set_config('app.tenant_id', '${tenant ? Number(tenant.id) : ''}', true)`;
     return tenant ? `SET LOCAL ROLE ${APP_ROLE}; SELECT set_config('app.tenant_id', '${Number(tenant.id)}', true)` : '';
   };
+  const request = requestTransactions({ app, fence, platformInside: !twoLogins });
   return {
     kind: app.kind,
     logins: twoLogins ? 2 : 1,
@@ -213,16 +216,167 @@ function fenced(app, owner) {
       await app.close();
       if (twoLogins) await owner.close();
     },
-    platform: { query: owner.query, exec: owner.exec, tx: (fn) => owner.tx(fn) },
+    requestTx: request.run,
+    afterCommit: request.afterCommit,
+    platform: {
+      query: (sql, params = []) => request.platform((t) => t.query(sql, params), () => owner.query(sql, params)),
+      exec: (sql) => request.platform((t) => t.exec(sql), () => owner.exec(sql)),
+      tx: (fn) => request.platformTx(fn, () => owner.tx(fn)),
+      afterCommit: request.afterCommit,
+    },
     query(sql, params = []) {
-      const start = fence();
-      return start ? app.tx((t) => t.query(sql, params), start) : app.query(sql, params);
+      return request.business((t) => t.query(sql, params), () => {
+        const start = fence();
+        return start ? app.tx((t) => t.query(sql, params), start) : app.query(sql, params);
+      });
     },
     exec(sql) {
-      const start = fence();
-      return start ? app.tx((t) => t.exec(sql), start) : app.exec(sql);
+      return request.business((t) => t.exec(sql), () => {
+        const start = fence();
+        return start ? app.tx((t) => t.exec(sql), start) : app.exec(sql);
+      });
     },
-    tx: (fn) => app.tx(fn, fence()),
+    tx: (fn) => request.businessTx(fn, () => app.tx(fn, fence())),
+  };
+}
+
+/** Runs the calls given to it one at a time, in the order they were made. */
+function oneAtATime() {
+  let tail = Promise.resolve();
+  return (fn) => {
+    const run = tail.then(fn);
+    tail = run.catch(() => {});
+    return run;
+  };
+}
+
+const SKIPPED = Symbol('skipped');
+
+/**
+ * A request-scoped transaction (R11-FIX-E1): requestTx(fn) runs fn with every statement made on this database handle,
+ * however deep in a module and whichever repo makes it, inside ONE transaction that commits when fn returns and rolls back
+ * when it throws. The API router uses it for a service operator's write, and the team feed for approving a draft, so the
+ * entitlement check, the route's writes and the change record commit together or not at all (api-v1/operator.js).
+ *
+ *   - Each statement made through the handle runs in a savepoint of its own: one that fails and is caught by the code that
+ *     made it (a unique violation answered as a conflict, a best-effort write) undoes only itself, as it did when it was a
+ *     transaction of its own, and the request's transaction goes on.
+ *   - db.tx() inside it is a savepoint; the statements of its fn, and those made under it, run on that savepoint.
+ *   - Statements made at once (Promise.all) take turns on the one transaction.
+ *   - With one login, db.platform inside it runs in the same transaction, stepped up from the app role for that statement
+ *     only: the built-in database has one connection, so a statement outside the transaction would wait for it forever.
+ *     With two logins the app connection can never step up, so db.platform stays on the owner's pool, outside it.
+ *   - afterCommit(hook) inside it runs hook once the transaction has committed, never when it (or the savepoint the hook
+ *     was registered in) rolled back; outside one, at once.
+ *   - Work still running after fn returned (started and not awaited) runs outside it, as it always did.
+ * Every business statement in it is for the business it was started in.
+ */
+function requestTransactions({ app, fence, platformInside }) {
+  const store = new AsyncLocalStorage();
+  const unfence = `SET LOCAL ROLE NONE; SELECT set_config('app.tenant_id', '', true)`;
+
+  /** The innermost level of a request transaction still open in this async context, or null. */
+  function open() {
+    let level = store.getStore() ?? null;
+    while (level && level.done) level = level.parent;
+    return level;
+  }
+
+  function checkTenant(level) {
+    if (Number(currentTenant()?.id) !== level.root.tenantId) throw new Error('A request transaction is for the business it was started in.');
+  }
+
+  /** Runs work(level) in the innermost open level, when its turn comes, or plain() when there is none. */
+  async function routed(work, plain) {
+    for (;;) {
+      const level = open();
+      if (!level) return plain();
+      const out = await level.turn(() => (level.done ? SKIPPED : work(level)));
+      if (out !== SKIPPED) return out;
+    }
+  }
+
+  const switchTo = (level, mode) => (mode === 'platform' ? unfence : level.root.fence);
+
+  /** Opens a savepoint as `mode` (the business, or the platform stepped up from it), runs body, and releases it or rolls it back. */
+  async function savepoint(level, mode, body) {
+    const t = level.root.t;
+    const name = `bhava_request_${level.root.next++}`;
+    await t.exec(`SAVEPOINT ${name}`);
+    try {
+      if (mode !== level.mode) await t.exec(switchTo(level, mode));
+      const result = await body(t);
+      if (mode !== level.mode) await t.exec(switchTo(level, level.mode));
+      await t.exec(`RELEASE SAVEPOINT ${name}`);
+      return result;
+    } catch (err) {
+      // Rolling back to the savepoint also puts back the role and the business the level runs as.
+      await t.exec(`ROLLBACK TO SAVEPOINT ${name}; RELEASE SAVEPOINT ${name}`);
+      throw err;
+    }
+  }
+
+  /** A transaction inside the request's: a savepoint holding fn's statements and those made under it. */
+  function nested(level, mode, fn) {
+    const child = { root: level.root, parent: level, mode, turn: oneAtATime(), done: false, hooks: [] };
+    const close = () => child.turn(() => { child.done = true; });
+    return savepoint(level, mode, async (t) => {
+      const handle = { query: (sql, params = []) => child.turn(() => t.query(sql, params)), exec: (sql) => child.turn(() => t.exec(sql)) };
+      let result;
+      try {
+        result = await store.run(child, () => fn(handle));
+      } finally {
+        await close();
+      }
+      level.hooks.push(...child.hooks);
+      return result;
+    });
+  }
+
+  async function run(fn) {
+    if (open()) return fn();
+    const tenant = currentTenant();
+    if (!tenant) throw new Error('A request transaction needs a business.');
+    const start = fence();
+    const root = { t: null, fence: start, tenantId: Number(tenant.id), next: 0, mode: 'business', parent: null, turn: oneAtATime(), done: false, hooks: [] };
+    root.root = root;
+    const result = await app.tx(async (t) => {
+      root.t = t;
+      try {
+        return await store.run(root, fn);
+      } finally {
+        // What is already waiting its turn runs in the transaction; anything later runs outside it.
+        await root.turn(() => { root.done = true; });
+      }
+    }, start);
+    for (const hook of root.hooks) {
+      try {
+        await hook();
+      } catch (err) {
+        log.warn('db.after_commit_failed', { code: err?.code ?? 'error' });
+      }
+    }
+    return result;
+  }
+
+  return {
+    run,
+    business: (work, plain) => routed((level) => {
+      checkTenant(level);
+      return savepoint(level, 'business', work);
+    }, plain),
+    businessTx: (fn, plain) => routed((level) => {
+      checkTenant(level);
+      return nested(level, 'business', fn);
+    }, plain),
+    platform: (work, plain) => (platformInside ? routed((level) => savepoint(level, 'platform', work), plain) : plain()),
+    platformTx: (fn, plain) => (platformInside ? routed((level) => nested(level, 'platform', fn), plain) : plain()),
+    afterCommit(hook) {
+      const level = open();
+      if (!level) return hook();
+      level.hooks.push(hook);
+      return undefined;
+    },
   };
 }
 

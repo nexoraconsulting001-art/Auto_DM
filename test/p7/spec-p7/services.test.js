@@ -142,6 +142,85 @@ test('F-92: a service that lapses a second ago and a write that races it never a
   assert.notEqual((await shop.getProduct(product.id)).pricePaise, 7);
 });
 
+/**
+ * Runs `hook` once, right after the app's business handle has answered the first statement `when` matches, and before
+ * the code that sent it goes on. The app and its repos hold this same handle (world.rawDb), so this is a moment inside
+ * one request. Returns how many matching statements were seen; restore() puts the handle back.
+ */
+function afterStatement(when, hook) {
+  const db = world.rawDb;
+  const real = db.query;
+  const seen = { count: 0 };
+  db.query = async (text, params = []) => {
+    const rows = await real(text, params);
+    if (when(text, params) && seen.count++ === 0) await hook();
+    return rows;
+  };
+  return Object.assign(seen, { restore: () => { db.query = real; } });
+}
+
+const isServiceLookup = (service) => (text, params) => params[1] === `service.${service}` && /tenant_features/.test(text);
+const isHeldCheck = (text) => /pg_advisory_xact_lock_shared/.test(text);
+
+test('F-92 (R11-FIX-E1): a lapse that commits after the router first checked the service, and before the write, refuses the write, and nothing is recorded', async () => {
+  const { shop, s, product } = await catalogJob();
+  // The router's first look at the service finds it running; the lapse commits right after that, before the handler.
+  const first = afterStatement(isServiceLookup('catalog_management'), () => grantService(shop, 'catalog_management', false));
+  const held = afterStatement(isHeldCheck, () => {});
+  let res;
+  try {
+    res = await s.call('PATCH', `/products/${product.id}`, { pricePaise: 61_000 });
+  } finally {
+    held.restore();
+    first.restore();
+  }
+  assert.ok(first.count >= 1, 'the lapse was made between the checks');
+  assert.ok(held.count >= 1, 'the write checked the service again, held, before writing');
+  assert.equal(res.status, 403, res.text.slice(0, 160));
+  assert.equal(res.data?.code, 'service.ended');
+  assert.equal((await shop.getProduct(product.id)).pricePaise, 49_900, 'nothing was written');
+  assert.deepEqual(await changesOf(shop), [], 'nothing was recorded');
+});
+
+test('F-92 (R11-FIX-E1): a write that checked the service first is applied and recorded, and a lapse made meanwhile waits until it has committed', async () => {
+  const { shop, s, product } = await catalogJob();
+  let reached;
+  const atHeldCheck = new Promise((resolve) => { reached = resolve; });
+  let issued;
+  const lapseIssued = new Promise((resolve) => { issued = resolve; });
+  let lapsed = false;
+  let lapsedWhileWriting = null;
+  // Inside the write's transaction, once it holds the service: the test makes the lapse (from outside the request), and
+  // the write goes on a moment later. The lapse may not commit in that moment.
+  const held = afterStatement(isHeldCheck, async () => {
+    reached();
+    await lapseIssued;
+    await pause(200);
+    lapsedWhileWriting = lapsed;
+  });
+  let lapse;
+  let res;
+  try {
+    const write = s.call('PATCH', `/products/${product.id}`, { pricePaise: 62_000 });
+    await atHeldCheck;
+    lapse = grantService(shop, 'catalog_management', false).then(() => { lapsed = true; });
+    issued();
+    res = await write;
+    await lapse;
+  } finally {
+    held.restore();
+  }
+  assert.equal(res.status, 200, res.text.slice(0, 160));
+  assert.equal(lapsedWhileWriting, false, 'the lapse committed while the write it raced was still open');
+  assert.equal((await shop.getProduct(product.id)).pricePaise, 62_000, 'the write is applied');
+  const changes = await changesOf(shop);
+  assert.deepEqual(changes.map((c) => c.state), ['applied'], 'and recorded once');
+  // The lapse holds from then on.
+  const after = await s.call('PATCH', `/products/${product.id}`, { pricePaise: 63_000 });
+  assert.ok([401, 403].includes(after.status), `a write after the lapse: ${after.status}`);
+  assert.equal((await shop.getProduct(product.id)).pricePaise, 62_000);
+});
+
 /** The sequence answers items (src/contracts/api/categories.js SequenceItem); saving takes their page ids. */
 const pageIds = (items) => items.map((i) => i.pageId);
 

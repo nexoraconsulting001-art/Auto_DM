@@ -107,7 +107,8 @@ export function teamFeedApi(ctx) {
   /**
    * Moves a change from one of `from` to `to` in one statement and answers the row as it was, or null when somebody else
    * moved it first. The claim comes before the route runs, so two undos, or an approve racing a reject, settle on one, and
-   * no route runs twice. No transaction is held open while the route runs (the route writes through its own connection).
+   * no route runs twice. An undo holds no transaction open while the route runs (the route writes through its own
+   * connection); an approve is one transaction from the claim to the record (approve()).
    */
   async function claim(id, from, set, values) {
     const [row] = await db().query(
@@ -159,30 +160,33 @@ export function teamFeedApi(ctx) {
     return toChange(after);
   }
 
-  async function approve(id, call) {
+  /**
+   * Applies a draft, in one transaction (db.requestTx) from the service check to the record (R11-FIX-E1): the service is
+   * checked with the business's entitlements held (migration 1040), so a lapse committed first refuses the approval and
+   * one made meanwhile waits until it has committed; nothing of the draft lands after the lapse. When the route refuses,
+   * everything rolls back: the claim with it, so the draft stays a draft and the refusal is the answer.
+   */
+  function approve(id, call) {
+    return db().requestTx(() => approveHeld(id, call));
+  }
+
+  async function approveHeld(id, call) {
     const { user } = call;
     const row = await findChange(id);
     if (!canMoveChange(row.state, 'approved')) throw decided();
     // A draft is applied only while the service still runs: one the seller approves after it lapsed is not applied.
-    if (!(await ctx.repos.entitlements.can(serviceFeature(row.service)))) throw new ApiError('service.ended');
+    if (!(await ctx.repos.entitlements.canHeld(serviceFeature(row.service)))) throw new ApiError('service.ended');
     const route = routes[row.route_id];
     await sellerMay(route, user);
     const claimed = await claim(id, ['draft'], `state = 'approved', decided_by = $4, decided_at = now()`, [`user:${user.id}`]);
     if (!claimed) throw decided();
     const request = row.request ?? {};
     const params = request.params ?? {};
-    let before = null;
     let after = null;
-    let output;
-    try {
-      // `before` is the thing just before it is applied now, so an undo afterwards puts back exactly that. The route runs
-      // now, as the seller: every check it makes (the Compliance Engine for an automation) judges it as it is applied.
-      before = await readThing(route.reads, { params, query: request.query, body: request.body }, call);
-      output = await runRoute(ctx, row.route_id, { params: asPath(params), query: request.query ?? {}, body: request.body ?? {}, ...call });
-    } catch (err) {
-      await release(id, row, `state = $3, decided_by = '', decided_at = NULL`);
-      throw err;
-    }
+    // `before` is the thing just before it is applied now, so an undo afterwards puts back exactly that. The route runs
+    // now, as the seller: every check it makes (the Compliance Engine for an automation) judges it as it is applied.
+    const before = await readThing(route.reads, { params, query: request.query, body: request.body }, call);
+    const output = await runRoute(ctx, row.route_id, { params: asPath(params), query: request.query ?? {}, body: request.body ?? {}, ...call });
     if (route.method !== 'DELETE') {
       const readParams = Object.keys(params).length ? params : output && typeof output === 'object' && output.id !== undefined ? { id: output.id } : {};
       after = (await readThing(route.reads, { params: readParams, query: request.query, body: request.body }, call).catch(() => null)) ?? output ?? null;
