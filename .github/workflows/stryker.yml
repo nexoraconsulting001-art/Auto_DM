@@ -1,12 +1,16 @@
 name: Mutation tests (Stryker)
 
 # Stryker mutation testing on money, sign-in, business separation and Meta compliance code. It runs only when
-# started by hand: a full run is many runner hours, too much for every push.
+# started by hand: a full run is a few hundred runner hours (`node tools/stryker/parts.mjs check` estimates it), far
+# too much for every push.
 #   gh workflow run stryker.yml --ref bhava/build                       every part
 #   gh workflow run stryker.yml --ref bhava/build -f parts=money,meta-ig-tokens
-# Then `node tools/stryker-results.mjs <sha>` downloads every part's report and writes the summary.
+#   gh workflow run stryker.yml --ref bhava/build -f parts=meta-gates-07of27     one shard again
+# Then `node tools/stryker-results.mjs <sha>` downloads every shard's report and writes the summary.
 #
-# The parts (what each mutates and which tests it runs) live in tools/stryker/parts.mjs; the Stryker settings in
+# The parts (what each mutates and which tests it runs) live in tools/stryker/parts.mjs, which also cuts each part into
+# shards, one job each, sized from the part's mutant count and test time to finish well inside the job's time limit;
+# the Stryker settings in
 # tools/stryker/stryker.config.mjs. Stryker is installed here at a pinned version, in a folder of its own, so it is
 # never part of the project's install. Tests use the built-in database and the net guard, as `npm test` does; no
 # secrets are used and nothing is reached outside the runner except the npm registry.
@@ -14,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       parts:
-        description: 'Areas (money, auth, tenancy, meta) or part ids, comma separated. Empty runs every part.'
+        description: 'Areas (money, auth, tenancy, meta), part ids or shard ids, comma separated. Empty runs every part.'
         required: false
         default: ''
       incremental:
@@ -35,19 +39,28 @@ env:
 
 jobs:
   plan:
-    name: Stryker parts
+    # Not "Stryker <name>": tools/stryker-results.mjs takes those jobs for shards.
+    name: Plan the Stryker shards
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - name: Every part's source files and tests exist; the parts asked for
+      # Only to count each part's mutants, the same way the Stryker run will.
+      - name: Install Stryker's instrumenter ${{ env.STRYKER_VERSION }}, outside the project
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir stryker && cd stryker
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund --save-exact "@stryker-mutator/instrumenter@${STRYKER_VERSION}"
+      - name: Every part's source files and tests exist; its shards; the parts asked for
         id: plan
         env:
           PARTS: ${{ inputs.parts }}
+          STRYKER_HOME: ${{ runner.temp }}/stryker
         run: |
           node tools/stryker/parts.mjs check "$PARTS"
           node tools/stryker/parts.mjs matrix "$PARTS"
@@ -56,9 +69,12 @@ jobs:
     name: Stryker ${{ matrix.part }}
     needs: plan
     runs-on: ubuntu-24.04
+    # Every shard is planned to take at most 240 minutes; Stryker itself is stopped at 325 (see its step).
     timeout-minutes: 350
     strategy:
       fail-fast: false
+      # A full run is over a hundred jobs; leave the account's other workflows (CI on every push) runners to start on.
+      max-parallel: 12
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
@@ -78,25 +94,51 @@ jobs:
           npm install --no-audit --no-fund --save-exact \
             "@stryker-mutator/core@${STRYKER_VERSION}" "@stryker-mutator/tap-runner@${STRYKER_VERSION}"
           ./node_modules/.bin/stryker --version
-      - name: Previous results of this part (incremental mode)
+      # "--" ends the shard id in the key, so one shard's prefix never matches another's (money-usage, money-usage-2of3).
+      - name: Previous results of this shard (incremental mode)
         if: ${{ inputs.incremental }}
         uses: actions/cache/restore@v4
         with:
           path: reports/stryker-incremental/${{ matrix.part }}.json
-          key: stryker-${{ matrix.part }}-${{ github.sha }}
-          restore-keys: stryker-${{ matrix.part }}-
-      - name: Stryker on ${{ matrix.part }} (${{ matrix.tests }} test files)
+          key: stryker-${{ matrix.part }}--${{ github.sha }}
+          restore-keys: stryker-${{ matrix.part }}--
+      - name: Stryker on ${{ matrix.part }} (${{ matrix.tests }} test files, planned ${{ matrix.minutes }} min)
         env:
           NODE_ENV: test
-          STRYKER_PART: ${{ matrix.part }}
+          STRYKER_PART: ${{ matrix.base }}
+          STRYKER_SHARD: ${{ matrix.part }}
+          STRYKER_MUTATE: ${{ matrix.mutate }}
           STRYKER_INCREMENTAL: ${{ inputs.incremental && '1' || '0' }}
-        run: '"$RUNNER_TEMP/stryker/node_modules/.bin/stryker" run tools/stryker/stryker.config.mjs'
-      - name: Save this part's results for the next run
-        if: ${{ success() && inputs.incremental }}
+        # Memory: a mutant can make a test allocate without end, and four test processes doing that can fill the runner
+        # until it stops answering ("lost communication", "received a shutdown signal"): the part ends with no
+        # report. So Stryker and everything it starts run in a cgroup that leaves the runner 2 GiB and may not swap;
+        # at the limit the kernel ends a test process (tools/stryker/test-process.mjs makes those the first choice),
+        # Stryker records that mutant's run as failed and goes on. nice keeps the runner's own processes responsive.
+        # Time: should a shard run past its plan, Stryker gets SIGINT at 325 minutes, before the job's limit ends it with
+        # nothing kept: it then writes what it finished to its incremental file, the next step caches that, and the
+        # next run of this commit tests only the rest.
+        run: |
+          grep -qw memory /sys/fs/cgroup/cgroup.subtree_control || { echo "::error::No cgroup v2 memory controller on this runner"; exit 1; }
+          cg=/sys/fs/cgroup/stryker
+          sudo mkdir -p "$cg"
+          total_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+          echo $(( (total_kb - 2 * 1024 * 1024) * 1024 )) | sudo tee "$cg/memory.max" > /dev/null
+          if [ -e "$cg/memory.swap.max" ]; then echo 0 | sudo tee "$cg/memory.swap.max" > /dev/null; fi
+          echo $$ | sudo tee "$cg/cgroup.procs" > /dev/null
+          echo "Stryker runs with $(( $(cat "$cg/memory.max") / 1024 / 1024 )) MiB of the runner's $(( total_kb / 1024 )) MiB"
+          status=0
+          timeout --signal=INT --kill-after=5m 325m nice -n 5 "$RUNNER_TEMP/stryker/node_modules/.bin/stryker" run tools/stryker/stryker.config.mjs || status=$?
+          if [ "$status" = 124 ]; then
+            echo "::error::Stryker stopped at its 325-minute limit (planned ${{ matrix.minutes }} min). Its finished mutants are cached; start this shard again to test the rest, and raise SIZING.mutantFactor in tools/stryker/parts.mjs."
+          fi
+          exit "$status"
+      # Also after a failure: a stopped or interrupted Stryker writes the mutants it finished (a partial incremental file).
+      - name: Save this shard's results for the next run
+        if: ${{ always() && inputs.incremental && hashFiles(format('reports/stryker-incremental/{0}.json', matrix.part)) != '' }}
         uses: actions/cache/save@v4
         with:
           path: reports/stryker-incremental/${{ matrix.part }}.json
-          key: stryker-${{ matrix.part }}-${{ github.sha }}-${{ github.run_id }}
+          key: stryker-${{ matrix.part }}--${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
       # tools/stryker-results.mjs reads the JSON; the HTML is for a person. Source and mutant text only, no environment.
       - name: Upload the report
         if: ${{ always() }}
