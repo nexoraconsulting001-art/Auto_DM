@@ -10,7 +10,9 @@
  *
  * Point FCM_BASE_URL at sim.url and APNS_BASE_URL at sim.apnsUrl. sim.fcmCredentials() and sim.apnsCredentials() give
  * a service account and a .p8 key this simulator accepts: every start makes new ones, and nothing else is accepted, so
- * a wrong key, key id, team or topic is refused the way the real services refuse it.
+ * a wrong key, key id, team or topic is refused the way the real services refuse it. One simulator stands for several
+ * accounts: fcmCredentials({ project }) and apnsCredentials({ topic }) also issue them for another Firebase project or bundle
+ * id (each business's own app), and an access token works only for the project its service account belongs to.
  *
  * Controls (under /__sim on sim.url), beside the shared ones in base.mjs (the clock, calls, and faults on the FCM side):
  *   GET  /received                       every payload received on either wire, oldest first, refused ones included:
@@ -52,7 +54,10 @@ export function createPush({ project = 'sim-bhava-owner', topic = 'app.sim.bhava
   let received = [];
   let tokens = new Map();
   let behaviours = [];
-  let accessTokens = new Set();
+  // Access token -> the project of the service account it was made from.
+  let accessTokens = new Map();
+  const projects = new Set([project]);
+  const topics = new Set([topic]);
   let seq = 0;
   let behaviourSeq = 0;
   let fcmKeys = null;
@@ -63,7 +68,7 @@ export function createPush({ project = 'sim-bhava-owner', topic = 'app.sim.bhava
   function newCredentials() {
     fcmKeys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
     apnsKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-    accessTokens = new Set();
+    accessTokens = new Map();
   }
   newCredentials();
 
@@ -101,11 +106,12 @@ export function createPush({ project = 'sim-bhava-owner', topic = 'app.sim.bhava
         const jwt = decodeJwt(req.body?.assertion);
         if (req.body?.grant_type !== 'urn:ietf:params:oauth:grant-type:jwt-bearer' || !jwt) throw new SimError(400, { error: 'invalid_request' });
         const now = Math.floor(Date.now() / 1000);
-        const good = jwt.head.alg === 'RS256' && jwt.claims.iss === serviceAccountEmail() && jwt.claims.aud === `${sim.url}/token` && jwt.claims.exp > now
+        const owner = [...projects].find((p) => jwt.claims.iss === serviceAccountEmail(p));
+        const good = owner && jwt.head.alg === 'RS256' && jwt.claims.aud === `${sim.url}/token` && jwt.claims.exp > now
           && String(jwt.claims.scope ?? '').includes('firebase.messaging') && crypto.verify('RSA-SHA256', Buffer.from(jwt.signed), fcmKeys.publicKey, jwt.signature);
         if (!good) throw new SimError(400, { error: 'invalid_grant', error_description: 'Invalid JWT signature.' });
         const accessToken = `ya29.sim-${crypto.randomBytes(12).toString('hex')}`;
-        accessTokens.add(accessToken);
+        accessTokens.set(accessToken, owner);
         return { access_token: accessToken, expires_in: 3600, token_type: 'Bearer' };
       });
 
@@ -122,7 +128,7 @@ export function createPush({ project = 'sim-bhava-owner', topic = 'app.sim.bhava
         };
         const bearer = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
         if (!accessTokens.has(bearer)) refuse('unauthenticated', fcmError(401, 'UNAUTHENTICATED', 'Request had invalid authentication credentials.'));
-        if (req.params.project !== project) refuse('wrong_project', fcmError(403, 'SENDER_ID_MISMATCH', 'The sender is not allowed to send to this token.'));
+        if (req.params.project !== accessTokens.get(bearer)) refuse('wrong_project', fcmError(403, 'SENDER_ID_MISMATCH', 'The sender is not allowed to send to this token.'));
         if (typeof message.token !== 'string' || !message.token || Object.values(message.data ?? {}).some((value) => typeof value !== 'string')) {
           refuse('invalid', fcmError(400, 'INVALID_ARGUMENT', 'The registration token is not valid, or data holds a value that is not a string.'));
         }
@@ -141,7 +147,7 @@ export function createPush({ project = 'sim-bhava-owner', topic = 'app.sim.bhava
         const state = tokens.get(message.token);
         if (state === 'unregistered') refuse('unregistered', fcmError(404, 'UNREGISTERED', 'Requested entity was not found.'));
         if (state === 'invalid') refuse('invalid', fcmError(400, 'INVALID_ARGUMENT', 'The registration token is not a valid FCM registration token.'));
-        return { name: `projects/${project}/messages/sim${entry.seq}` };
+        return { name: `projects/${req.params.project}/messages/sim${entry.seq}` };
       });
     },
     controls: (on) => {
@@ -168,7 +174,7 @@ export function createPush({ project = 'sim-bhava-owner', topic = 'app.sim.bhava
     },
   });
 
-  const serviceAccountEmail = () => `firebase-adminsdk@${project}.iam.gserviceaccount.com`;
+  const serviceAccountEmail = (p = project) => `firebase-adminsdk@${p}.iam.gserviceaccount.com`;
 
   // ---- APNs: HTTP/2, the same token states and behaviours ----
 
@@ -185,7 +191,7 @@ export function createPush({ project = 'sim-bhava-owner', topic = 'app.sim.bhava
     if (jwt.head.alg !== 'ES256' || jwt.head.kid !== keyId || jwt.claims.iss !== teamId || !signed) return [403, 'InvalidProviderToken'];
     if (!(age >= -60 && age <= 3600)) return [403, 'ExpiredProviderToken'];
     if (!headers['apns-topic']) return [400, 'MissingTopic'];
-    if (headers['apns-topic'] !== topic) return [400, 'DeviceTokenNotForTopic'];
+    if (!topics.has(headers['apns-topic'])) return [400, 'DeviceTokenNotForTopic'];
     if (headers['apns-push-type'] !== 'alert') return [400, 'InvalidPushType'];
     return null;
   }
@@ -282,13 +288,20 @@ export function createPush({ project = 'sim-bhava-owner', topic = 'app.sim.bhava
       }
       await close();
     },
-    /** A service account this simulator accepts, as FCM_SERVICE_ACCOUNT takes it, and the project to send to. */
-    fcmCredentials: () => ({
-      projectId: project,
-      serviceAccount: JSON.stringify({ type: 'service_account', project_id: project, client_email: serviceAccountEmail(), private_key: fcmKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }), token_uri: `${sim.url}/token` }),
-    }),
-    /** The .p8 key, key id, team and topic this simulator accepts. */
-    apnsCredentials: () => ({ keyId, teamId, topic, key: apnsKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }) }),
+    /** A service account this simulator accepts, as FCM_SERVICE_ACCOUNT takes it, and the project to send to (`project`: another one). */
+    fcmCredentials: ({ project: own = project } = {}) => {
+      if (!/^[a-z][a-z0-9-]{3,79}$/.test(own)) throw new Error(`not a Firebase project id: ${own}`);
+      projects.add(own);
+      return {
+        projectId: own,
+        serviceAccount: JSON.stringify({ type: 'service_account', project_id: own, client_email: serviceAccountEmail(own), private_key: fcmKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }), token_uri: `${sim.url}/token` }),
+      };
+    },
+    /** The .p8 key, key id, team and topic this simulator accepts (`topic`: another app's bundle id). */
+    apnsCredentials: ({ topic: own = topic } = {}) => {
+      topics.add(own);
+      return { keyId, teamId, topic: own, key: apnsKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+    },
     /** Every payload received, refused ones included. */
     received: async () => (await sim.get('/received')).received,
   });

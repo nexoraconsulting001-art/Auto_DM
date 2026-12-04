@@ -263,6 +263,11 @@ export function createShopperPush(ctx) {
     const notice = await noticeVersion();
     const saved = await db.tx(async (t) => {
       const row = await ensureDevice(t, s, notice);
+      // A toggle turns on only on an install that holds the system permission (the app registers it first): one that was
+      // never asked, or was denied, cannot be opted in to anything. Turning toggles off is always allowed.
+      if (Object.keys(TOGGLE_KEYS).some((key) => body[key] === true) && !HOLDS_TOKEN.includes(row.permission)) {
+        throw new ApiError('conflict', 'Allow notifications for this app first, then turn this on.');
+      }
       const changes = [];
       for (const [key, toggle] of Object.entries(TOGGLE_KEYS)) {
         if (body[key] === undefined || body[key] === onOf(row, toggle)) continue;
@@ -581,7 +586,6 @@ export function createShopperPush(ctx) {
     switch (campaign.block_reason) {
       case 'weekly_cap': return new ApiError('conflict', CAP_MESSAGE);
       case 'no_credentials': return new ApiError('conflict', NO_CREDENTIALS_MESSAGE);
-      case 'no_audience': return new ApiError('conflict', NO_AUDIENCE_MESSAGE);
       default: return wordingError(shopperPushProblem(offerMessage(campaign)), offerMessage(campaign));
     }
   }
@@ -622,7 +626,7 @@ export function createShopperPush(ctx) {
       // The same request again: the first answer again, and nothing sent twice.
       const [known] = await db.query('SELECT id FROM push_campaigns WHERE tenant_id = $1 AND request_key = $2', [tid(), body.requestKey]);
       const existing = await campaignRow(known.id);
-      if (existing.status === 'blocked') throw refusalFor(existing);
+      if (existing.status === 'blocked' && existing.block_reason !== 'no_audience') throw refusalFor(existing);
       return campaignView(existing);
     }
     const campaign = await campaignRow(created.id);
@@ -641,10 +645,9 @@ export function createShopperPush(ctx) {
       [tid(), platforms],
     );
     const result = await claimAll(devices, { kind: 'offer', sourceKind: 'campaign', sourceId: String(campaign.id), toggle: 'offers', platforms, week: weekStart(sendAfter ?? now) });
-    if (!result.devices) {
-      await block(campaign.id, 'no_audience');
-      throw new ApiError('conflict', NO_AUDIENCE_MESSAGE);
-    }
+    // Nobody has Offers on (or the last one just turned it off): the offer is taken and kept, sent to no one, with the reason
+    // for the seller (P-48). Not a refusal: the seller did nothing wrong, and whether anyone opted in is a shopper's choice.
+    if (!result.devices) return campaignView(await block(campaign.id, 'no_audience'));
     if (!result.claimed) {
       await block(campaign.id, 'weekly_cap', { audience: result.devices, capped: result.capped });
       throw new ApiError('conflict', CAP_MESSAGE);
