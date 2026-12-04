@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -13,8 +12,7 @@ import { DEFAULT_GRAPH_VERSION, META_HOSTS } from '../../adapters/meta/index.js'
 import { createMetaHttp } from '../../adapters/meta/http.js';
 import { RAZORPAY_HOST } from '../../adapters/razorpay/index.js';
 import { SHIPROCKET_HOST } from '../../adapters/shiprocket/index.js';
-import { GOOGLE_TOKEN_URL, readServiceAccount } from '../../adapters/push/fcm.js';
-import { readApnsKey } from '../../adapters/push/apns.js';
+import { PUSH_TOKEN_URL, checkApnsKey, fcmAssertion, readFcmAccount } from '../notifications/push-check.js';
 import { EAS_ORIGIN } from '../../adapters/eas/index.js';
 import { WEBHOOK_FIELDS } from '../ig-connect/rules.js';
 import { createSecretRotation } from '../secret-rotation/index.js';
@@ -101,14 +99,6 @@ function certificateDays(host, { timeoutMs, port = 443 }) {
     socket.on('timeout', () => done(null));
     socket.on('error', () => done(null));
   });
-}
-
-function fcmAssertion(account, now = Date.now()) {
-  const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
-  const iat = Math.floor(now / 1000);
-  const unsigned = `${b64({ alg: 'RS256', typ: 'JWT' })}.${b64({ iss: account.clientEmail, scope: 'https://www.googleapis.com/auth/firebase.messaging', aud: GOOGLE_TOKEN_URL, iat, exp: iat + 600 })}`;
-  const signature = crypto.createSign('RSA-SHA256').update(unsigned).sign(account.privateKey).toString('base64url');
-  return `${unsigned}.${signature}`;
 }
 
 async function prometheusAny(p, query) {
@@ -297,12 +287,12 @@ export const PROBES = Object.freeze({
     async run(p) {
       let account;
       try {
-        account = readServiceAccount(p.value('FCM_SERVICE_ACCOUNT'));
+        account = readFcmAccount(p.value('FCM_SERVICE_ACCOUNT'));
       } catch {
         return missing('unreadable');
       }
       try {
-        const url = new URL(p.bases.googleToken ?? GOOGLE_TOKEN_URL);
+        const url = new URL(p.bases.googleToken ?? PUSH_TOKEN_URL);
         const { body } = await http(p, 'fcm', url.origin, (b) => b?.error ?? '')('POST', url.pathname, { form: { grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: fcmAssertion(account) } });
         return body?.access_token ? ok() : unknown();
       } catch (err) {
@@ -315,7 +305,7 @@ export const PROBES = Object.freeze({
     async run(p) {
       if (lower(p.value('APNS_ENV')) !== 'production') return missing('testValue');
       try {
-        readApnsKey(p.value('APNS_KEY'));
+        checkApnsKey(p.value('APNS_KEY'));
       } catch {
         return missing('unreadable');
       }

@@ -125,12 +125,15 @@ export async function addAppShop(world, { platforms = ['android'], config = {}, 
   return shop;
 }
 
-/** Gives the shop's brand its own push credentials (the shop's console, as the owner would). */
+/**
+ * Gives the shop's brand its own push credentials (the shop's console, as the owner would): a Firebase project and an iOS
+ * bundle id of its own, as a seller's are, not the simulator's default account (which stands for the platform's own owner app).
+ */
 export async function pushCredentialsOn(world, shop, { android = true, ios = false } = {}) {
   const body = {};
-  if (android) body.fcm = { serviceAccount: world.push.fcmCredentials().serviceAccount };
+  if (android) body.fcm = { serviceAccount: world.push.fcmCredentials({ project: `shop-${shop.tenantId}-app` }).serviceAccount };
   if (ios) {
-    const apns = world.push.apnsCredentials();
+    const apns = world.push.apnsCredentials({ topic: `in.example.shop${shop.tenantId}` });
     body.apns = { keyId: apns.keyId, teamId: apns.teamId, key: apns.key, env: 'sandbox' };
     await shop.appSet({ ios_bundle_id: apns.topic, apple_team_id: apns.teamId });
   }
@@ -235,11 +238,11 @@ export function assertNoPlatformName(res, what) {
 
 /** The status of a refusal that must not have changed anything. */
 export function refusedStatus(res, what, statuses = [400, 401, 403, 404, 409, 422, 426]) {
-  assert.ok(statuses.includes(res.status), `${what}: expected a refusal (${statuses.join(', ')}), got ${res.status}: ${res.text.slice(0, 200)}`);
+  assert.ok(statuses.includes(res.status), `${what}: expected a refusal (${statuses.join(', ')}), got ${res.status}: ${String(res.text ?? '').slice(0, 200)}`);
 }
 
 export function accepted(res, what) {
-  assert.ok(res.status >= 200 && res.status < 300, `${what}: expected success, got ${res.status}: ${res.text.slice(0, 300)}`);
+  assert.ok(res.status >= 200 && res.status < 300, `${what}: expected success, got ${res.status}: ${String(res.text ?? '').slice(0, 300)}`);
   return res;
 }
 

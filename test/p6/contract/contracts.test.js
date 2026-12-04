@@ -127,26 +127,34 @@ test('every Phase 6 route has exactly one module: seller, buyer and console', ()
   }
 });
 
-test('a running app answers 501 for a route of each Phase 6 module, and 404 for both well-known files', async () => {
+test('a running app answers a route of each Phase 6 module as built: a plan without the app is the router\'s plan refusal, and 404 for both well-known files', async () => {
   const app = await startApp();
   try {
     const { token } = await (await fetch(`${app.base}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(OWNER) })).json();
-    for (const [pathname, owner] of [['/app-publishing', 'app-config'], ['/app-publishing/builds', 'app-builds'], ['/app-publishing/submissions', 'app-submissions'], ['/app-listing/android', 'store-listings'], ['/store-access', 'store-access'], ['/push-campaigns', 'shopper-push']]) {
+    // The test business's plan has no app: every module's route is the router's plan refusal (403 plan.feature_off, the plan
+    // decision of 2026-11-26), never a module's own wording, a 501 or a 404.
+    for (const [pathname, owner] of [['/app-publishing', 'app-config'], ['/app-publishing/builds', 'app-builds'], ['/app-publishing/submissions', 'app-submissions'], ['/app-listing/android', 'store-listings'], ['/store-access', 'store-access'], ['/push-campaigns', 'shopper-push'], ['/push-credentials', 'shopper-push']]) {
       const res = await fetch(`${app.base}/api/v1${pathname}`, { headers: { authorization: `Bearer ${token}` } });
-      assert.deepEqual([res.status, (await res.json()).code], [501, 'not_implemented'], `${owner}: ${pathname}`);
+      const body = await res.json();
+      assert.deepEqual([res.status, body.code, body.reason], [403, 'plan.feature_off', 'plan'], `${owner}: ${pathname}`);
+      assert.equal(apps.namesPlatform(JSON.stringify(body)), false, pathname);
     }
+    // With the app on the plan, :id is a platform.
+    await app.db.platform.query(`INSERT INTO tenant_features (tenant_id, feature, enabled, limit_value) VALUES ($1, 'app.android', true, NULL) ON CONFLICT (tenant_id, feature) DO UPDATE SET enabled = true`, [app.tenant.id]);
+    assert.equal((await fetch(`${app.base}/api/v1/app-listing/android`, { headers: { authorization: `Bearer ${token}` } })).status, 200, 'With the app on the plan the listing answers');
     assert.equal((await fetch(`${app.base}/api/v1/app-listing/web`, { headers: { authorization: `Bearer ${token}` } })).status, 404, ':id is a platform');
 
-    for (const [method, pathname] of [['GET', '/api/store/app/bootstrap'], ['POST', '/api/store/app/session'], ['GET', '/api/store/app/push/prefs'], ['POST', '/api/store/app/health']]) {
+    // The app's routes, called without the app's headers or session: nothing is served, nothing is cached, no platform name.
+    for (const [method, pathname, status] of [['GET', '/api/store/app/bootstrap', 404], ['POST', '/api/store/app/session', 404], ['GET', '/api/store/app/push/prefs', 401], ['POST', '/api/store/app/health', 404]]) {
       const res = await fetch(`${app.base}${pathname}`, { method, headers: { 'content-type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) });
-      assert.equal(res.status, 501, pathname);
+      assert.equal(res.status, status, pathname);
       assert.equal(res.headers.get('cache-control'), 'no-store', pathname);
-      const body = await res.json();
-      assert.equal(body.code, 'not_implemented', pathname);
-      assert.equal(apps.namesPlatform(JSON.stringify(body)), false);
+      assert.equal(apps.namesPlatform(await res.text()), false, pathname);
     }
+    // A business with no app configured has no Google sign-in for one.
     const google = await fetch(`${app.base}/auth/app/google`, { redirect: 'manual' });
-    assert.equal(google.status, 501);
+    assert.equal(google.status, 404);
+    assert.equal(google.headers.get('cache-control'), 'no-store');
     for (const pathname of ['/.well-known/assetlinks.json', '/.well-known/apple-app-site-association']) {
       const res = await fetch(`${app.base}${pathname}`, { redirect: 'manual' });
       assert.equal(res.status, 404, pathname);
@@ -159,9 +167,12 @@ test('a running app answers 501 for a route of each Phase 6 module, and 404 for 
     const { csrf } = await signedIn.json();
     const cookie = signedIn.headers.get('set-cookie').split(';')[0];
     assert.equal((await onConsole('/ota-releases')).status, 401, 'behind requirePlatformRole');
-    for (const [method, pathname, owner] of [['GET', '/app-build-batches', 'app-builds'], ['PUT', `/tenants/${app.tenant.id}/app-minimum`, 'app-config'], ['GET', '/app-submissions', 'app-submissions'], ['GET', '/ota-releases', 'ota']]) {
+    // Signed in, each module answers as built: the lists open, and an empty minimum-version save is refused as invalid.
+    for (const [method, pathname, owner, status] of [['GET', '/app-build-batches', 'app-builds', 200], ['PUT', `/tenants/${app.tenant.id}/app-minimum`, 'app-config', 400], ['GET', '/app-submissions', 'app-submissions', 200], ['GET', '/ota-releases', 'ota', 200]]) {
       const res = await onConsole(pathname, { method, headers: { cookie, 'x-csrf-token': csrf }, ...(method === 'PUT' ? { body: '{}' } : {}) });
-      assert.deepEqual([res.status, (await res.json()).code], [501, 'not_implemented'], `${owner}: ${method} ${pathname}`);
+      const text = await res.text();
+      assert.equal(res.status, status, `${owner}: ${method} ${pathname} answered ${res.status}: ${text.slice(0, 200)}`);
+      assert.equal(apps.namesPlatform(text), false, `${owner}: ${method} ${pathname}`);
     }
   } finally {
     app.close();

@@ -253,7 +253,11 @@ test('P-49: many offers sent at once to one shopper never deliver more than the 
   assert.equal((await received(token)).length, SHOPPER_PUSH_RULES.weeklyCap, 'More offers were delivered than the weekly cap');
   const sentRows = (await shop.pushLog()).filter((r) => r.kind === 'offer' && r.status === 'sent');
   assert.equal(sentRows.length, SHOPPER_PUSH_RULES.weeklyCap);
-  assert.ok(sentRows.every((r) => r.week_start && /^\d{4}-\d{2}-\d{2}$/.test(String(r.week_start).slice(0, 10))));
+  // week_start is a date column, which both drivers hand back as a JS Date: read Postgres's own text of it.
+  const weeks = await shop.sql(`SELECT week_start::text AS week FROM shopper_push_log WHERE tenant_id = $1 AND kind = 'offer' AND status = 'sent'`, [shop.tenantId]);
+  assert.equal(weeks.length, SHOPPER_PUSH_RULES.weeklyCap);
+  assert.ok(weeks.every((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.week)), `week_start: ${weeks.map((r) => r.week)}`);
+  assert.ok(weeks.every((r) => r.week === apps.weekStart(new Date())), 'week_start is not this week\'s Monday in India time');
 });
 
 test('P-49: order updates are never capped', async (t) => {
@@ -278,6 +282,10 @@ test('P-62: a new reel added to a category sends one push to shoppers who opted 
   accepted(await offersOnly.app.setPrefs({ offers: true }, 'settings'));
   const page = await shop.page({ productIds: [products[0].id], caption: 'Fresh arrivals' });
   await shop.addToCategory(category.id, page.id);
+  // A reel waits mergeMs (SHOPPER_PUSH_RULES) after it joins a category, so reels added together make one push: that minute
+  // passes here by making the event older, not by waiting.
+  const pastMerge = () => world.shift(SHOPPER_PUSH_RULES.mergeMs + 1000, ['shopper_push_events']);
+  await pastMerge();
   const push = await world.waitFor(async () => (await received(yes.token))[0], 25_000, 150);
   assert.ok(push, 'No new-reel push arrived');
   assertPushClean(push, 'The new-reel push');
@@ -293,6 +301,9 @@ test('P-62: a new reel added to a category sends one push to shoppers who opted 
   const otherCategory = await other.shop.category('Elsewhere');
   const otherPage = await other.shop.page({ productIds: [other.products[0].id] });
   await other.shop.addToCategory(otherCategory.id, otherPage.id);
+  await pastMerge();
+  // Until the other business's event has been handled, a missing push here would prove nothing.
+  assert.ok(await world.waitFor(async () => (await other.shop.sql('SELECT processed_at FROM shopper_push_events WHERE tenant_id = $1 AND category_id = $2', [other.shop.tenantId, otherCategory.id]))[0]?.processed_at, 25_000, 150), 'The other business\'s reel was never handled');
   await sleep(1200);
   await world.tick();
   assert.equal((await received(yes.token)).length, 1, 'Another business\'s reel reached this business\'s shopper');

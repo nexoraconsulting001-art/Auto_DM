@@ -74,7 +74,9 @@ test('once tools/parity-pending.json is pruned of what is now mapped, the parity
   // The pickers of coupons and return rules, and the API keys page, which the console keeps with its reports.
   const borrowed = ['products.list', 'categories.list', 'console:/settings/api-keys'];
   assert.deepEqual(stale.filter((id) => !(GROUPS.includes(id.split('.')[0]) || areaPages.has(id) || borrowed.includes(id))), [], 'this track maps only its own areas');
-  assert.ok(stale.length > 100, `${stale.length} ids to prune`);
+  // The release pruned them (d139a4b): the pending file is empty for good, so nothing this track maps is left in it.
+  assert.deepEqual(stale, [], `${stale.length} ids still to prune`);
+  assert.deepEqual([pending.routes, pending.pages], [[], []], 'tools/parity-pending.json is empty for good');
 });
 
 // ---- the code itself ----

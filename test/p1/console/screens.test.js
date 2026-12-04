@@ -55,9 +55,12 @@ test('anything only a manager may do is only offered to one', () => {
     'automations/TestingPanels.jsx': ['canManage = allowed(MANAGERS)', '{canManage && <AddTester'],
   };
   for (const [file, marks] of Object.entries(managerOnly)) for (const mark of marks) assert.ok(source(file).includes(mark), `${file}: ${mark}`);
-  for (const id of ['instagram.connect', 'instagram.disconnect', 'compliance.pause', 'compliance.resume', 'compliance.updateSettings', 'compliance.discardHeld', 'compliance.slowModeOverride', 'compliance.addWord', 'compliance.removeWord', 'testers.createCode', 'testers.remove']) {
+  for (const id of ['instagram.connect', 'instagram.disconnect', 'compliance.pause', 'compliance.resume', 'compliance.updateSettings', 'compliance.discardHeld', 'compliance.addWord', 'compliance.removeWord', 'testers.createCode', 'testers.remove']) {
     assert.deepEqual([...routes[id].access.roles], ['owner', 'manager'], id);
   }
+  // Overriding slow mode is the owner's alone (PRD 5.11, F-48), and the page offers it to the owner only.
+  assert.deepEqual([...routes['compliance.slowModeOverride'].access.roles], ['owner'], 'compliance.slowModeOverride');
+  assert.ok(source('compliance/CompliancePage.jsx').includes("session.user.role === 'owner'"), 'compliance/CompliancePage.jsx: the override is offered to the owner only');
 });
 
 test('every page says when it is loading, when it failed, and when there is nothing', () => {

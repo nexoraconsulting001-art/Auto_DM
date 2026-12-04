@@ -9,10 +9,10 @@ import {
 
 const world = useP6World();
 
-async function linkShop(options = {}) {
+async function linkShop({ caption = 'Brunch edit', ...options } = {}) {
   const shop = await addAppShop(world, options);
   const products = await stockedProducts(shop, 2);
-  const page = await shop.page({ productIds: products.map((p) => p.id), caption: 'Brunch edit' });
+  const page = await shop.page({ productIds: products.map((p) => p.id), caption });
   return { shop, products, page };
 }
 
@@ -115,7 +115,9 @@ test('P-50: the DM link is a direct link on the business\'s own host that the ap
   assert.ok(landing.media.url);
   assertNoPlatformName({ text: JSON.stringify(landing), headers: {} }, 'The landing');
   // A reel of another business, a reel that is off, and a slug that is nothing: 404, so the app opens home.
-  const other = await linkShop();
+  // Its own caption, so its own slug: with the same caption the slug is also one of this business's reels, which must open.
+  const other = await linkShop({ caption: 'Mitti market' });
+  assert.notEqual(other.page.slug, page.slug, 'The other business\'s reel has a slug this business also has');
   assert.equal((await app.get(`/api/store/app/landing/${other.page.slug}`)).status, 404, 'Another business\'s reel');
   assert.equal((await app.get('/api/store/app/landing/not-a-reel')).status, 404);
   assert.equal((await app.get('/api/store/app/landing/..%2F..%2Fadmin')).status, 404);

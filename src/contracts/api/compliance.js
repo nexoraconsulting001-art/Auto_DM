@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Channel, OUTCOMES, REASON_CODES, REASON_CODE_FAMILIES } from '../compliance.js';
-import { MANAGERS, staffWith } from './access.js';
+import { MANAGERS, OWNER_ONLY, staffWith } from './access.js';
 import { Count, Id, IdParams, IdText, ListQuery, Timestamp, page, required, text } from './common.js';
 
 const reader = staffWith('automations');
@@ -82,7 +82,7 @@ export const complianceRoutes = {
   'compliance.whyNoDm': { method: 'GET', path: '/compliance/why-no-dm', access: inboxReader, query: WhyNoDmQuery, response: WhyNoDm },
   'compliance.heldJobs': { method: 'GET', path: '/compliance/held-jobs', access: reader, query: ListQuery, response: page(HeldJob) },
   'compliance.discardHeld': { method: 'POST', path: '/compliance/held-jobs/discard', access: MANAGERS, body: DiscardHeld, response: Discarded },
-  'compliance.slowModeOverride': { method: 'POST', path: '/compliance/slow-mode/override', access: MANAGERS, body: SlowModeOverride, response: ComplianceStatus },
+  'compliance.slowModeOverride': { method: 'POST', path: '/compliance/slow-mode/override', access: OWNER_ONLY, body: SlowModeOverride, response: ComplianceStatus },
   'compliance.words': { method: 'GET', path: '/compliance/words', access: reader, query: WordListQuery, response: WordLists },
   'compliance.addWord': { method: 'POST', path: '/compliance/words', access: MANAGERS, body: WordAdd, status: 201, response: TenantWord },
   'compliance.removeWord': { method: 'DELETE', path: '/compliance/words/:id', access: MANAGERS, params: IdParams, status: 204, response: null },
