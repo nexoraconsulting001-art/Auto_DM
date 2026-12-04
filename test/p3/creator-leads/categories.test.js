@@ -81,11 +81,11 @@ test('K-45: a pinned reel shows first and returns to its place when unpinned', a
   assert.deepEqual(pinned.body.items.map((i) => i.pageId), [d, ids[0], ids[1], ids[2], ids[4], ids[5]]);
   assert.equal(pinned.body.items[0].pinned, true);
 
-  // A second pin goes above the first; the pinned reels have their own order.
+  // A second pin goes below the first: the pinned reels keep their own drag order (8.13, K-45), and are dragged among themselves.
   await w.api(`/categories/${category.id}/reels/pin`, { method: 'POST', body: { pageId: ids[5] } });
-  assert.deepEqual(await sequenceIds(w, category.id), [ids[5], d, ids[0], ids[1], ids[2], ids[4]]);
-  const reordered = await w.api(`/categories/${category.id}/reels`, { method: 'PUT', body: { pinned: [d, ids[5]], order: [ids[0], ids[1], ids[2], ids[4]] } });
-  assert.deepEqual(reordered.body.items.map((i) => i.pageId), [d, ids[5], ids[0], ids[1], ids[2], ids[4]]);
+  assert.deepEqual(await sequenceIds(w, category.id), [d, ids[5], ids[0], ids[1], ids[2], ids[4]]);
+  const reordered = await w.api(`/categories/${category.id}/reels`, { method: 'PUT', body: { pinned: [ids[5], d], order: [ids[0], ids[1], ids[2], ids[4]] } });
+  assert.deepEqual(reordered.body.items.map((i) => i.pageId), [ids[5], d, ids[0], ids[1], ids[2], ids[4]]);
 
   await w.api(`/categories/${category.id}/reels/unpin`, { method: 'POST', body: { pageId: ids[5] } });
   const unpinned = await w.api(`/categories/${category.id}/reels/unpin`, { method: 'POST', body: { pageId: d } });
