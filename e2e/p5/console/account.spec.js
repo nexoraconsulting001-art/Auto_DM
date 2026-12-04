@@ -136,6 +136,18 @@ test('P-26: Delete my account asks for DELETE and a fresh code, signs out every 
   await sheet.getByRole('button', { name: 'Yes, delete my account' }).click();
   await confirmItsYou(page, world, owner.phone);
 
+  // The only owner of a business that is still open is refused in the server's words, and nothing is asked or ended
+  // (provisional decision SOLE-OWNER, 2026-12-04).
+  await expect(sheet.getByRole('alert')).toContainText(`only owner of ${tenant.name}`);
+  await expect(sheet.getByRole('alert')).toContainText(/make another team member an owner/i);
+  const pending = async () => (await world.app.db.platform.query(`SELECT count(*)::int AS n FROM account_deletion_requests r JOIN users u ON u.person_id = r.person_id WHERE u.tenant_id = $1 AND u.id = $2`, [tenant.id, owner.userId]))[0].n;
+  expect(await pending()).toBe(0);
+  expect((await app.send('GET', '/auth/me')).status).toBe(200);
+
+  // With another owner on the team, the same request goes ahead.
+  await world.person(tenant, { role: 'owner', name: 'Vikram Rao' });
+  await sheet.getByRole('button', { name: 'Yes, delete my account' }).click();
+
   await expect(page.getByRole('heading', { name: 'Your account will be deleted' })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/^Asked on /)).toBeVisible();
   await expect(page.getByText('Signed out everywhere')).toBeVisible();

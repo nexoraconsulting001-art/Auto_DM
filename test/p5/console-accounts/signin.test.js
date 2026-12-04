@@ -92,6 +92,11 @@ test('Continue with Google sends the page to open afterwards only when it is a p
     return parsed.data;
   };
   assert.deepEqual(read(signin.googleStartUrl({ next: '/admin/orders/12?tab=items' })), { target: 'web', purpose: 'signin', next: '/admin/orders/12?tab=items' });
+  // The console's first page, as the address bar shows it once the page has reloaded itself into the worker's scope.
+  assert.equal(read(signin.googleStartUrl({ next: '/admin/' })).next, '/admin');
+  assert.equal(read(signin.googleStartUrl({ next: '/admin/?tab=new' })).next, '/admin?tab=new');
+  assert.equal(read(signin.googleStartUrl({ next: '/admin/orders/' })).next, '/admin/orders/', 'only the first page is renamed');
+  assert.equal(read(signin.googleStartUrl({ next: '/administer/' })).next, '/administer/');
   for (const bad of ['//evil.example/admin', 'https://evil.example/', '/admin/<script>', '/admin/ snap', `/admin/${'x'.repeat(600)}`, '']) {
     assert.equal(read(signin.googleStartUrl({ next: bad })).next, '/admin', bad);
   }

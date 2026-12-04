@@ -21,11 +21,23 @@ import { CANCEL_REASON_LABELS, COD_RISK, HAND_MOVE_DONE, HAND_MOVE_LABELS, HOLD,
 import { canReinstate, orderBadges } from './shared/rules.js';
 import { Badges, Facts, useAction } from './shared/ui.jsx';
 
-/** A Phase 0 order still moves by its one status, as it always did. */
+const STATUS_FIELDS = ['status', 'notes'];
+
+/**
+ * A Phase 0 order still moves by its one status, as it always did. The form stays mounted while the order is reloaded
+ * (after a save, or a change made elsewhere): a field the seller has not touched takes the order's new value, and one
+ * they have changed keeps it, as does the answer to a save still on the way. Remounting on every reload threw away a
+ * choice made, or a refusal shown, while the reload after the last save was still arriving.
+ */
 function StatusForm({ order }) {
   const { toast } = useFeedback();
   const refresh = useRefresh();
   const form = useForm({ status: order.status, notes: order.notes });
+  const [shown, setShown] = useState({ status: order.status, notes: order.notes, updatedAt: order.updatedAt });
+  if (shown.updatedAt !== order.updatedAt) {
+    setShown({ status: order.status, notes: order.notes, updatedAt: order.updatedAt });
+    for (const name of STATUS_FIELDS) if (form.values[name] === shown[name]) form.set(name, order[name]);
+  }
 
   async function save(event) {
     event.preventDefault();
@@ -262,7 +274,7 @@ function ManualOrder({ order }) {
       <div className="columns">
         <Items order={order} />
         <div className="stack">
-          <StatusForm key={`${order.id}-${order.updatedAt}`} order={order} />
+          <StatusForm key={order.id} order={order} />
           <Customer order={order} />
           <OrderTimeline orderId={order.id} />
         </div>

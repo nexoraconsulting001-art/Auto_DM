@@ -92,12 +92,22 @@ export async function pkcePair(cryptoSource = globalThis.crypto) {
   return { verifier, challenge: b64url(digest) };
 }
 
+/** The console's own first page, as the sign-in redirect names it (AUTH_PATHS.googleCallback: "/admin, or next"). */
+export const CONSOLE_HOME = '/admin';
+
+/**
+ * The page to open after signing in, by the console page's name. The console reloads a page opened as /admin as /admin/
+ * so that it sits inside its worker's scope (install/live.js stayInScope); that slash belongs to loading the page, not
+ * to the page, so the address bar's /admin/ is named /admin here like every other way back to the console's first page.
+ */
+export const consolePage = (next) => String(next).replace(new RegExp(`^${CONSOLE_HOME}/(?=$|[?#])`), CONSOLE_HOME);
+
 /** Where "Continue with Google" goes. `next` is the console page to open afterwards; anything that is not a plain path here becomes /admin. */
-export function googleStartUrl({ next = '/admin', purpose = 'signin', challenge } = {}) {
+export function googleStartUrl({ next = CONSOLE_HOME, purpose = 'signin', challenge } = {}) {
   const params = new URLSearchParams({ target: 'web' });
   if (purpose !== 'signin') params.set('purpose', purpose);
   if (challenge) params.set('challenge', challenge);
-  params.set('next', NEXT_PATH.test(next) && next.length <= 500 ? next : '/admin');
+  params.set('next', NEXT_PATH.test(next) && next.length <= 500 ? consolePage(next) : CONSOLE_HOME);
   return `${GOOGLE_START}?${params}`;
 }
 

@@ -105,9 +105,9 @@ export async function openWorld({ passwordLogin = false, overrides = {} } = {}) 
     /** Makes every session's last sign-in or re-auth too old to count, so changes marked fresh ask for a code first. */
     stale: () => app.db.platform.query(`UPDATE sessions SET fresh_until = now() - interval '1 minute'`),
 
-    /** One in-app notification for one account, as ctx.notify hands it out. */
-    async notify(tenant, userId, event, { key = unique(), data = {} } = {}) {
-      await app.ctx.notify.emit({ event, tenantId: tenant.id, audience: { userId }, key, data, channels: ['inapp'] });
+    /** One in-app notification for one account, as ctx.notify hands it out. `link` replaces the kind's own (emit's link). */
+    async notify(tenant, userId, event, { key = unique(), data = {}, link } = {}) {
+      await app.ctx.notify.emit({ event, tenantId: tenant.id, audience: { userId }, key, data, ...(link ? { link } : {}), channels: ['inapp'] });
       await app.ctx.notify.drain();
     },
 

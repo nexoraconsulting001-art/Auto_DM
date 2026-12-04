@@ -23,7 +23,9 @@ test('the list: nothing yet, then this person\'s own notifications, read one by 
   await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible();
   await expectHealthy(page);
 
-  await world.notify(tenant, owner.userId, 'token.expiring', { data: { days: 7 } });
+  // Every kind's own link is a console page now (/connect for this one), so this one names a screen only the owner app
+  // has: its Facebook posts under Connect (apps/owner connect/facebook).
+  await world.notify(tenant, owner.userId, 'token.expiring', { data: { days: 7 }, link: '/connect/facebook' });
   await world.notify(tenant, owner.userId, 'device.signed_in');
   await world.notify(tenant, manager.userId, 'reach_guard.alert');
   await page.reload();
