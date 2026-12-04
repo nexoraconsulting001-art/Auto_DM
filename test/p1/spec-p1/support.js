@@ -213,7 +213,9 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
   const gate = { open: worker, waiters: [] };
   const workers = [];
   function addWorker() {
-    const drivers = createPlatform(config, { db });
+    // A worker reads the files the web server stored (an app build reads the uploaded icon), as on a deployment, where both
+    // point at one bucket or folder. The 'memory' driver is one Map per createPlatform(), so the worker uses the server's.
+    const drivers = { ...createPlatform(config, { db }), storage: webDrivers.storage };
     const queue = {
       ...drivers.queue,
       work: (name, handler, options) => drivers.queue.work(name, async (job) => {
