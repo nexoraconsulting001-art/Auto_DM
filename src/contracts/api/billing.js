@@ -182,6 +182,12 @@ export const SettlementStatement = z.object({
   })),
   counts: z.object({ orders: Count, refunds: Count, shipments: Count }),
   payouts: z.array(z.object({ transferId: z.string(), amountPaise: Paise, at: Timestamp })),
+  /**
+   * Reversals in this month of payouts made in an earlier month (payoutMonth, YYYY-MM), each its own line "reversal of an
+   * earlier payout": not set against this month's payouts, and no mismatch; what was paid out in all is payoutsPaise less
+   * these (R10-STMT2, PROVISIONAL).
+   */
+  earlierPayoutReversals: z.array(z.object({ transferId: z.string(), amountPaise: Paise, at: Timestamp, payoutMonth: z.string().regex(/^\d{4}-\d{2}$/) })),
   reconciliation: z.enum(['pending', 'matched', 'mismatch']),
   hasPdf: z.boolean(),
   hasCsv: z.boolean(),

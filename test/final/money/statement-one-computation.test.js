@@ -75,7 +75,7 @@ const said = (row) => ({
   openingPaise: Number(row.opening_balance_paise), salesPaise: Number(row.sales_paise), refundsPaise: Number(row.refunds_paise), gatewayFeesPaise: Number(row.gateway_fees_paise),
   shippingPaise: Number(row.shipping_paise), commissionPaise: Number(row.commission_paise), payoutsPaise: Number(row.payouts_paise), closingPaise: Number(row.closing_balance_paise),
   movementsPaise: Number(row.balance_movements_paise), movements: row.balance_movements, counts: row.counts,
-  payouts: (row.payouts ?? []).map((p) => ({ transferId: String(p.transferId), amountPaise: Number(p.amountPaise), at: new Date(p.at).toISOString() })),
+  payouts: (row.payouts ?? []).map((p) => ({ transferId: String(p.transferId), amountPaise: Number(p.amountPaise), at: new Date(p.at).toISOString(), ...(p.reversalOf ? { reversalOf: p.reversalOf } : {}) })),
 });
 
 test('R10-STMT: billing\'s statement and the usage track\'s give the same figures for a month, with a refund in month 1 and its reversal in month 2', async (t) => {
@@ -93,7 +93,12 @@ test('R10-STMT: billing\'s statement and the usage track\'s give the same figure
   // And what they say is the month's own: the refund where it was paid, the payouts what Route sent, the balance the ledger's.
   const [one, two] = byBilling;
   assert.deepEqual([one.salesPaise, one.refundsPaise, two.salesPaise, two.refundsPaise], [100000, 100000, 50000, 10000], 'refunds in the month they were paid, never netted against another month\'s reversal');
-  assert.equal(two.payoutsPaise, 0, 'more was reversed than paid out in month 2');
+  // PROVISIONAL (R10-STMT2 decision 2026-12-04): the reversal of month 1's payout is its own line with month 1 (reversalOf),
+  // not set against month 2's payouts (until then month 2 showed 0 payouts and a 'reversals_beyond_payouts' mismatch).
+  const earlier = two.payouts.filter((p) => p.reversalOf);
+  assert.deepEqual(earlier.map((p) => [p.transferId, p.reversalOf]), [[one.payouts[0].transferId, months[0].slice(0, 7)]], "the reversal of month 1's payout, as its own line");
+  const own = two.payouts.filter((p) => !p.reversalOf).reduce((sum, p) => sum + p.amountPaise, 0);
+  assert.equal(two.payoutsPaise, own - 10000, "month 2's payouts are its own transfers less the reversal of its own part refund");
   assert.equal(one.payouts[0].transferId.startsWith('trf_'), true, 'a payout is named by its Route transfer');
   assert.equal(two.openingPaise, one.closingPaise);
   assert.equal(two.closingPaise, two.openingPaise + two.movementsPaise);

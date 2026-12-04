@@ -4,7 +4,7 @@ import { tenantId } from '../../tenancy.js';
 import { pageOfFetched, readCursor } from '../admin-api/paging.js';
 import { toStatementMovement } from '../payments/balance.js';
 import { monthBounds, previousMonth } from './meter.js';
-import { STATEMENT_INSERT, monthStatement, statementParams } from './statement-month.js';
+import { STATEMENT_INSERT, monthStatement, splitPayouts, statementParams } from './statement-month.js';
 import { statementCsv, statementPdf } from './render.js';
 
 /**
@@ -44,7 +44,8 @@ export const toStatement = (row) => ({
   gatewayFeesPaise: n(row.gateway_fees_paise), shippingPaise: n(row.shipping_paise), commissionPaise: 0, payoutsPaise: n(row.payouts_paise), closingBalance: balance(row.closing_balance_paise),
   balanceMovements: (row.balance_movements ?? []).map(toStatementMovement),
   counts: { orders: n(row.counts?.orders), refunds: n(row.counts?.refunds), shipments: n(row.counts?.shipments) },
-  payouts: (row.payouts ?? []).map((p) => ({ transferId: String(p.transferId ?? ''), amountPaise: n(p.amountPaise), at: new Date(p.at) })),
+  payouts: splitPayouts(row.payouts).payouts.map((p) => ({ ...p, at: new Date(p.at) })),
+  earlierPayoutReversals: splitPayouts(row.payouts).earlierReversals.map((p) => ({ ...p, at: new Date(p.at) })),
   reconciliation: row.reconciliation, hasPdf: Boolean(row.pdf_key), hasCsv: Boolean(row.csv_key), sentAt: row.sent_at ?? null,
 });
 
@@ -98,8 +99,9 @@ export function createStatements({ db, providers = {}, storage = null, queue = n
         const reportTransfers = settled.reduce((sum, r) => sum + n(r.amountPaise), 0);
         const reportReversed = reportReversals.reduce((sum, r) => sum + n(r.amountPaise), 0);
         details.payments = {
-          ourTransfersPaise: f.t.transfers, reportTransfersPaise: reportTransfers, ourReversalsPaise: f.t.reversals, reportReversalsPaise: reportReversed,
-          ourPayoutsPaise: f.t.transfers - f.t.reversals, reportPayoutsPaise: reportTransfers - reportReversed, unsettledInReport: report.filter((r) => r.kind === 'transfer' && !r.settled).length,
+          ourTransfersPaise: f.t.transfers, reportTransfersPaise: reportTransfers, ourReversalsPaise: f.t.reversals + f.t.earlierReversals, reportReversalsPaise: reportReversed,
+          ourEarlierPayoutReversalsPaise: f.t.earlierReversals,
+          ourPayoutsPaise: f.netPaidOutPaise, reportPayoutsPaise: reportTransfers - reportReversed, unsettledInReport: report.filter((r) => r.kind === 'transfer' && !r.settled).length,
         };
         if (details.payments.ourPayoutsPaise !== details.payments.reportPayoutsPaise) {
           differences.push({ kind: 'payout_total', ourPaise: details.payments.ourPayoutsPaise, reportPaise: details.payments.reportPayoutsPaise });
@@ -109,7 +111,7 @@ export function createStatements({ db, providers = {}, storage = null, queue = n
         details.payments = { error: String(err?.kind ?? err?.code ?? 'unavailable').slice(0, 40) };
       }
     } else if (hasManagedPayments) {
-      differences.push({ kind: 'no_linked_account', ourPaise: f.t.transfers - f.t.reversals, reportPaise: 0 });
+      differences.push({ kind: 'no_linked_account', ourPaise: f.netPaidOutPaise, reportPaise: 0 });
     }
 
     // Courier charges: each line against the shipment's own charge, and every charged shipment of the month has its line.
@@ -191,7 +193,8 @@ export function createStatements({ db, providers = {}, storage = null, queue = n
   async function writeFiles(row, lines, s) {
     const statement = {
       month: row.month, openingBalancePaise: n(row.opening_balance_paise), salesPaise: n(row.sales_paise), refundsPaise: n(row.refunds_paise), gatewayFeesPaise: n(row.gateway_fees_paise),
-      shippingPaise: n(row.shipping_paise), payoutsPaise: n(row.payouts_paise), closingBalancePaise: n(row.closing_balance_paise), balanceMovements: row.balance_movements ?? [], counts: row.counts, payouts: row.payouts ?? [],
+      shippingPaise: n(row.shipping_paise), payoutsPaise: n(row.payouts_paise), closingBalancePaise: n(row.closing_balance_paise), balanceMovements: row.balance_movements ?? [], counts: row.counts,
+      payouts: splitPayouts(row.payouts).payouts, earlierPayoutReversals: splitPayouts(row.payouts).earlierReversals,
       reconciliation: row.reconciliation, differences: row.reconciliation_details?.differences ?? [],
     };
     const businessName = String(s.business_name ?? '');
