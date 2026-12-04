@@ -83,6 +83,15 @@ async function centred(source, { width, height, inner }) {
 }
 
 /**
+ * The two colours a brand's images are made with, from its app details (appConfigFor(ctx).read()): the store icon is flattened
+ * on the brand's ground colour; the adaptive background and the feature graphic are the splash background, else the primary.
+ */
+export function brandImageColours(config = {}) {
+  const colors = config.colors ?? {};
+  return { ground: colors.ground ?? '#FFFFFF', background: /^#[0-9A-Fa-f]{6}$/.test(config.splashBackground) ? config.splashBackground : colors.primary ?? '#FFFFFF' };
+}
+
+/**
  * Every image of a build, as PNG buffers. `icon` is the seller's icon (already checked against source_icon), `splash` their
  * splash image or null, `ground` the colour the store icon is flattened on, `background` the adaptive background's and the
  * feature graphic's colour.

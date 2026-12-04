@@ -147,22 +147,42 @@ export async function seedShowcase({ db, world, businesses } = {}) {
 export const summaryOf = (loaded) => loaded.map(({ key, slug, tenantId, created, reused }) => ({ key, slug, tenantId, created, reused }));
 
 /**
+ * The images a brand file names (its `assets`), made from the business's own icon and splash the way a build from the database
+ * makes them (src/modules/app-builds/images.js), each checked against the stores' spec. Answers { <asset key>: PNG buffer }.
+ */
+async function brandImagesOf(ctx, service, brand, key) {
+  const { brandImageColours, checkGenerated, generateBrandImages } = await import('../src/modules/app-builds/images.js');
+  const config = await service.read();
+  const media = async (id) => (id ? (await ctx.repos.media.get(id).catch(() => null))?.data ?? null : null);
+  const icon = await media(config.iconMediaId);
+  if (!icon?.length) throw new ShowcaseError(`The brand file of "${key}" cannot be made: iconMediaId: the app icon is missing`);
+  const images = await generateBrandImages({ icon, splash: await media(config.splashMediaId), ...brandImageColours(config) });
+  const problems = await checkGenerated(images);
+  if (problems.length) throw new ShowcaseError(`The brand file of "${key}" cannot be made: ${problems[0].field}: ${String(problems[0].message).slice(0, 120)}`);
+  return Object.fromEntries(Object.keys(brand.assets).map((asset) => [asset, images[asset]]));
+}
+
+/**
  * One brand file per business, for `npm run build-brand`: <folder>/<key>/brand.json, from the business's own app details and
- * brand kit (the app config service's brandFile). Throws ShowcaseError naming the field when the details cannot make one.
+ * brand kit (the app config service's brandFile), with the images it names beside it (build-brand reads a brand file's images
+ * from its own folder). Throws ShowcaseError naming the field when the details cannot make one.
  */
 export async function exportBrands({ world, loaded, folder, platform = 'android' }) {
   const out = [];
   for (const business of loaded) {
     const service = appConfigFor(world.ctx);
+    const tenant = { id: business.tenantId, slug: business.slug };
     let file;
     try {
-      file = await withTenant({ id: business.tenantId, slug: business.slug }, () => service.brandFile({ platform, buildNumber: 1, appVersion: '1.0.0', runtimeVersion: '1.0.0' }));
+      file = await withTenant(tenant, () => service.brandFile({ platform, buildNumber: 1, appVersion: '1.0.0', runtimeVersion: '1.0.0' }));
     } catch (err) {
       const first = err?.problems?.[0];
       throw new ShowcaseError(`The brand file of "${business.key}" cannot be made${first ? `: ${first.field}: ${String(first.message).slice(0, 120)}` : ''}`);
     }
+    const images = await withTenant(tenant, () => brandImagesOf(world.ctx, service, file, business.key));
     const dir = path.resolve(folder, business.key);
     fs.mkdirSync(dir, { recursive: true });
+    for (const [asset, buffer] of Object.entries(images)) fs.writeFileSync(path.join(dir, file.assets[asset]), buffer);
     const target = path.join(dir, 'brand.json');
     fs.writeFileSync(target, `${JSON.stringify(file, null, 2)}\n`);
     out.push({ key: business.key, file: target });

@@ -4,7 +4,7 @@ import { checkAsset } from '../../contracts/apps.js';
 import { BuildBrandError, spawnExec } from '../../../tools/build-brand/index.mjs';
 import * as local from '../../../tools/build-brand/drivers/local.mjs';
 import { AppConfigProblem, appConfigFor, textProblems } from '../app-config/index.js';
-import { checkGenerated, generateBrandImages, measureImage } from './images.js';
+import { brandImageColours, checkGenerated, generateBrandImages, measureImage } from './images.js';
 
 /**
  * What the build tool (tools/build-brand) is given to build one row of app_builds from the database: the options it leaves to
@@ -95,10 +95,9 @@ export function toolOptions(ctx, build, { outDir, store, seams = {} }) {
     if (splash && !(await measureImage(splash).catch(() => null))) {
       throw new BuildBrandError({ step: 'assets', code: 'not_image', field: 'splashMediaId', message: 'The splash image is not an image we can read. Upload a PNG or JPEG.' });
     }
-    const colors = state.config.colors ?? {};
     let images;
     try {
-      images = await generateBrandImages({ icon, splash, ground: colors.ground ?? '#FFFFFF', background: /^#[0-9A-Fa-f]{6}$/.test(state.config.splashBackground) ? state.config.splashBackground : colors.primary ?? '#FFFFFF' });
+      images = await generateBrandImages({ icon, splash, ...brandImageColours(state.config) });
     } catch {
       throw new BuildBrandError({ step: 'assets', code: 'not_image', field: 'iconMediaId', message: 'The app’s images could not be made from the icon. Upload a PNG or JPEG.' });
     }
