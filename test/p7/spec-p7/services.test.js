@@ -202,7 +202,8 @@ test('F-92 (R11-FIX-E1): a write that checked the service first is applied and r
   let res;
   try {
     const write = s.call('PATCH', `/products/${product.id}`, { pricePaise: 62_000 });
-    await atHeldCheck;
+    await Promise.race([atHeldCheck, write]);
+    assert.equal(held.count, 1, 'the write checked the service again, held, before writing');
     lapse = grantService(shop, 'catalog_management', false).then(() => { lapsed = true; });
     issued();
     res = await write;
