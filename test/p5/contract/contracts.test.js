@@ -10,6 +10,7 @@ import * as accounts from '../../../src/contracts/accounts.js';
 import { AUTH_PATHS, CONSOLE_ONLY_ROUTES, CodeStarted, ERROR_STATUS, FRESH_ROUTES, GoogleStartQuery, OWNER_ONLY, ROUTE_FIELDS, assertRouteFields, routeList, routes } from '../../../src/contracts/api/index.js';
 import { assertStartable, platformAppHostOf } from '../../../src/config.js';
 import { MODULES } from '../../../src/modules/index.js';
+import { SIGN_IN_REFUSED } from '../../../src/modules/accounts/shared.js';
 import { withTenant } from '../../../src/tenancy.js';
 import { createWhatsApp } from '../../../tools/sim/whatsapp/index.mjs';
 import * as helpers from '../../helpers.js';
@@ -284,11 +285,28 @@ test('the account tables are the platform\'s alone, and the database holds their
 
 test('the sign-in host belongs to no business: only the routes that need none are answered before sign-in', async () => {
   assert.equal(platformAppHostOf(app.config), APP_HOST);
-  // Reached with no business at all. The answer is the accounts module's own (a 501 until its track builds it): never 401, 404 or a fault.
-  for (const [method, pathname, body] of [['POST', '/api/v1/auth/start', { phone: OWNER.phone }], ['POST', '/api/v1/auth/verify', { phone: OWNER.phone, code: '000000' }], ['POST', '/api/v1/auth/refresh', { refreshToken: 'x' }], ['GET', '/api/v1/app/requirements?platform=android']]) {
+  // Reached with no business at all. The answer is the accounts module's own: never 401, 404 or a fault.
+  for (const [method, pathname, body] of [['POST', '/api/v1/auth/start', { phone: OWNER.phone }], ['GET', '/api/v1/app/requirements?platform=android']]) {
     const res = await call(app, pathname, { method, headers: onAppHost(), body });
     assert.equal([401, 403, 404, 500].includes(res.status), false, `${pathname} answered ${res.status}`);
   }
+  // A refresh with a live token of the owner's family (what an app sign-in leaves behind) works there: the module answered,
+  // not the host. (A made-up token is refused 401 as built, which on its own would not tell the two apart.)
+  let [{ person_id: personId }] = await app.db.platform.query('SELECT person_id FROM users WHERE id = $1', [ownerId]);
+  if (!personId) {
+    [{ id: personId }] = await app.db.platform.query(`INSERT INTO people (name) VALUES ('Owner') RETURNING id`);
+    await app.db.platform.query('UPDATE users SET person_id = $2 WHERE id = $1', [ownerId, personId]);
+  }
+  const [family] = await app.db.platform.query(`INSERT INTO token_families (subject_kind, person_id, device_id) VALUES ('user', $1, 'device-signin-host-0001') RETURNING id`, [personId]);
+  const refreshToken = accounts.newToken(32);
+  await app.db.platform.query(`INSERT INTO refresh_tokens (family_id, token_hash, tenant_id, user_id, expires_at) VALUES ($1, $2, $3, $4, now() + interval '1 day')`, [family.id, accounts.tokenHash(refreshToken), app.tenant.id, ownerId]);
+  const refreshed = await call(app, '/api/v1/auth/refresh', { method: 'POST', headers: onAppHost(), body: { refreshToken } });
+  assert.ok(refreshed.status >= 200 && refreshed.status < 300, `/api/v1/auth/refresh answered ${refreshed.status}: ${refreshed.text}`);
+  assert.ok(refreshed.json?.refreshToken && refreshed.json.refreshToken !== refreshToken, 'The refresh on the sign-in host gave no new token');
+  // A made-up code is refused by the accounts module itself (401 with its own wording, as built: test/p5/accounts), never by
+  // the host for having no business (the router's 401 says "Please log in again.").
+  const verify = await call(app, '/api/v1/auth/verify', { method: 'POST', headers: onAppHost(), body: { phone: OWNER.phone, code: '000000' } });
+  assert.deepEqual([verify.status, verify.json?.code, verify.json?.error], [401, 'unauthorized', SIGN_IN_REFUSED], `/api/v1/auth/verify answered ${verify.status}: ${verify.text}`);
   // Everything else needs a session there: the default business does not answer on this host.
   for (const pathname of ['/api/v1/auth/me', '/api/v1/products', '/api/v1/settings', '/api/v1/team']) {
     const res = await call(app, pathname, { headers: onAppHost() });
