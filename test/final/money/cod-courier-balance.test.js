@@ -41,7 +41,8 @@ test('R7-MONEY-4b: a COD courier charge is owed on the seller balance, taken fro
   // The balance view lists it under its own kind.
   const view = await shop.api('GET', '/settlements/balance');
   assert.equal(view.status, 200, view.text);
-  assert.deepEqual(SellerBalance.parse(view.json).items.map((e) => [e.kind, e.amountPaise]), [['transfer_deduction', 7000], ['cod_courier_charge', -7000]]);
+  // The same figures in the balance API's shape (R11-FIX-1): a debit is owed to Bhava, a credit is in the seller's favour.
+  assert.deepEqual(SellerBalance.parse(view.json).items.map((e) => [e.kind, e.creditPaise, e.debitPaise]), [['transfer_deduction', 7000, 0], ['cod_courier_charge', 0, 7000]]);
 
   // The statement's balance section (both movements in a closed month).
   const month = lastMonth();
