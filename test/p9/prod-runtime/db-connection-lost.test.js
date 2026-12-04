@@ -133,8 +133,9 @@ test('R13-CRASH-1: the server ending a connection right after a query, while a t
     });
     assert.deepEqual(escaped.map((e) => String(e?.message ?? e)), [], 'nothing escaped as an uncaught exception or rejection');
     assert.ok(warned.includes('db.connection_lost'), 'the lost connection is logged');
-    // The pool goes on: a new connection serves the next statement.
+    // The pool goes on: a new connection serves the next statement, and the lost one is no longer counted.
     assert.deepEqual(await db.query('SELECT 3'), []);
+    assert.deepEqual(db.connections(), { app: { total: 1, idle: 1, waiting: 0 } });
   } finally {
     await db.close();
     await pg.close();

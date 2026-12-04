@@ -103,7 +103,10 @@ export async function openWorld({ passwordLogin = false, overrides = {} } = {}) 
     },
 
     /** Makes every session's last sign-in or re-auth too old to count, so changes marked fresh ask for a code first. */
-    stale: () => app.db.platform.query(`UPDATE sessions SET fresh_until = now() - interval '1 minute'`),
+    stale: () => watched(app, 'world.stale', () => app.db.platform.query(`UPDATE sessions SET fresh_until = now() - interval '1 minute'`)),
+
+    /** A statement of the test's own on db.platform (rows), reported as watched() says when it is slow. */
+    query: (sql, params = []) => watched(app, 'world.query', () => app.db.platform.query(sql, params)),
 
     /** One in-app notification for one account, as ctx.notify hands it out. `link` replaces the kind's own (emit's link). */
     async notify(tenant, userId, event, { key = unique(), data = {}, link } = {}) {
@@ -117,6 +120,49 @@ export async function openWorld({ passwordLogin = false, overrides = {} } = {}) 
     },
   };
   return world;
+}
+
+const SLOW_STATEMENT_MS = 15_000;
+
+/**
+ * Runs one of the test's own statements and, when it has not answered within SLOW_STATEMENT_MS, prints once what it is
+ * waiting for (R12-E2E-7: the team test sat on a statement after the invite until its 60 s ran out, on CI only): this app's
+ * pool connections (all in use and statements queued, or not) and, on Postgres, every test database's sessions that are
+ * in a transaction or waiting, with what blocks them. It changes nothing: the statement goes on and its answer is returned.
+ */
+async function watched(app, label, run) {
+  const work = run();
+  let timer;
+  const slow = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(true), SLOW_STATEMENT_MS);
+  });
+  const late = await Promise.race([work.then(() => false, () => false), slow]);
+  clearTimeout(timer);
+  if (late) await reportWait(app, label).catch((err) => console.log(`${label}: slow, and the wait report failed: ${err.message}`));
+  return work;
+}
+
+async function reportWait(app, label) {
+  const lines = [`${label}: no answer after ${SLOW_STATEMENT_MS / 1000} s; pool connections ${JSON.stringify(app.db.connections?.() ?? null)}`];
+  if (process.env.TEST_DATABASE_URL) {
+    const { default: pg } = await import('pg');
+    // A connection of its own, outside the app's pools, so it is not stuck behind what it reports.
+    const client = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL, connectionTimeoutMillis: 5000 });
+    client.on('error', () => {});
+    await client.connect();
+    try {
+      const { rows } = await client.query(
+        `SELECT pid, datname, usename, state, wait_event_type, wait_event, pg_blocking_pids(pid) AS blocked_by,
+                round(extract(epoch FROM now() - xact_start)) AS xact_s, left(regexp_replace(query, '\\s+', ' ', 'g'), 160) AS query
+         FROM pg_stat_activity WHERE datname LIKE 't\\_%' AND pid <> pg_backend_pid() AND (xact_start IS NOT NULL OR wait_event_type = 'Lock')
+         ORDER BY xact_start NULLS LAST`,
+      );
+      lines.push(...rows.map((r) => JSON.stringify(r)));
+    } finally {
+      await client.end();
+    }
+  }
+  console.log(lines.join('\n'));
 }
 
 /**

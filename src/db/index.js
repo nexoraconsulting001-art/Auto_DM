@@ -218,6 +218,8 @@ function fenced(app, owner) {
     },
     requestTx: request.run,
     afterCommit: request.afterCommit,
+    /** Postgres only: each pool's connections, { total, idle, waiting } (waiting: statements queued for one). Null on PGlite. */
+    connections: () => (app.connections ? { app: app.connections(), ...(twoLogins ? { owner: owner.connections() } : {}) } : null),
     platform: {
       query: (sql, params = []) => request.platform((t) => t.query(sql, params), () => owner.query(sql, params)),
       exec: (sql) => request.platform((t) => t.exec(sql), () => owner.exec(sql)),
@@ -444,6 +446,7 @@ async function openPg(url, poolSize, idleMs) {
       }
     },
     close: () => pool.end(),
+    connections: () => ({ total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount }),
   };
 }
 

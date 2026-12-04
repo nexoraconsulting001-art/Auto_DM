@@ -94,7 +94,7 @@ test('a change to the team asks for a fresh WhatsApp code first, and closing tha
   const waiting = panel(page, 'Waiting to join');
   await expect(waiting.getByText('Phone number')).toBeVisible();
   await expect(waiting.getByText('Orders, Inbox')).toBeVisible();
-  const [row] = await world.app.db.platform.query('SELECT role, permissions FROM team_invites WHERE tenant_id = $1', [tenant.id]);
+  const [row] = await world.query('SELECT role, permissions FROM team_invites WHERE tenant_id = $1', [tenant.id]);
   expect(row).toEqual({ role: 'staff', permissions: ['orders', 'inbox'] });
 
   // Once more, after the check has run out again: closing the sheet leaves Ravi as he was, with no error.
