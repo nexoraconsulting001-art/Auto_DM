@@ -97,13 +97,16 @@ export function createCallbacks({ db, repos, config, gates }) {
    */
   async function completeDeletion(request) {
     if (!request.tenant_id) {
-      const [held] = await platformDb.query(`UPDATE data_deletion_requests SET status = 'needs_review' WHERE id = $1 AND status = 'requested' RETURNING id`, [request.id]);
-      if (held) {
-        await opsAlert(platformDb, {
+      // One transaction: the status flip guards a retry, so an alert written after it could be lost for good by a crash
+      // between the two, leaving a request in needs_review that ops never hears about.
+      await platformDb.tx(async (p) => {
+        const [held] = await p.query(`UPDATE data_deletion_requests SET status = 'needs_review' WHERE id = $1 AND status = 'requested' RETURNING id`, [request.id]);
+        if (!held) return;
+        await opsAlert(p, {
           kind: 'meta.deletion_unmatched', severity: 'warning', target: `deletion:${request.id}`, dedupeKey: `deletion-unmatched:${request.id}`,
           message: `A Meta data deletion request (${request.channel} id ${request.account_id}) matched no connected account. Check whether any business holds this person's data and erase it.`,
         });
-      }
+      });
       return;
     }
     await withTenant(request.tenant_id, async () => {
