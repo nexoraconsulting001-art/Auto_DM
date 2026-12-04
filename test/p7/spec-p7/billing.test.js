@@ -386,6 +386,12 @@ test('F-33: a downgrade waits for the end of the period and a second one replace
   need(await change(shop, 't2', 'monthly'), 200, 'Changing the waiting downgrade');
   assert.equal((await subscriptionOf(world, shop)).next_plan, 't2');
   need(await change(shop, 't4', 'monthly'), 200, 'Upgrading over a waiting downgrade');
+  // M3 (charge-at-purchase, user decision 2026-11-30): the upgrade is charged first and takes effect once paid.
+  assert.equal((await subscriptionOf(world, shop)).next_plan, 't2', 'nothing changes before the upgrade is paid');
+  const bill = await world.until(async () => one(world, `SELECT provider_invoice_id FROM billing_charges WHERE tenant_id = $1 AND kind = 'plan' AND status = 'open' AND provider_invoice_id IS NOT NULL`, [shop.tenantId]));
+  assert.ok(bill, 'The upgrade made no bill at the provider');
+  await world.rzp.post('/invoices/pay', { id: bill.provider_invoice_id });
+  assert.ok(await world.until(async () => (await subscriptionOf(world, shop)).plan === 't4'), 'The paid upgrade was not granted');
   assert.equal((await subscriptionOf(world, shop)).next_plan, null);
 });
 
