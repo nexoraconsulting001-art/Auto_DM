@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { APP_MACHINES, APP_TRANSITIONS } from '../../../src/contracts/apps.js';
+import { APP_PLATFORMS } from '../../../src/contracts/accounts.js';
+import { APP_MACHINES, APP_TRANSITIONS, presubmitChecksFor } from '../../../src/contracts/apps.js';
 import { withTenant } from '../../../src/tenancy.js';
 import { REEL_ID, enableApp, seedReel } from '../../helpers.js';
 import { otherBusiness, placeOrder, refusal, world } from '../../p4/contract/support.js';
@@ -39,7 +40,9 @@ async function build(w, { platform = 'android', number = 1, status = 'queued', r
     [tenant.id, batchId, platform, number, status, requestKey], tenant);
   return row;
 }
-const presubmit = (w, buildId, passed) => asBusiness(w, `INSERT INTO presubmit_runs (tenant_id, build_id, platform, passed, checks) VALUES ($1, $2, 'android', $3, '[]')`, [w.tenant.id, buildId, passed]);
+/** A run of every android check, each passed or not as `passed` says (recordPresubmit's shape). */
+const presubmit = (w, buildId, passed) => asBusiness(w, `INSERT INTO presubmit_runs (tenant_id, build_id, platform, passed, checks) VALUES ($1, $2, 'android', $3, $4)`,
+  [w.tenant.id, buildId, passed, JSON.stringify(presubmitChecksFor('android').map((c) => ({ code: c.code, guideline: c.guideline, passed, detail: '' })))]);
 const moveTo = (w, id, state) => asBusiness(w, `UPDATE app_submissions SET state = $3, changed_by = 'provider:play' WHERE tenant_id = $1 AND id = $2`, [w.tenant.id, id, state]);
 const reject = (w, submissionId, guideline, providerKey) => asBusiness(w,
   `INSERT INTO app_rejections (tenant_id, submission_id, platform, guideline, message, provider_key) VALUES ($1, $2, 'android', $3, 'Please change it.', $4)`,
@@ -112,6 +115,12 @@ test('a submission moves only along app_transitions: no skipping, review needs a
   assert.equal(await refusal(moveTo(w, submission.id, 'in_review')), 'app_submissions_guard', 'no pre-submit run');
   await presubmit(w, built.id, false);
   assert.equal(await refusal(moveTo(w, submission.id, 'in_review')), 'app_submissions_guard', 'a failed pre-submit run (P-59)');
+  await asBusiness(w, `INSERT INTO presubmit_runs (tenant_id, build_id, platform, passed, checks) VALUES ($1, $2, 'android', true, '[]')`, [w.tenant.id, built.id]);
+  assert.equal(await refusal(moveTo(w, submission.id, 'in_review')), 'app_submissions_guard', 'a run marked passed that holds no checks (P-59)');
+  for (const platform of APP_PLATFORMS) {
+    const [{ codes }] = await sql(w, 'SELECT presubmit_required_checks($1) AS codes', [platform]);
+    assert.deepEqual([...codes].sort(), presubmitChecksFor(platform).map((c) => c.code).sort(), `the database's ${platform} checks are presubmitChecksFor('${platform}')`);
+  }
   await presubmit(w, built.id, true);
   await moveTo(w, submission.id, 'in_review');
   const history = await sql(w, 'SELECT from_state, to_state, actor FROM app_submission_history WHERE tenant_id = $1 AND submission_id = $2', [w.tenant.id, submission.id]);
