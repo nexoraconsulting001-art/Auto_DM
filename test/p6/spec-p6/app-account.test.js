@@ -118,7 +118,8 @@ test('P-64: Reorder fills the cart at today\'s price, names what is missing, cap
   const [kettle, mug, tray] = products;
   const app = shop.app();
   const phone = await app.signIn();
-  const saved = accepted(await app.post('/api/store/addresses', { name: 'Asha Rao', phone, line1: '12 Lake Road', line2: '', landmark: '', city: 'Pune', stateCode: '27', pincode: '411001', kind: 'home', isDefault: true })).data;
+  const saved = accepted(await app.post('/api/store/addresses', { name: 'Asha Rao', phone, line1: '12 Lake Road', line2: '', landmark: '', city: 'Pune', stateCode: '27', pincode: '411001', kind: 'home', isDefault: true })).data.address;
+  assert.ok(Number.isInteger(saved?.id), 'The saved address has an id');
   const row = await app.buy({ lines: [line(kettle, 2), line(mug, 1), line(tray, 1)], addressId: saved.id });
   await shop.handDeliver(row);
   // Today: the mug is out of stock, the tray is off sale, the kettle costs more and only one is left.
@@ -159,7 +160,11 @@ test('P-64: Reorder fills the cart at today\'s price, names what is missing, cap
   const other = await appStore();
   const otherApp = other.shop.app();
   await otherApp.signIn(newPhone());
-  const otherRow = await otherApp.buy({ lines: [line(other.products[0])] });
+  // Order numbers count per business, so the other business's first order can carry the very number of this shopper's own
+  // order here (which must reorder); its next one cannot.
+  let otherRow = await otherApp.buy({ lines: [line(other.products[0])] });
+  if (otherRow.order_number === row.order_number) otherRow = await otherApp.buy({ lines: [line(other.products[0])] });
+  assert.notEqual(otherRow.order_number, row.order_number);
   assert.equal((await app.post(`/api/store/app/orders/${otherRow.order_number}/reorder`)).status, 404, 'Another business\'s order');
 });
 
@@ -186,8 +191,9 @@ test('P-65: the app\'s category screen shows the pinned reel first, then the set
   const read = async () => accepted(await app.get(`/api/store/app/categories/${category.slug}`), 'The category screen').data.reels.map((r) => r.slug);
   assert.deepEqual(await read(), pages.map((p) => p.slug), 'The set sequence');
   // Reorder and pin the third reel.
+  // The save takes the pinned reels, then the rest (8.13, SequenceSave): a reel is in one of the two lists only.
   const set = [pages[3], pages[1], pages[0], pages[2]];
-  await shop.setOrder(category.id, set.map((p) => p.id), [pages[2].id]);
+  await shop.setOrder(category.id, set.filter((p) => p !== pages[2]).map((p) => p.id), [pages[2].id]);
   const slugs = await read();
   assert.equal(slugs[0], pages[2].slug, 'The pinned reel is first');
   assert.deepEqual(slugs.slice(1), [pages[3], pages[1], pages[0]].map((p) => p.slug), 'Then the set order');
@@ -221,7 +227,9 @@ test('P-66: after an order, Rewards shows the points balance and a referral link
     return r.pointsBalance > 0 ? r : null;
   }, 15_000);
   assert.ok(rewards, 'No points were earned');
-  assert.equal(rewards.pointsBalance, Math.floor((Number(row.total_paise) / 10000) * 1));
+  // 1 point per Rs 100 of the items, after discounts and before delivery (S-87): delivery earns nothing.
+  const earnedOn = Number(row.subtotal_paise) - Number(row.discount_paise ?? 0) - Number(row.loyalty_paise ?? 0);
+  assert.equal(rewards.pointsBalance, Math.floor(earnedOn / 10000));
   assert.ok(rewards.valuePaise > 0 && Number.isInteger(rewards.valuePaise));
   assert.ok(rewards.history.length >= 1 && rewards.history[0].orderNumber === row.order_number);
   assert.ok(rewards.referral, 'No referral link');

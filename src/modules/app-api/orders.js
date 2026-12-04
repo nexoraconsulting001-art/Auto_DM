@@ -177,9 +177,19 @@ export function mountOrderRoutes(app, ctx) {
     });
     const kept = add.length ? await carts.add(shopperId, add, { visitorId: visitorIdFrom(req) }) : await carts.lines(shopperId);
     const cart = await priceLines(db, kept);
-    // A line this reorder touched that today's stock (or the per-line cap) holds below what the bag asks for.
-    const touched = new Set(add.map((l) => `${l.productId}:${l.variantId ?? ''}`));
-    const capped = cart.lines.filter((l) => l.state === 'capped' && touched.has(`${l.productId}:${l.stockVariantId ?? ''}`)).map((l) => ({ name: l.name, qty: l.qty }));
+    // A line this reorder touched that today's stock (or the per-line cap) holds below what was asked for: cut already when the
+    // order's lines were priced (only what is left was added), or cut in the bag, where it joined what was there. The bag's
+    // quantity is the one the shopper sees.
+    const keyOf = (productId, variantId) => `${productId}:${variantId ?? ''}`;
+    const cuts = new Map();
+    for (const l of priced.lines) if (l.state === 'capped') cuts.set(keyOf(l.productId, l.stockVariantId), { name: l.name, qty: l.qty });
+    const touched = new Set(add.map((l) => keyOf(l.productId, l.variantId)));
+    for (const l of cart.lines) {
+      const key = keyOf(l.productId, l.stockVariantId);
+      if (!touched.has(key)) continue;
+      if (l.state === 'capped' || cuts.has(key)) cuts.set(key, { name: l.name, qty: l.qty });
+    }
+    const capped = [...cuts.values()];
     const notices = [];
     if (missing.length) notices.push(missing.length === 1 ? `${missing[0].name} can’t be ordered again right now.` : `${missing.length} items can’t be ordered again right now.`);
     for (const c of capped) notices.push(`${c.name}: only ${c.qty} can be ordered right now.`);
