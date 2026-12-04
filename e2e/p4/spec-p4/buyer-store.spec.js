@@ -124,8 +124,14 @@ test('S-84: items hearted while logged out are in the account wishlist after sig
   await expect(page.getByLabel(/code|otp/i).first()).toBeVisible();
   await page.getByLabel(/code|otp/i).first().fill(await world.codeFor(`+91${phone}`));
   await page.getByRole('button', { name: /verify|sign in|continue/i }).first().click();
+  // Signing in goes to next (/wishlist) by itself; that page merges this browser's saves and then reloads to show the
+  // account's list. Navigating there again from here raced that reload, so the test waits for the app's own navigation.
+  await page.waitForURL(`${world.base}/wishlist`);
   await expect.poll(async () => (await shop.sql('SELECT count(*)::int AS n FROM wishlist_items WHERE tenant_id = $1', [shop.tenantId]))[0].n, { timeout: 10_000 }).toBe(3);
-  await page.goto(`${world.base}/wishlist`);
+  // A signed-in wishlist is drawn by the server from the account only, so these appear once the merge's reload has landed.
+  for (const name of ['Monstera in clay pot', 'Snake plant', 'Peace lily']) await expect(page.getByText(name)).toBeVisible();
+  // And a fresh load, now that the app has stopped navigating, still shows all three from the account.
+  await page.reload();
   for (const name of ['Monstera in clay pot', 'Snake plant', 'Peace lily']) await expect(page.getByText(name)).toBeVisible();
 });
 
