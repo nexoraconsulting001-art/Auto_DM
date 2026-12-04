@@ -120,6 +120,8 @@ test.describe('with PASSWORD_LOGIN off, as in production', () => {
     await page.goto(world.shopUrl('/admin'));
     await page.getByLabel('WhatsApp number').fill(owner.phone);
     await page.getByRole('button', { name: 'Send code on WhatsApp' }).click();
+    // The code field shows once the server has answered auth.start, which sends the code before it answers.
+    await expect(page.getByLabel('6-digit code')).toBeVisible();
     await page.getByLabel('6-digit code').fill(await world.code(owner.phone));
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('alert')).toContainText('You don’t have an account at this business');
