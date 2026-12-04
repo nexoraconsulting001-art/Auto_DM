@@ -2,7 +2,7 @@ import { ProviderError } from '../../adapters/http.js';
 import { STORE_LIMITS } from '../../contracts/orders.js';
 import { log, reportError } from '../../platform/log.js';
 import { tenantId, withTenant } from '../../tenancy.js';
-import { PaymentError, raiseAlert, writeGap } from './util.js';
+import { PaymentError, feeReported, raiseAlert, writeGap } from './util.js';
 
 /**
  * Payments that got stuck between states, found and put right (PRD 9.7).
@@ -162,12 +162,15 @@ export function createReconcile(ctx, service) {
       } else if (Number(gp.amountRefundedPaise ?? 0) !== Number(row.refunded_paise)) {
         await gap({ kind: 'refund_mismatch', ref: `payment:${row.id}`, details: { oursPaise: Number(row.refunded_paise), gatewayPaise: Number(gp.amountRefundedPaise) || 0 } });
       }
-      // The gateway's fee (R10-PAY M2): one captured without it is filled in now; one recorded that differs is a gap.
-      if (gp.feePaise !== null && gp.feePaise !== undefined) {
-        if (row.fee_unknown) {
+      // The gateway's fee (R10-PAY M2): one captured without it is filled in now once reported (a managed fee of 0 is not
+      // reported, feeReported); one recorded that differs from what the gateway says is a gap.
+      if (row.fee_unknown) {
+        if (feeReported(gp, row.mode)) {
           await service.applyFee(Number(row.id), gp);
           repaired++;
-        } else if (Number(gp.feePaise) !== Number(row.fee_paise) + Number(row.fee_tax_paise)) {
+        }
+      } else if (gp.feePaise !== null && gp.feePaise !== undefined) {
+        if (Number(gp.feePaise) !== Number(row.fee_paise) + Number(row.fee_tax_paise)) {
           await gap({ kind: 'amount_mismatch', ref: `payment:${row.id}`, details: { reason: 'fee', oursPaise: Number(row.fee_paise) + Number(row.fee_tax_paise), gatewayPaise: Number(gp.feePaise) } });
         }
       }

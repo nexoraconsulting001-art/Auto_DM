@@ -91,6 +91,18 @@ export const rupees = (paise) => {
   return `₹${n % 100 === 0 ? (n / 100).toLocaleString('en-IN') : (n / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 };
 
+/**
+ * Whether the gateway has reported a payment's fee (R10-PAY M2): a missing fee is not a fee of 0. In managed mode a fee of
+ * exactly 0 is not taken as reported either (PROVISIONAL, R10-PAY decision 2026-12-04): Razorpay takes a fee on every
+ * captured payment, so 0 there is read as "not worked out yet", and the seller's transfer waits for the fee, read again,
+ * as for a missing one; otherwise the seller would be sent the gross. In the seller's own account Bhava sends nothing,
+ * and 0 is that account's own figure.
+ */
+export function feeReported(gp, mode) {
+  if (gp?.feePaise === null || gp?.feePaise === undefined) return false;
+  return !(mode === 'managed' && gp.feePaise === 0);
+}
+
 const METHODS = new Set(['upi', 'card', 'netbanking', 'wallet']);
 /** The gateway's name for how it was paid, as one of ours. Nothing about the card or account itself is kept. */
 export const methodOf = (method) => (METHODS.has(method) ? method : method ? 'other' : '');
