@@ -92,7 +92,8 @@ test('the server image and the server CI jobs install only the server, the conso
   assert.equal(installs.length, 2);
   for (const line of installs) assert.match(line, /--workspace @bhava\/console --workspace @bhava\/api-client --include-workspace-root/, line);
   assert.match(docker, /npm ci --omit=dev --workspace/);
-  assert.match(docker, /test ! -e node_modules\/react-native/);
+  // The image fails to build if an app package reached it (D-10: one guard over every app and dev package, react-native first).
+  assert.match(docker, /for p in react-native expo @expo [^;]*; do[\s\S]*?node_modules\/\$p\/package\.json[\s\S]*?a dev or app package reached the image: \$p"; exit 1/);
   assert.doesNotMatch(docker, /COPY (apps|packages)/);
   const ignored = read('.dockerignore').split(/\r?\n/);
   assert.ok(ignored.includes('apps') && ignored.includes('packages'), 'the apps stay out of the image');
@@ -384,9 +385,12 @@ test('P-02 an APK below API 36 or an iOS SDK below 26 fails the build check, and
 
 test('I-01 every push and pull request builds an Android APK and an iOS simulator app, with no secret and no account', () => {
   const workflow = read('.github/workflows/apps.yml');
-  assert.match(workflow, /on:\n {2}push:\n {4}branches: \['bhava\/\*\*', main\]\n {2}pull_request:/);
+  // Every branch (d139a4b): main by name, so the merge to main is never filtered out, and '**' for every other push.
+  assert.match(workflow, /on:\n {2}push:\n {4}branches: \[main, '\*\*'\][^\n]*\n {2}pull_request:/);
   const jobs = Object.fromEntries(workflow.split(/\n {2}(?=[a-z][a-z0-9-]*:\n {4}name:)/).slice(1).map((block) => [block.slice(0, block.indexOf(':')), block]));
-  assert.deepEqual(Object.keys(jobs), ['app-tests', 'android', 'ios', 'android-e2e']);
+  assert.deepEqual(Object.keys(jobs), ['app-tests', 'android', 'ios', 'android-e2e', 'ready']);
+  // "Apps ready" (d139a4b) runs whatever happened and waits for every other job: the one check a branch rule needs.
+  assert.match(jobs.ready, /if: always\(\)\n {4}needs: \[app-tests, android, ios, android-e2e\]/);
 
   assert.match(jobs['app-tests'], /npm run test:apps/);
   assert.match(jobs['app-tests'], /npm run parity/);
@@ -407,9 +411,11 @@ test('I-01 every push and pull request builds an Android APK and an iOS simulato
   assert.match(jobs.ios, /upload-artifact@v4/);
 
   assert.match(jobs['android-e2e'], /android-emulator-runner/);
-  assert.match(jobs['android-e2e'], /node tools\/app-e2e-server\.mjs/);
+  // The job's own server and the flows moved into apps/owner/.maestro/support with the release (d139a4b).
+  assert.match(jobs['android-e2e'], /node apps\/owner\/\.maestro\/support\/server\.mjs/);
   assert.match(jobs['android-e2e'], /API_BASE_URL: http:\/\/10\.0\.2\.2/);
-  assert.match(jobs['android-e2e'], /maestro test .* apps\/owner\/\.maestro/);
+  assert.match(jobs['android-e2e'], /bash apps\/owner\/\.maestro\/support\/run-flows\.sh/);
+  assert.match(read('apps/owner/.maestro/support/run-flows.sh'), /maestro test .* apps\/owner\/\.maestro/);
 
   // Nothing lets a broken build pass, and nothing needs an account.
   assert.doesNotMatch(workflow, /continue-on-error|secrets\.|EXPO_TOKEN|\beas (build|update|submit)\b|expo login/);
