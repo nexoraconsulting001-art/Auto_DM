@@ -27,10 +27,6 @@ export const PLAN_IN_HANDLER = Object.freeze({
   'cohorts.get': Object.freeze(['cohorts.buyers']),
   'scheduledReports.update': Object.freeze(['reports.scheduled']),
   'cartReminders.update': Object.freeze(['store.cart_reminders']),
-  'appPublishing.requestBuild': Object.freeze(['app.android', 'app.ios']),
-  'appPublishing.submissions': Object.freeze(['app.android', 'app.ios']),
-  'pushCampaigns.send': Object.freeze(['app.android', 'app.ios']),
-  'pushCredentials.save': Object.freeze(['app.android', 'app.ios']),
   // Switching AI replies on needs the add-on; switching them off, or changing the threshold, never does.
   'aiReplies.save': Object.freeze(['ai_replies']),
 });
@@ -131,10 +127,6 @@ export const ALWAYS_ON = Object.freeze([
   'app.requirements',
   'notifications.list', 'notifications.markRead', 'notifications.prefs', 'notifications.savePrefs',
   'push.register', 'push.unregister',
-  'appPublishing.get', 'appPublishing.save', 'appPublishing.validate', 'appPublishing.builds',
-  'appListing.get', 'appListing.assets',
-  'pushCampaigns.list', 'pushCampaigns.summary',
-  'pushCredentials.get',
   'billing.plan', 'billing.catalog', 'billing.change', 'billing.addItem', 'billing.removeItem', 'billing.usage', 'billing.invoices', 'billing.invoiceFile', 'billing.statements', 'billing.statementFile', 'billing.paymentMethod', 'billing.features',
   'referrals.get',
   'signup.status', 'signup.start', 'signup.firstAutomation', 'signup.finish',
