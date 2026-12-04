@@ -29,7 +29,8 @@ import { ApiError, isApiV1Url } from './contracts/api/index.js';
 import { PROVIDER_PATHS } from './contracts/api/provider.js';
 import { STORE_PROVIDER_PATHS } from './contracts/store-routes.js';
 import { sendApiError } from './modules/api-v1/respond.js';
-import { createTenantResolver, currentTenant, isSignInHost, withTenant } from './tenancy.js';
+import { createTenantResolver, currentTenant, isSignInHost, normalizeHost, withTenant } from './tenancy.js';
+import { platformHostOf } from './modules/platform-console/host.js';
 import { createPlatform, describePlatform } from './platform/index.js';
 import { createErrorSink } from './platform/error-sink.js';
 import { HEALTH_PATHS, createHealth, drainOnSignals } from './platform/health.js';
@@ -114,6 +115,22 @@ export function createApp({ db, config = defaultConfig, modules = MODULES, metaC
   app.use((_req, res, next) => {
     res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'SAMEORIGIN' });
     next();
+  });
+  // The address a request is for is its Host header whenever that header is one of ours: a business's own address, the
+  // sign-in host or the platform host. Proxies in front keep the visitor's Host, and X-Forwarded-Host only stands in for
+  // it when Host is an address of no business (a local or internal one). Everything below reads the host through
+  // req.hostname or the header itself, so a differing X-Forwarded-Host is dropped here, once, before any of them.
+  const ownHosts = new Set([appHost, platformHostOf(config)].filter(Boolean));
+  app.use(async (req, _res, next) => {
+    const forwarded = req.headers['x-forwarded-host'];
+    if (forwarded === undefined) return next();
+    try {
+      const host = normalizeHost(req.headers.host);
+      if (host && host !== normalizeHost(String(forwarded).split(',')[0]) && (ownHosts.has(host) || (await tenants.owner(host)))) delete req.headers['x-forwarded-host'];
+      return next();
+    } catch (err) {
+      return next(err);
+    }
   });
   const keepRawBody = (req, _res, buf) => (req.rawBody = buf);
   // A provider decides how big its delivery is: Meta and WhatsApp send up to 1,000 entries at once (PRD 4.3 row 14), and a Shopify
