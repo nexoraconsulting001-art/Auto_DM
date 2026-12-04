@@ -82,8 +82,10 @@ test('M-1: an add-on is granted only once paid, and the renewal after carries it
   assert.equal(Number((await shop.invoices()).at(-1).total_paise), out.payment.amount);
 });
 
-test('M-1: a monthly add-on on a yearly plan is charged for the months begun of the year left, not twelve', async (t) => {
+test('M-1: with proration none a monthly add-on on a yearly plan is charged for the months begun of the year left, not twelve', async (t) => {
   const w = await openBilling(t);
+  // 'none' (a month begun is a month) is still a choice in the console; the default is 'daily' (migration 1036, PROVISIONAL).
+  await w.sql(`UPDATE billing_settings SET proration = 'none'`);
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1', 'yearly');
   // 100 days of the year are left: four months begun.

@@ -4,7 +4,7 @@ import { BUILD_REASONS, OTA_STATUSES, SUBMISSION_STATES } from '../apps.js';
 import { Channel } from '../compliance.js';
 import { AppBuild, AppBuildRequest, AppSubmission } from './apps.js';
 import { BILLING_CYCLES, SIGNUP_MODES, SUBSCRIPTION_STATUSES } from '../billing.js';
-import { BhavaInvoice, BillingItem } from './billing.js';
+import { BhavaInvoice, BillDue, BillingItem } from './billing.js';
 import { GoliveStatus } from '../golive.js';
 import { BusinessOps } from '../metrics.js';
 import { PresetSlots } from '../themes.js';
@@ -236,6 +236,8 @@ export const PlatformBilling = z.object({
   periodEnd: Timestamp.nullable(),
   offerCode: z.string().nullable(),
   items: z.array(BillingItem),
+  /** The open pass-through bills, with their grace and whether one holds the business suspended (R9-BILL 2). */
+  billsDue: z.array(BillDue),
   overrides: z.array(z.object({ feature: z.string(), enabled: z.boolean(), limit: Count.nullable() })),
   changes: z.array(z.object({ fromPlan: z.string(), toPlan: z.string(), fromCycle: z.string(), toCycle: z.string(), actor: z.string(), source: z.string(), reason: z.string(), at: Timestamp })),
 });

@@ -4,7 +4,7 @@ import { reportError } from '../../platform/log.js';
 import { tenantId, withTenant } from '../../tenancy.js';
 import { toStatementMovement } from '../payments/balance.js';
 import { createPassThrough } from '../usage/pass-through.js';
-import { STATEMENT_INSERT, monthStatement, statementParams } from '../usage/statement-month.js';
+import { STATEMENT_INSERT, monthStatement, splitPayouts, statementParams } from '../usage/statement-month.js';
 import { balanceOf } from './files.js';
 
 /**
@@ -62,12 +62,14 @@ export function createStatements(ctx, { at }) {
     if (!p.payments && !p.shipping) return null;
     const [existing] = await db.query('SELECT * FROM settlement_statements WHERE tenant_id = $1 AND month = $2::date', [tenantId(), month]);
     if (existing) return existing;
-    const { columns } = await monthStatement(db, month, { chargeBilling: p.chargeBilling });
-    const payouts = columns.payoutsPaise;
+    const { columns, figures } = await monthStatement(db, month, { chargeBilling: p.chargeBilling });
+    // What the month paid out in all, as the gateway's report counts it: the payouts less the reversals of earlier months'
+    // payouts (their own line, R10-STMT2), so such a reversal is no mismatch.
+    const paidOut = figures.netPaidOutPaise;
     const gateway = p.payments ? await settledByGateway(p.linkedAccount, month) : null;
-    const reconciliation = gateway === null ? 'pending' : gateway === payouts ? 'matched' : 'mismatch';
+    const reconciliation = gateway === null ? 'pending' : gateway === paidOut ? 'matched' : 'mismatch';
     const [row] = await db.query(`${STATEMENT_INSERT} ON CONFLICT (tenant_id, month) DO NOTHING RETURNING *`,
-      statementParams(month, columns, reconciliation, { gatewayPaise: gateway, payoutsPaise: payouts }));
+      statementParams(month, columns, reconciliation, { gatewayPaise: gateway, payoutsPaise: columns.payoutsPaise, earlierPayoutReversalsPaise: figures.earlierReversalsPaise, paidOutPaise: paidOut }));
     await passThrough.collect(month);
     return row ?? (await db.query('SELECT * FROM settlement_statements WHERE tenant_id = $1 AND month = $2::date', [tenantId(), month]))[0];
   }
@@ -77,7 +79,7 @@ export function createStatements(ctx, { at }) {
     gatewayFeesPaise: Number(s.gateway_fees_paise), shippingPaise: Number(s.shipping_paise), commissionPaise: 0, payoutsPaise: Number(s.payouts_paise), closingBalance: balanceOf(s.closing_balance_paise),
     balanceMovements: (s.balance_movements ?? []).map(toStatementMovement),
     counts: { orders: Number(s.counts?.orders ?? 0), refunds: Number(s.counts?.refunds ?? 0), shipments: Number(s.counts?.shipments ?? 0) },
-    payouts: (s.payouts ?? []).map((p) => ({ transferId: String(p.transferId), amountPaise: Number(p.amountPaise), at: p.at })), reconciliation: s.reconciliation,
+    payouts: splitPayouts(s.payouts).payouts, earlierPayoutReversals: splitPayouts(s.payouts).earlierReversals, reconciliation: s.reconciliation,
     hasPdf: Boolean(s.pdf_key), hasCsv: Boolean(s.csv_key), sentAt: s.sent_at ? new Date(s.sent_at).toISOString() : null,
   });
 

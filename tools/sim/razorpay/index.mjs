@@ -35,7 +35,7 @@
  *       With webhook true (the default when a webhook URL is set) it also sends payment.captured or payment.failed (and
  *       order.paid), signed with the webhook secret. `amount` pays a different amount than the order's, for the mismatch case.
  *       noFee true captures it with fee and tax null, as a payment whose fee Razorpay has not yet worked out; POST
- *       /payments/fee { paymentId } then fills them in.
+ *       /payments/fee { paymentId } then fills them in. zeroFee true captures it with fee and tax reported as exactly 0.
  *   POST /capture { paymentId }                 an authorized payment is captured
  *   POST /quirks { refundIdempotency?, reversalInAnswer?, reverseAll? }   behaviour Razorpay has not documented, to test that
  *       Bhava does not depend on it: refundIdempotency false ignores X-Refund-Idempotency (every POST is a new refund);
@@ -586,7 +586,7 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
         const { fee, tax } = feeOf(amount);
         const payment = {
           id: nextId('pay'), entity: 'payment', amount, currency: order.currency, status: outcome, order_id: order.id, method: body.method ?? 'upi', amount_refunded: 0, refund_status: null,
-          captured: outcome === 'captured', fee: outcome !== 'captured' ? 0 : body.noFee ? null : fee + tax, tax: outcome !== 'captured' ? 0 : body.noFee ? null : tax,
+          captured: outcome === 'captured', fee: outcome !== 'captured' || body.zeroFee ? 0 : body.noFee ? null : fee + tax, tax: outcome !== 'captured' || body.zeroFee ? 0 : body.noFee ? null : tax,
           error_code: outcome === 'failed' ? 'BAD_REQUEST_ERROR' : null, error_description: outcome === 'failed' ? 'Payment failed' : null, created_at: seconds(sim.clock.now()), owner: order.owner,
         };
         payments.set(payment.id, payment);

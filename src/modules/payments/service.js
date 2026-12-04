@@ -8,7 +8,7 @@ import { createBalance, deductFromTransfer, postBalance, postLateReversal, postR
 import { createReconcile } from './reconcile.js';
 import { createSettings } from './settings.js';
 import { createStatement } from './statement.js';
-import { PaymentError, holdPayout, isGatewayId, lockOrder, methodOf, paiseOf, raiseAlert, rupees, writeGap, writeLine } from './util.js';
+import { PaymentError, feeReported, holdPayout, isGatewayId, lockOrder, methodOf, paiseOf, raiseAlert, rupees, writeGap, writeLine } from './util.js';
 import { createWebhooks } from './webhooks.js';
 
 /**
@@ -50,8 +50,8 @@ export function toGatewayPayment(p) {
 }
 
 /** The gateway's fee as the payment row keeps it: the fee less its GST, and the GST. -> { known, fee_paise, fee_tax_paise, fee_unknown } */
-function feeFields(gp) {
-  if (gp.feePaise === null || gp.feePaise === undefined) return { known: false, fee_paise: 0, fee_tax_paise: 0, fee_unknown: true };
+function feeFields(gp, mode) {
+  if (!feeReported(gp, mode)) return { known: false, fee_paise: 0, fee_tax_paise: 0, fee_unknown: true };
   const tax = Math.min(gp.taxPaise ?? 0, gp.feePaise);
   return { known: true, fee_paise: gp.feePaise - tax, fee_tax_paise: tax, fee_unknown: false };
 }
@@ -184,7 +184,7 @@ export function createPayments(ctx) {
   async function recordDuplicate(t, order, row, gp, salePaymentId) {
     const amount = paiseOf(gp.amountPaise);
     const keepable = Boolean(amount && amount > 0 && gp.currency === 'INR');
-    const { known: _known, ...fee } = feeFields(gp);
+    const { known: _known, ...fee } = feeFields(gp, row.mode);
     const fields = { gateway_payment_id: gp.id, method: gp.method, ...fee, needs_review: true, error_code: 'duplicate_capture', transfer_paise: 0 };
     let dup = null;
     if (keepable && Number(row.id) !== Number(salePaymentId)) {
@@ -244,7 +244,7 @@ export function createPayments(ctx) {
           return { outcome: 'duplicate_capture' };
         }
         // The fee this payment was captured without, now reported: kept, and a held transfer can go (R10-PAY M2).
-        if (row.fee_unknown && row.gateway_payment_id === gp.id && gp.feePaise !== null) {
+        if (row.fee_unknown && row.gateway_payment_id === gp.id && feeReported(gp, row.mode)) {
           const learnt = await learnFee(t, row, gp);
           return { outcome: 'processed', transferFor: learnt.mode === 'managed' && learnt.purpose !== 'duplicate' ? Number(learnt.id) : null };
         }
@@ -272,7 +272,7 @@ export function createPayments(ctx) {
         return { outcome: 'amount_mismatch' };
       }
 
-      const { known, ...fee } = feeFields(gp);
+      const { known, ...fee } = feeFields(gp, row.mode);
       const set = { gateway_payment_id: gp.id, method: gp.method, ...fee, captured_at: new Date(), error_code: '' };
       // Managed: the seller's transfer is the sale less the gateway's fee and its GST (S-70, F-113). It is made right after
       // this commits (sendTransfer), and the payments check sends it again if that answer is lost. With no fee reported it
@@ -308,7 +308,7 @@ export function createPayments(ctx) {
    * the sale less the fee. -> the payment row
    */
   async function learnFee(t, row, gp) {
-    const { known, ...fee } = feeFields(gp);
+    const { known, ...fee } = feeFields(gp, row.mode);
     if (!known || !row.fee_unknown) return row;
     const set = { ...fee };
     if (row.mode === 'managed' && !row.transfer_id && row.purpose !== 'duplicate') set.transfer_paise = Math.max(Number(row.reversed_paise), Number(row.amount_paise) - gp.feePaise);
@@ -326,7 +326,7 @@ export function createPayments(ctx) {
       if (!found) return null;
       await lockOrder(t, found.order_id);
       const [row] = await t.query('SELECT * FROM payments WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenantId(), paymentId]);
-      if (!gp || !row.fee_unknown || row.status !== 'captured' || gp.id !== row.gateway_payment_id || gp.feePaise === null) return row;
+      if (!gp || !row.fee_unknown || row.status !== 'captured' || gp.id !== row.gateway_payment_id || !feeReported(gp, row.mode)) return row;
       return learnFee(t, row, gp);
     });
   }

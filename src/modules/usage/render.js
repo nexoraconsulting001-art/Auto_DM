@@ -21,6 +21,10 @@ export function csvCell(value) {
 }
 const row = (cells) => cells.map(csvCell).join(',');
 
+/** A reversal of an earlier month's payout (R10-STMT2, PROVISIONAL): its own line, with the payout's month. */
+export const earlierReversalLabel = (r) => `Reversal of an earlier payout (${r.payoutMonth})`;
+const sumOf = (list) => (list ?? []).reduce((total, r) => total + Number(r.amountPaise), 0);
+
 const balanceText = (paise) => (paise >= 0 ? `${money(paise)} owed to you` : `${money(-paise)} owed to Bhava`);
 
 export function statementCsv({ businessName, statement, lines, payoutsIncludeShipping }) {
@@ -37,6 +41,7 @@ export function statementCsv({ businessName, statement, lines, payoutsIncludeShi
     row(['Shipping charges', -s.shippingPaise]),
     row(['Commission', 0]),
     row(['Payouts', -s.payoutsPaise]),
+    ...((s.earlierPayoutReversals ?? []).length ? [row(['Reversals of earlier payouts', sumOf(s.earlierPayoutReversals)]), row(['Paid out in all', -(s.payoutsPaise - sumOf(s.earlierPayoutReversals))])] : []),
     '',
     // The balance with Bhava is its ledger's (M-4, R9-M4-F1): each movement of the month once, never a figure worked out here.
     row(['Balance with Bhava', 'Amount (paise)', 'Balance after (paise)', 'Order', 'Date']),
@@ -51,6 +56,7 @@ export function statementCsv({ businessName, statement, lines, payoutsIncludeShi
     '',
     row(['Payout', 'Transfer reference', 'Amount (paise)', 'Date']),
     ...s.payouts.map((p) => row(['Payout', p.transferId, p.amountPaise, new Date(p.at).toISOString()])),
+    ...(s.earlierPayoutReversals ?? []).map((r) => row([earlierReversalLabel(r), r.transferId, -r.amountPaise, new Date(r.at).toISOString()])),
     '',
     row(['Line', 'Kind', 'Order', 'Reference', 'Amount (paise)', 'Date', 'In this statement']),
     ...lines.map((l) => row([l.id, LABELS[l.kind] ?? l.kind, l.orderNumber, l.ref, l.amountPaise, new Date(l.at).toISOString(), l.counted ? 'yes' : (l.kind === 'shipping_charge' && !payoutsIncludeShipping ? 'billed on invoice' : 'no')])),
@@ -85,6 +91,10 @@ export function statementPdf({ businessName, statement }) {
     line(`Shipping charges, at cost (${s.counts.shipments} shipments)`, -s.shippingPaise);
     line('Commission: Bhava takes no share of your sales', 0);
     line('Payouts to your bank account', -s.payoutsPaise);
+    if ((s.earlierPayoutReversals ?? []).length) {
+      line('Reversals of earlier payouts', sumOf(s.earlierPayoutReversals));
+      line('Paid out in all', -(s.payoutsPaise - sumOf(s.earlierPayoutReversals)));
+    }
     doc.moveDown();
     doc.font('Helvetica-Bold').text('Balance with Bhava', 48);
     line('Opening balance', balanceText(s.openingBalancePaise));
@@ -96,6 +106,7 @@ export function statementPdf({ businessName, statement }) {
     doc.font('Helvetica');
     if (!s.payouts.length) doc.text('No payouts this month.');
     for (const p of s.payouts) line(`${new Date(p.at).toISOString().slice(0, 10)}  ${p.transferId || 'no reference'}`, p.amountPaise);
+    for (const r of s.earlierPayoutReversals ?? []) line(`${new Date(r.at).toISOString().slice(0, 10)}  ${earlierReversalLabel(r)}  ${r.transferId || 'no reference'}`, -r.amountPaise);
     doc.moveDown();
     const status = { matched: 'Matches the payment gateway\'s settlement report and the courier\'s charges.', mismatch: 'Differs from the provider reports. Each difference is listed below.', pending: 'Not yet checked against the provider reports.' }[s.reconciliation];
     doc.font('Helvetica-Bold').text('Reconciliation', 48).font('Helvetica').text(pdfText(status));

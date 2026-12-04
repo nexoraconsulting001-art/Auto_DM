@@ -66,7 +66,7 @@ test('F-33 F-34: a downgrade says what switches off and when, and a keep-my-plan
 });
 
 function window_plan() {
-  return { plan: 't2', planName: 'Grow', cycle: 'monthly', status: 'active', nextChargePaise: 119_900, periodEnd: '2026-12-01T00:00:00.000Z', graceUntil: null, nextPlan: null, nextCycle: null, offer: null, hasPaymentMethod: true, items: [] };
+  return { plan: 't2', planName: 'Grow', cycle: 'monthly', status: 'active', nextChargePaise: 119_900, periodEnd: '2026-12-01T00:00:00.000Z', graceUntil: null, nextPlan: null, nextCycle: null, offer: null, hasPaymentMethod: true, items: [], billsDue: [] };
 }
 
 test('F-28: changing money first asks for a fresh check, and only then sends it', async ({ page }) => {

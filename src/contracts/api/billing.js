@@ -35,6 +35,18 @@ export const BillingItem = z.object({
 });
 /** One referral credit paid out as free days of the plan: credit / the plan's daily price, rounded down, at least 1. */
 export const BillingReferralDays = z.object({ days: z.number().int().min(1), creditPaise: Paise, grantedAt: Timestamp });
+/**
+ * A pass-through bill not yet paid (R9-BILL decision 2, PROVISIONAL): WhatsApp, AI and courier costs on their own bill. Past
+ * graceUntil unpaid it suspends the business as an unpaid plan does (suspended), until it is paid on payUrl.
+ */
+export const BillDue = z.object({
+  id: Id,
+  amountPaise: Paise,
+  createdAt: Timestamp,
+  graceUntil: Timestamp.nullable(),
+  suspended: z.boolean(),
+  payUrl: z.string().nullable(),
+});
 export const BillingOffer = z.object({ code: z.string(), name: z.string(), percentOff: z.number().int().min(1).max(100), forLife: z.boolean() });
 export const BillingPlan = z.object({
   plan: Plan,
@@ -58,6 +70,7 @@ export const BillingPlan = z.object({
   freeDays: Count,
   /** The billing history of those payouts, newest first. */
   referralDays: z.array(BillingReferralDays),
+  billsDue: z.array(BillDue),
 });
 
 export const CatalogPlan = z.object({
@@ -191,6 +204,12 @@ export const SettlementStatement = z.object({
   })),
   counts: z.object({ orders: Count, refunds: Count, shipments: Count }),
   payouts: z.array(z.object({ transferId: z.string(), amountPaise: Paise, at: Timestamp })),
+  /**
+   * Reversals in this month of payouts made in an earlier month (payoutMonth, YYYY-MM), each its own line "reversal of an
+   * earlier payout": not set against this month's payouts, and no mismatch; what was paid out in all is payoutsPaise less
+   * these (R10-STMT2, PROVISIONAL).
+   */
+  earlierPayoutReversals: z.array(z.object({ transferId: z.string(), amountPaise: Paise, at: Timestamp, payoutMonth: z.string().regex(/^\d{4}-\d{2}$/) })),
   reconciliation: z.enum(['pending', 'matched', 'mismatch']),
   hasPdf: z.boolean(),
   hasCsv: z.boolean(),

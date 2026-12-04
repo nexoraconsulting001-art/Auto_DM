@@ -12,7 +12,7 @@ export const AT = '2026-11-14T10:00:00.000Z';
 const plan = (code, name, rank, monthlyPaise, yearlyPaise, includedDms) => ({ code, name, rank, monthlyPaise, yearlyPaise, includedDms, current: code === 't2' });
 
 export const PLAN = {
-  plan: 't2', planName: 'Grow', cycle: 'monthly', status: 'active', nextChargePaise: 119_900, periodEnd: '2026-12-01T00:00:00.000Z', graceUntil: null, nextPlan: null, nextCycle: null, offer: null, hasPaymentMethod: false, items: [],
+  plan: 't2', planName: 'Grow', cycle: 'monthly', status: 'active', nextChargePaise: 119_900, periodEnd: '2026-12-01T00:00:00.000Z', graceUntil: null, nextPlan: null, nextCycle: null, offer: null, hasPaymentMethod: false, items: [], billsDue: [],
 };
 export const CATALOG = {
   plans: [plan('free', 'Free', 0, 0, 0, 100), plan('t1', 'Start', 1, 59_900, 599_000, 500), plan('t2', 'Grow', 2, 119_900, 1_199_000, 2000), plan('t3', 'Shop', 3, 249_900, 2_499_000, 5000), plan('t4', 'Scale', 4, 499_900, 4_999_000, 20_000), plan('t5', 'Brand', 5, 999_900, 9_999_000, null)],

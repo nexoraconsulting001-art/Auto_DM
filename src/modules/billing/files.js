@@ -3,6 +3,8 @@ import PDFDocument from 'pdfkit';
 import { tenantId } from '../../tenancy.js';
 import { money, pdfText } from '../invoices/pdf.js';
 import { BALANCE_LABELS } from '../payments/balance.js';
+import { earlierReversalLabel } from '../usage/render.js';
+import { splitPayouts } from '../usage/statement-month.js';
 
 /**
  * Bhava's own documents to a business, as files (PRD 5.12): the invoice or credit note PDF, and the monthly settlement
@@ -119,16 +121,20 @@ export const balanceOf = signed;
  * movement, closing), then each payout with its transfer reference.
  */
 export function statementCsv(s) {
+  const { payouts, earlierReversals } = splitPayouts(s.payouts);
+  const back = earlierReversals.reduce((total, r) => total + r.amountPaise, 0);
   const esc = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
   const rows = [
     ['Month', String(s.month).slice(0, 10)], ['Sales (paise)', s.sales_paise], ['Refunds (paise)', s.refunds_paise],
     ['Gateway fees at cost (paise)', s.gateway_fees_paise], ['Shipping at cost (paise)', s.shipping_paise], ['Commission (paise)', s.commission_paise], ['Payouts (paise)', s.payouts_paise],
+    ...(earlierReversals.length ? [['Reversals of earlier payouts (paise)', back], ['Paid out in all (paise)', Number(s.payouts_paise) - back]] : []),
     ['Orders', s.counts?.orders ?? 0], ['Refunds', s.counts?.refunds ?? 0], ['Shipments', s.counts?.shipments ?? 0], ['Reconciliation', s.reconciliation],
     [], ['Balance with Bhava', 'Amount (paise)', 'Balance after (paise)', 'Order', 'At'],
     ['Opening balance (paise)', s.opening_balance_paise],
     ...(s.balance_movements ?? []).map((m) => [BALANCE_LABELS[m.kind] ?? m.kind, m.amountPaise, m.balanceAfterPaise, m.orderNumber ?? '', m.at]),
     ['Closing balance (paise)', s.closing_balance_paise],
-    [], ['Payout transfer', 'Amount (paise)', 'At'], ...(s.payouts ?? []).map((p) => [p.transferId, p.amountPaise, p.at]),
+    [], ['Payout transfer', 'Amount (paise)', 'At'], ...payouts.map((p) => [p.transferId, p.amountPaise, p.at]),
+    ...earlierReversals.map((r) => [`${earlierReversalLabel(r)} ${r.transferId}`, -r.amountPaise, r.at]),
   ];
   return Buffer.from(rows.map((r) => r.map(esc).join(',')).join('\n') + '\n', 'utf8');
 }
@@ -153,6 +159,12 @@ export function statementPdf(s, business) {
     row(`Shipping, at cost (${s.counts?.shipments ?? 0} shipments)`, money(s.shipping_paise));
     row('Bhava commission', money(0));
     row('Payouts', money(s.payouts_paise));
+    const { payouts, earlierReversals } = splitPayouts(s.payouts);
+    if (earlierReversals.length) {
+      const back = earlierReversals.reduce((total, r) => total + r.amountPaise, 0);
+      row('Reversals of earlier payouts', `-${money(back)}`);
+      row('Paid out in all', `${Number(s.payouts_paise) - back < 0 ? '-' : ''}${money(Math.abs(Number(s.payouts_paise) - back))}`);
+    }
     y += 10;
     // The balance with Bhava is its ledger's (M-4): what the month's movements did to it, never a second figure worked out here.
     doc.fillColor(MUTED).fontSize(8).text('Balance with Bhava', left, y);
@@ -170,9 +182,11 @@ export function statementPdf(s, business) {
     y += 10;
     doc.fillColor(MUTED).fontSize(8).text('Payouts', left, y);
     y += 14;
-    for (const p of s.payouts ?? []) {
-      doc.fillColor(INK).fontSize(8).text(`${pdfText(p.transferId)}  ${dateText(p.at)}`, left, y);
-      doc.text(money(p.amountPaise), left, y, { width, align: 'right' });
+    const listed = [...payouts.map((p) => ({ label: pdfText(p.transferId), paise: p.amountPaise, at: p.at })),
+      ...earlierReversals.map((r) => ({ label: `${earlierReversalLabel(r)}  ${pdfText(r.transferId)}`, paise: -r.amountPaise, at: r.at }))];
+    for (const p of listed) {
+      doc.fillColor(INK).fontSize(8).text(`${p.label}  ${dateText(p.at)}`, left, y);
+      doc.text(`${p.paise < 0 ? '-' : ''}${money(Math.abs(p.paise))}`, left, y, { width, align: 'right' });
       y += 12;
       if (y > doc.page.height - 80) {
         doc.addPage();
