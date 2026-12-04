@@ -53,13 +53,19 @@ function QuietHours({ saved }) {
   );
 }
 
+/**
+ * One switch saves at once and moves at once. The switch is drawn from `moving` (React state, set in the change handler
+ * itself) while its save is on the way: the query cache's own copy reaches the page only after the cache's next
+ * notification (a later task), and until then React puts a controlled checkbox back to the old value, so a tap would
+ * seem not to take. The cache still holds the choice too, so the rest of the page agrees, and a refusal puts both back.
+ */
 function Choices({ prefs }) {
   const queries = useQueryClient();
   const [problem, setProblem] = useState('');
+  const [moving, setMoving] = useState(null);
   const choose = useMutation({
     mutationFn: ({ kind, channel, enabled }) => api.notifications.savePrefs(choiceBody(kind, channel, enabled)),
     onMutate: ({ kind, channel, enabled }) => {
-      setProblem('');
       const before = queries.getQueryData(PREFS_KEY);
       queries.setQueryData(PREFS_KEY, (current) => (current ? withChoice(current, kind, channel, enabled) : current));
       return { before };
@@ -69,7 +75,16 @@ function Choices({ prefs }) {
       if (context?.before) queries.setQueryData(PREFS_KEY, context.before);
       setProblem(error.message);
     },
+    onSettled: () => setMoving(null),
   });
+  const shownChoice = (kind, channel) => (moving && moving.kind === kind && moving.channel === channel
+    ? moving.enabled
+    : Boolean(prefs.events[kind]?.[channel]));
+  function switchTo(kind, channel, enabled) {
+    setProblem('');
+    setMoving({ kind, channel, enabled });
+    choose.mutate({ kind, channel, enabled });
+  }
 
   return (
     <Panel title="What you hear about">
@@ -92,9 +107,9 @@ function Choices({ prefs }) {
                   <Toggle
                     key={channel}
                     label={available ? CHANNEL_LABELS[channel] : `${CHANNEL_LABELS[channel]} (not set up yet)`}
-                    checked={Boolean(prefs.events[kind.kind]?.[channel])}
+                    checked={shownChoice(kind.kind, channel)}
                     disabled={!available || choose.isPending}
-                    onChange={(event) => choose.mutate({ kind: kind.kind, channel, enabled: event.target.checked })}
+                    onChange={(event) => switchTo(kind.kind, channel, event.target.checked)}
                   />
                 );
               })
