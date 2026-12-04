@@ -59,6 +59,34 @@ function PlanSummary({ plan }) {
   );
 }
 
+/**
+ * Bhava's bills for WhatsApp, AI and courier costs not yet paid (R9-BILL 2, PROVISIONAL). Unpaid past its grace a bill pauses
+ * sending, as an unpaid plan does, until it is paid on Razorpay's page.
+ */
+function BillsDue({ bills, money }) {
+  if (!bills?.length) return null;
+  return (
+    <Panel title="Bills due">
+      {bills.some((b) => b.suspended) && <Banner tone="bad">Sending is paused until your overdue bill is paid. Your data is safe.</Banner>}
+      <ul className="p7-list" aria-label="Bills due">
+        {bills.map((bill) => (
+          <li key={bill.id} className="p7-item" data-testid="bill-due">
+            <span className="grow">
+              <strong>{formatPaise(bill.amountPaise)}</strong>
+              <span className="p7-meta">
+                WhatsApp, AI and courier costs · billed {formatDate(bill.createdAt)}
+                {bill.suspended ? ' · overdue' : bill.graceUntil ? ` · pay by ${formatDate(bill.graceUntil)}` : ''}
+              </span>
+            </span>
+            {bill.suspended && <Badge tone="bad">Overdue</Badge>}
+            {safeFileUrl(bill.payUrl) && <Button variant={bill.suspended ? 'primary' : 'outline'} aria-label={`Pay bill ${bill.id}`} onClick={() => money.hosted(bill.payUrl)}>Pay</Button>}
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
 function ChangeSheet({ catalog, plan, target, onClose, money }) {
   const dialog = useRef(null);
   const [cycle, setCycle] = useState(plan.cycle);
@@ -291,6 +319,7 @@ export default function BillingPage() {
         {(planData) => (
           <>
             <PlanSummary plan={planData} />
+            <BillsDue bills={planData.billsDue} money={money} />
             <Screen query={catalog} label="Loading plans" errorTitle="We couldn’t load the plans">
               {(catalogData) => (
                 <>

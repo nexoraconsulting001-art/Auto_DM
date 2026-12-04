@@ -33,6 +33,18 @@ export const BillingItem = z.object({
   startsAt: Timestamp,
   endsAt: Timestamp.nullable(),
 });
+/**
+ * A pass-through bill not yet paid (R9-BILL decision 2, PROVISIONAL): WhatsApp, AI and courier costs on their own bill. Past
+ * graceUntil unpaid it suspends the business as an unpaid plan does (suspended), until it is paid on payUrl.
+ */
+export const BillDue = z.object({
+  id: Id,
+  amountPaise: Paise,
+  createdAt: Timestamp,
+  graceUntil: Timestamp.nullable(),
+  suspended: z.boolean(),
+  payUrl: z.string().nullable(),
+});
 export const BillingOffer = z.object({ code: z.string(), name: z.string(), percentOff: z.number().int().min(1).max(100), forLife: z.boolean() });
 export const BillingPlan = z.object({
   plan: Plan,
@@ -49,6 +61,7 @@ export const BillingPlan = z.object({
   offer: BillingOffer.nullable(),
   hasPaymentMethod: z.boolean(),
   items: z.array(BillingItem),
+  billsDue: z.array(BillDue),
 });
 
 export const CatalogPlan = z.object({

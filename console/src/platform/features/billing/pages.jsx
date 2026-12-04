@@ -83,6 +83,20 @@ export function BusinessBillingPage() {
               ]}
               />
             </Panel>
+            <Panel title="Bills due">
+              {billing.billsDue?.length ? (
+                <ListCard>
+                  {billing.billsDue.map((bill) => (
+                    <ListRow
+                      key={bill.id}
+                      title={`Bill ${bill.id} · ${formatPaise(bill.amountPaise)}`}
+                      meta={<>WhatsApp, AI and courier costs · made <When value={bill.createdAt} />{bill.graceUntil ? <> · grace until <When value={bill.graceUntil} /></> : ' · not yet payable'}</>}
+                      trailing={bill.suspended ? <Badge tone="bad">Suspending</Badge> : <Badge tone="warn">Unpaid</Badge>}
+                    />
+                  ))}
+                </ListCard>
+              ) : <p className="muted">No bills due.</p>}
+            </Panel>
             <Panel title="Add-ons and packs">
               {billing.items.length ? (
                 <ListCard>

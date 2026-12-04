@@ -24,7 +24,8 @@ import { creditLines, discountFor, taxedLine, totalsOf } from './money.js';
  *   renewals()                                 queues the next period's add-on lines; makes the monthly pass-through bills
  *   applyBill / openBill / expireBill          one-off bills (billing_charges): an add-on charged when bought and granted
  *                                              once paid (M-1), an upgrade's difference (M3), the monthly and the final pass-through bill (M-2)
- *   graceSweep()                               reminders during grace, then the owner-locked pause (or Free) after it
+ *   graceSweep()                               reminders during grace, then the owner-locked pause (or Free) after it; the
+ *                                              same for an unpaid pass-through bill (R9-BILL 2, PROVISIONAL)
  *   platform.*                                 the Platform Console's view and overrides (platform.js)
  *
  * Every change of state runs in one transaction under a per-business advisory lock, so two requests or a request and a
@@ -185,9 +186,16 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
   }
 
   /**
-   * Moves tenants.status to what the subscription says (PRD 5.1, 5.12; R3-MONEY-1): a suspended subscription suspends the
-   * business, and when it is no longer suspended the business gets back the status it had. Only a suspension billing made
-   * is lifted (billing_suspended_from marks it). Runs after the transaction that changed the subscription, on the platform
+   * An open pass-through bill whose grace ran out holds the business suspended until it is paid, as an unpaid plan does
+   * (R9-BILL decision 2, PROVISIONAL): the same owner-locked pause and tenants.status. Bhava's team resuming billing
+   * releases it (hold_released_at). SQL on billing_charges as b.
+   */
+  const BILL_HOLDS = `b.kind = 'pass_through' AND b.status = 'open' AND b.suspended_at IS NOT NULL AND b.hold_released_at IS NULL`;
+
+  /**
+   * Moves tenants.status to what the subscription says (PRD 5.1, 5.12; R3-MONEY-1): a suspended subscription (or an unpaid
+   * bill past its grace, BILL_HOLDS) suspends the business, and when neither holds it the business gets back the status it
+   * had. Only a suspension billing made is lifted (billing_suspended_from marks it). Runs after the transaction that changed the subscription, on the platform
    * handle (the app login cannot write tenants.status), re-reading both rows under their locks, so it always ends at the
    * subscription's last word; graceSweep() runs it for any business whose two rows disagree.
    */
@@ -195,7 +203,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     return platformDb.tx(async (p) => {
       const [s] = await p.query('SELECT status FROM subscriptions WHERE tenant_id = $1 FOR UPDATE', [business]);
       await p.query('SELECT id FROM tenants WHERE id = $1 FOR UPDATE', [business]);
-      if (s?.status === 'suspended') {
+      const [held] = await p.query(`SELECT 1 FROM billing_charges b WHERE b.tenant_id = $1 AND ${BILL_HOLDS} LIMIT 1`, [business]);
+      if (s?.status === 'suspended' || held) {
         return (await p.query(
           `UPDATE tenants SET status = 'suspended', billing_suspended_from = status WHERE id = $1 AND status IN ('onboarding', 'active', 'paused') RETURNING id`,
           [business],
@@ -219,15 +228,39 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       [tenantId()],
     );
   }
-  /** Lifts billing's hold only: an owner's or support's own pause stays. */
+  /** Lifts billing's hold only: an owner's or support's own pause stays, and so does billing's while an unpaid bill holds it. */
   async function releaseSends(t) {
     const rows = await t.query(
       `UPDATE compliance_settings SET paused = false, paused_by = NULL, paused_at = NULL, pause_reason = '', pause_store = false, updated_at = now()
-       WHERE tenant_id = $1 AND paused AND paused_by = 'billing' RETURNING tenant_id`,
+       WHERE tenant_id = $1 AND paused AND paused_by = 'billing' AND NOT EXISTS (SELECT 1 FROM billing_charges b WHERE b.tenant_id = $1 AND ${BILL_HOLDS}) RETURNING tenant_id`,
       [tenantId()],
     );
     return rows.length > 0;
   }
+  /** A grace reminder (F-53), for an unpaid plan or bill: one a day, by its key. -> how the owner was told */
+  const remindGrace = (t, { key, daysLeft, data, what }) => tell(t, {
+    kind: 'billing.grace_reminder', key, data: { days: daysLeft, ...data },
+    message: `${what} is overdue. Sending pauses in ${daysLeft} day${daysLeft === 1 ? '' : 's'} unless it is paid.`,
+  });
+  /** Grace ran out: the owner-locked pause of every send, the owner told, audited. The caller syncs tenants.status after it commits. */
+  async function suspendSends(t, { key, data, target, message }) {
+    await holdSends(t);
+    await tell(t, { kind: 'billing.suspended', key, data, message });
+    await writeAudit(t, { actor: 'billing', action: 'billing.suspended', target });
+  }
+  /** Bills due (R9-BILL 2): the open pass-through bills, oldest first, with their grace and whether one holds the business. */
+  async function billsDue(q) {
+    const rows = await q.query(
+      `SELECT id, amount_paise, provider_url, created_at, grace_until, suspended_at, hold_released_at FROM billing_charges
+       WHERE tenant_id = $1 AND kind = 'pass_through' AND status = 'open' ORDER BY id`,
+      [tenantId()],
+    );
+    return rows.map((b) => ({
+      id: Number(b.id), amountPaise: Number(b.amount_paise), createdAt: iso(b.created_at), graceUntil: iso(b.grace_until),
+      suspended: Boolean(b.suspended_at && !b.hold_released_at), payUrl: b.provider_url || null,
+    }));
+  }
+
   /** The compliance row exists before a transaction touches it (repos.compliance.settings makes it, with its salt). */
   const ensureCompliance = async () => {
     await ctx.repos.compliance?.settings?.();
@@ -312,7 +345,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       periodEnd: iso(s?.current_period_end), graceUntil: iso(s?.grace_until),
       nextPlan: s?.next_plan ?? (pending ? s.plan : null), nextCycle: s?.next_cycle ?? (pending && s.cycle !== t.billing_cycle ? s.cycle : null),
       offer: offer && { code: offer.code, name: offer.name, percentOff: offer.percentOff, forLife: offer.forLife },
-      hasPaymentMethod: Boolean(paid), items: items.map((row) => toItem(row, addons)),
+      hasPaymentMethod: Boolean(paid), items: items.map((row) => toItem(row, addons)), billsDue: await billsDue(q),
     };
   }
 
@@ -669,7 +702,13 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
         customerId, receipt: receiptOf(bill), description: { item: 'Bhava add-on', plan: 'Bhava plan upgrade' }[bill.kind] ?? 'Bhava: WhatsApp, AI and courier costs',
         lines: bill.lines.map((l) => ({ name: l.description, amountPaise: Number(l.totalPaise) })), expireBy: bill.expires_at, notes: { tenant: String(tenantId()) },
       });
-      await t.query('UPDATE billing_charges SET provider_invoice_id = $3, provider_url = $4 WHERE tenant_id = $1 AND id = $2', [tenantId(), bill.id, made.id, String(made.shortUrl ?? '').slice(0, 300)]);
+      // An unpaid pass-through bill's grace (R9-BILL 2) runs from when it can first be paid.
+      const graceDays = Number((await settingsOf(t))?.grace_days ?? 0);
+      await t.query(
+        `UPDATE billing_charges SET provider_invoice_id = $3, provider_url = $4,
+           grace_until = CASE WHEN kind = 'pass_through' THEN COALESCE(grace_until, $5::timestamptz) ELSE grace_until END WHERE tenant_id = $1 AND id = $2`,
+        [tenantId(), bill.id, made.id, String(made.shortUrl ?? '').slice(0, 300), iso(new Date(+at() + graceDays * DAY))],
+      );
       return made.shortUrl || null;
     });
   }
@@ -1187,6 +1226,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       let granted = null;
       let upgraded = false;
       let upgradeLate = false;
+      let lifted = false;
+      let released = false;
       if (!paidTwice) {
         await t.query(`UPDATE billing_charges SET status = 'paid', provider_payment_id = $3, invoice_id = $4, paid_at = now() WHERE tenant_id = $1 AND id = $2`, [business, bill.id, ev.payment.id, invoice.id]);
         if (bill.kind === 'item') {
@@ -1198,12 +1239,18 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
           upgradeLate = !upgraded;
         } else {
           await t.query('UPDATE pass_through_charges SET invoice_id = $3 WHERE tenant_id = $1 AND billing_charge_id = $2 AND invoice_id IS NULL', [business, bill.id, invoice.id]);
+          if (bill.suspended_at && !bill.hold_released_at) {
+            // It held the business suspended (R9-BILL 2): paid, it holds no more. Sends start again unless the plan or another bill still holds them.
+            lifted = true;
+            if ((await subOf(t))?.status !== 'suspended') released = await releaseSends(t);
+            if (released) await tell(t, { kind: 'billing.resumed', key: `billing:bill-resumed:${bill.id}`, data: { billId: Number(bill.id) }, message: 'Your bill is paid. Bhava is sending again.' });
+          }
         }
       }
       await writeAudit(t, { actor: 'billing', action: 'billing.bill_paid', target: `invoice:${invoice.id}`, details: { bill: Number(bill.id), kind: bill.kind, amountPaise: ev.payment.amountPaise ?? 0, invoice: invoice.number } });
       const expected = Number(bill.amount_paise);
       return {
-        outcome: 'processed', bill, invoiceId: invoice.id, granted, endedUnpaid, paidTwice, upgraded, upgradeLate,
+        outcome: 'processed', bill, invoiceId: invoice.id, granted, endedUnpaid, paidTwice, upgraded, upgradeLate, lifted, released,
         mismatch: expected !== Number(ev.payment.amountPaise ?? 0) ? { expected, got: Number(ev.payment.amountPaise ?? 0) } : null,
       };
     });
@@ -1223,6 +1270,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       });
     }
     if (out.upgraded) await syncPlan(business, { source: 'billing', reason: `upgrade paid (bill ${out.bill.id})` });
+    if (out.lifted) await syncStatus(business);
+    if (out.released) await switchesChanged();
     if (out.mismatch) {
       log.warn('billing.amount_mismatch', { tenantId: business, invoice: out.invoiceId, expected: out.mismatch.expected, got: out.mismatch.got });
       await opsAlert(platformDb, { tenantId: business, kind: 'billing.amount_mismatch', message: `A Bhava bill payment of ${out.mismatch.got} paise does not match the ${out.mismatch.expected} paise its invoice lists (invoice ${out.invoiceId}). Check it and issue a credit note if needed.`, target: `invoice:${out.invoiceId}`, dedupeKey: `billing-mismatch:${out.invoiceId}` });
@@ -1588,9 +1637,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
         try {
           if (new Date(row.grace_until) > nowAt) {
             const daysLeft = Math.max(1, Math.ceil((new Date(row.grace_until) - nowAt) / DAY));
-            const how = await db.tx((t) => tell(t, {
-              kind: 'billing.grace_reminder', key: `billing:grace:${row.id}:${+new Date(row.grace_until)}:${daysLeft}`, data: { days: daysLeft, subscriptionId: Number(row.id) },
-              message: `Your Bhava payment is overdue. Sending pauses in ${daysLeft} day${daysLeft === 1 ? '' : 's'} unless it is paid.`,
+            const how = await db.tx((t) => remindGrace(t, {
+              key: `billing:grace:${row.id}:${+new Date(row.grace_until)}:${daysLeft}`, daysLeft, data: { subscriptionId: Number(row.id) }, what: 'Your Bhava payment',
             }));
             if (how) done.reminded += 1;
             return;
@@ -1607,9 +1655,10 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
               return { s, how: 'free' };
             }
             await t.query(`UPDATE subscriptions SET status = 'suspended', suspended_at = now(), updated_at = now() WHERE id = $1`, [s.id]);
-            await holdSends(t);
-            await tell(t, { kind: 'billing.suspended', key: `billing:suspended:${s.id}:${+new Date(s.grace_until)}`, data: { subscriptionId: Number(s.id) }, message: 'Sending is paused because your Bhava payment is overdue. Your data is safe. Pay to start again.' });
-            await writeAudit(t, { actor: 'billing', action: 'billing.suspended', target: `subscription:${s.id}` });
+            await suspendSends(t, {
+              key: `billing:suspended:${s.id}:${+new Date(s.grace_until)}`, data: { subscriptionId: Number(s.id) }, target: `subscription:${s.id}`,
+              message: 'Sending is paused because your Bhava payment is overdue. Your data is safe. Pay to start again.',
+            });
             return { s, how: 'suspend' };
           });
           if (!moved) return;
@@ -1630,17 +1679,71 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
         }
       });
     }
-    // A business whose status and subscription disagree (a run stopped between the two writes) is brought into line.
+    await billsGrace(settings, nowAt, done);
+    // A business whose status and subscription (or bills) disagree (a run stopped between the two writes) is brought into line.
+    const holds = `EXISTS (SELECT 1 FROM billing_charges b WHERE b.tenant_id = t.id AND ${BILL_HOLDS})`;
     const drifted = await platformDb.query(
       `SELECT t.id FROM tenants t LEFT JOIN subscriptions s ON s.tenant_id = t.id
-        WHERE (s.status = 'suspended' AND t.status IN ('onboarding', 'active', 'paused'))
-           OR (t.status = 'suspended' AND t.billing_suspended_from IS NOT NULL AND s.status IS DISTINCT FROM 'suspended')
+        WHERE ((s.status = 'suspended' OR ${holds}) AND t.status IN ('onboarding', 'active', 'paused'))
+           OR (t.status = 'suspended' AND t.billing_suspended_from IS NOT NULL AND s.status IS DISTINCT FROM 'suspended' AND NOT ${holds})
         ORDER BY t.id`,
     );
     for (const { id } of drifted) {
       await withTenant(id, () => syncStatus(Number(id))).catch((err) => reportError(err, { msg: 'billing.status_sync_failed', tenantId: id }));
     }
     return done;
+  }
+
+  /**
+   * An unpaid pass-through bill (R9-BILL decision 2, PROVISIONAL) takes the same path as an unpaid plan, with the same
+   * settings: billing_settings.grace_days of grace from when it could first be paid (openBill sets grace_until; a bill made
+   * before that column, still open, starts its grace now), a reminder a day, then the same owner-locked pause of sends and
+   * tenants.status 'suspended' (syncStatus), lifted when it is paid (applyBill) or Bhava's team resumes billing. A bill is
+   * money owed, so it is always suspension, whatever after_grace says ('move_to_free' would not settle it).
+   */
+  async function billsGrace(settings, nowAt, done) {
+    await platformDb.query(
+      `UPDATE billing_charges SET grace_until = $1::timestamptz WHERE kind = 'pass_through' AND status = 'open' AND provider_invoice_id IS NOT NULL AND grace_until IS NULL`,
+      [iso(new Date(+nowAt + Number(settings.grace_days) * DAY))],
+    );
+    const bills = await platformDb.query(
+      `SELECT tenant_id, id, grace_until FROM billing_charges b WHERE b.kind = 'pass_through' AND b.status = 'open' AND b.grace_until IS NOT NULL AND b.suspended_at IS NULL AND b.hold_released_at IS NULL
+       ORDER BY b.tenant_id, b.id`,
+    );
+    for (const bill of bills) {
+      await withTenant(bill.tenant_id, async () => {
+        try {
+          const what = 'Your Bhava bill for WhatsApp, AI and courier costs';
+          if (new Date(bill.grace_until) > nowAt) {
+            const daysLeft = Math.max(1, Math.ceil((new Date(bill.grace_until) - nowAt) / DAY));
+            const how = await db.tx((t) => remindGrace(t, { key: `billing:bill-grace:${bill.id}:${+new Date(bill.grace_until)}:${daysLeft}`, daysLeft, data: { billId: Number(bill.id) }, what }));
+            if (how) done.reminded += 1;
+            return;
+          }
+          await ensureCompliance();
+          const held = await locked(async (t) => {
+            const [b] = await t.query(
+              `SELECT id FROM billing_charges b WHERE b.tenant_id = $1 AND b.id = $2 AND b.kind = 'pass_through' AND b.status = 'open' AND b.suspended_at IS NULL AND b.hold_released_at IS NULL
+                 AND b.grace_until <= $3::timestamptz FOR UPDATE`,
+              [tenantId(), bill.id, iso(nowAt)],
+            );
+            if (!b) return false;
+            await t.query('UPDATE billing_charges SET suspended_at = now() WHERE tenant_id = $1 AND id = $2', [tenantId(), b.id]);
+            await suspendSends(t, {
+              key: `billing:bill-suspended:${b.id}`, data: { billId: Number(b.id) }, target: `bill:${b.id}`,
+              message: `Sending is paused because ${what.charAt(0).toLowerCase()}${what.slice(1)} is overdue. Your data is safe. Pay it to start again.`,
+            });
+            return true;
+          });
+          if (!held) return;
+          done.suspended += 1;
+          await syncStatus(tenantId());
+          await switchesChanged();
+        } catch (err) {
+          reportError(err, { msg: 'billing.bill_grace_failed', tenantId: bill.tenant_id, bill: Number(bill.id) });
+        }
+      });
+    }
   }
 
   // ---- the Platform Console (platform.js calls these inside withTenant) ----
@@ -1655,7 +1758,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       const changes = await db.query('SELECT * FROM plan_changes WHERE tenant_id = $1 ORDER BY id DESC LIMIT 50', [tenantId()]);
       return {
         tenantId: Number(t.id), plan: t.plan, cycle: t.billing_cycle, status: s?.status ?? null, graceUntil: iso(s?.grace_until), periodEnd: iso(s?.current_period_end), offerCode: s?.offer_code ?? null,
-        items: items.map((row) => toItem(row, addons)),
+        items: items.map((row) => toItem(row, addons)), billsDue: await billsDue(db),
         overrides: overrides.map((o) => ({ feature: o.feature, enabled: Boolean(o.enabled), limit: n(o.limit_value) })),
         changes: changes.map((c) => ({ fromPlan: c.from_plan, toPlan: c.to_plan, fromCycle: c.from_cycle, toCycle: c.to_cycle, actor: c.actor, source: c.source, reason: c.reason, at: iso(c.created_at) })),
       };
@@ -1698,6 +1801,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
           await t.query(`UPDATE subscriptions SET status = CASE WHEN cancelled_at IS NOT NULL OR provider_subscription_id IS NULL AND current_period_end IS NULL THEN 'cancelled' ELSE 'active' END,
             grace_until = NULL, suspended_at = NULL, updated_at = now() WHERE id = $1`, [s.id]);
         }
+        // An unpaid pass-through bill no longer suspends the business, as a plan's grace ends here (R9-BILL 2); it is still owed.
+        await t.query(`UPDATE billing_charges SET hold_released_at = now() WHERE tenant_id = $1 AND kind = 'pass_through' AND status = 'open' AND hold_released_at IS NULL`, [tenantId()]);
         await releaseSends(t);
         await writeAudit(t, { actor, action: 'billing.resumed', target: 'billing', details: { reason } });
         await tell(t, { kind: 'billing.resumed', key: `billing:release:${Date.now()}`, data: {}, message: 'Bhava is sending again.' });
