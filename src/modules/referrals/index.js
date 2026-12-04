@@ -21,7 +21,8 @@ export { notePaymentMethod, normalizeReferralCode, platformLinkIn, recordReferra
  * - Self-referrals blocked: the same person or phone at sign-up (service.js), the same Instagram account when either
  *   business connects it, and the same payment method when billing records one (notePaymentMethod): both in the database.
  * - The credit, once, when the referred account starts a paid plan: the plan_changes trigger of migration 741 credits only
- *   a pending row, with billing_settings.referral_reward_paise, so a repeated paid event finds nothing to do.
+ *   a pending row, with billing_settings.referral_reward_paise, so a repeated paid event finds nothing to do. The credit is
+ *   paid out to the referrer as free days of their plan by billing (billing/referral-days.js, R7-MONEY-3b, provisional).
  * - A referral link is never put inside a DM (4.10): beforeAutomationLaunch refuses an automation whose link or messages
  *   carry one, or any link to the platform's own pages.
  * - referrals.get answers counts and states only: nothing of a referred business is shown to the referrer.

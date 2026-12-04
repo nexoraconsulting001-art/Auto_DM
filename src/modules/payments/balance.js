@@ -17,10 +17,11 @@ import { raiseAlert, rupees } from './util.js';
  * Lock order: the order, then the payment, then the refund, then the balance (lockBalance / postBalance), as everywhere
  * else in payments and refunds.
  *
- * Another debt (for example a courier charge with no payout to take it from, R7-MONEY-4b) is posted the same way: a new
- * kind in migration 1009's list and a call to postBalance; the transfers take it like any other.
+ * Another debt is posted the same way: a new kind in the list (migrations 1009, 1039) and a call to postBalance; the
+ * transfers take it like any other. cod_courier_charge (R7-MONEY-4b, provisional): a courier charge on Bhava's account for
+ * a cash-on-delivery order, which has no transfer to come off (payments.takeShipping).
  */
-export const BALANCE_KINDS = Object.freeze(['refund_shortfall', 'late_reversal', 'transfer_deduction']);
+export const BALANCE_KINDS = Object.freeze(['refund_shortfall', 'late_reversal', 'transfer_deduction', 'cod_courier_charge']);
 
 /** Route moves at least a rupee: a transfer cut below that is either nothing or a rupee. */
 export const MIN_TRANSFER_PAISE = 100;
@@ -176,4 +177,5 @@ export const toStatementMovement = (m) => ({
 /** What each movement is called on the seller's statement files (the console's own labels: orders/shared/labels.js BALANCE). */
 export const BALANCE_LABELS = Object.freeze({
   refund_shortfall: 'Refund not covered by your transfer', late_reversal: 'Refund covered by your transfer later', transfer_deduction: 'Kept back from a payout',
+  cod_courier_charge: 'Courier charge on a cash-on-delivery order',
 });

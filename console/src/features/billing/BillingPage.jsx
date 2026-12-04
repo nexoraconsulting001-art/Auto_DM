@@ -52,6 +52,7 @@ function PlanSummary({ plan }) {
         {plan.periodEnd ? ` · period ends ${formatDate(plan.periodEnd)}` : ''}
         {plan.cycle === 'yearly' ? ' · billed yearly' : ''}
       </p>
+      {plan.freeDays > 0 && <p className="p7-meta" data-testid="free-days">{plural(plan.freeDays, 'free day')} from referrals: your plan runs that much longer before it would stop.</p>}
       {plan.offer && <Banner tone="good">{plan.offer.name}: {plan.offer.percentOff}% off{plan.offer.forLife ? ' for as long as you stay' : ''}.</Banner>}
       {plan.nextPlan && <Banner tone="info">Moving to {plan.nextPlan}{plan.nextCycle ? `, billed ${plan.nextCycle}` : ''} when this period ends.</Banner>}
       {plan.graceUntil && <Banner tone="warn">Your payment did not go through. Everything stays on until {formatDate(plan.graceUntil)}. Update your payment method to keep it.</Banner>}
@@ -242,6 +243,23 @@ function Invoices() {
   );
 }
 
+/** Referral credits paid out as free days of the plan (R7-MONEY-3b): part of the billing history. */
+function ReferralDays({ plan }) {
+  const rows = plan.referralDays ?? [];
+  if (!rows.length) return null;
+  return (
+    <Panel title="Referral rewards">
+      <ul className="p7-list" aria-label="Referral rewards">
+        {rows.map((row) => (
+          <li key={`${row.grantedAt}-${row.days}-${row.creditPaise}`} className="p7-item" data-testid="referral-days">
+            <span className="grow"><strong>{plural(row.days, 'free day')}</strong><span className="p7-meta">{formatDate(row.grantedAt)} · referral credit of {formatPaise(row.creditPaise)}</span></span>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
 function Statements() {
   const { toast } = useFeedback();
   const list = usePagedList('billing-statements', api.billing.statements, {}, { retry: false });
@@ -307,6 +325,7 @@ export default function BillingPage() {
         )}
       </Screen>
       <Invoices />
+      {plan.data && <ReferralDays plan={plan.data} />}
       <Statements />
     </div>
   );

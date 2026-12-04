@@ -117,11 +117,12 @@ export const SettlementSummary = z.object({
  * to Bhava and positive when it is in the seller's favour. refund_shortfall: a refund gave back more than the reversal
  * of the seller's transfer brought back (the gateway fee, a courier charge already taken, a settled transfer).
  * transfer_deduction: what was owed, kept back from a later transfer. late_reversal: a reversal that came after its
- * shortfall was written.
+ * shortfall was written. cod_courier_charge: a courier charge on Bhava's account for a cash-on-delivery order, which has no
+ * transfer to come off (R7-MONEY-4b, provisional).
  */
 export const SellerBalanceEntry = z.object({
   id: Id,
-  kind: z.enum(['refund_shortfall', 'late_reversal', 'transfer_deduction']),
+  kind: z.enum(['refund_shortfall', 'late_reversal', 'transfer_deduction', 'cod_courier_charge']),
   amountPaise: z.number().int(),
   balanceAfterPaise: z.number().int(),
   ref: z.string(),

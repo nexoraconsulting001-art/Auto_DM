@@ -33,6 +33,8 @@ export const BillingItem = z.object({
   startsAt: Timestamp,
   endsAt: Timestamp.nullable(),
 });
+/** One referral credit paid out as free days of the plan: credit / the plan's daily price, rounded down, at least 1. */
+export const BillingReferralDays = z.object({ days: z.number().int().min(1), creditPaise: Paise, grantedAt: Timestamp });
 export const BillingOffer = z.object({ code: z.string(), name: z.string(), percentOff: z.number().int().min(1).max(100), forLife: z.boolean() });
 export const BillingPlan = z.object({
   plan: Plan,
@@ -49,6 +51,13 @@ export const BillingPlan = z.object({
   offer: BillingOffer.nullable(),
   hasPaymentMethod: z.boolean(),
   items: z.array(BillingItem),
+  /**
+   * Referral credits paid out as free days (R7-MONEY-3b, provisional): the plan runs this many days past periodEnd. The
+   * provider's charge dates do not move; the days are used when the plan would otherwise stop.
+   */
+  freeDays: Count,
+  /** The billing history of those payouts, newest first. */
+  referralDays: z.array(BillingReferralDays),
 });
 
 export const CatalogPlan = z.object({
@@ -174,7 +183,7 @@ export const SettlementStatement = z.object({
    * happened in the month; they are not a second balance.
    */
   balanceMovements: z.array(z.object({
-    kind: z.enum(['refund_shortfall', 'late_reversal', 'transfer_deduction']),
+    kind: z.enum(['refund_shortfall', 'late_reversal', 'transfer_deduction', 'cod_courier_charge']),
     amountPaise: z.number().int(),
     balanceAfterPaise: z.number().int(),
     orderNumber: z.string().nullable(),
