@@ -230,7 +230,10 @@ test('F-77: a tier 3 owner finishes the checklist with no keys: payments on Bhav
   assert.equal(done.done, true);
   assert.equal(step(done, 'payments').status, 'done');
   assert.equal(step(done, 'shipping').status, 'done');
-  assert.equal((await sql(world, `SELECT 1 FROM payment_settings WHERE tenant_id = $1 AND (razorpay_key_id IS NOT NULL AND razorpay_key_id <> '')`, [shop.tenantId]).catch(() => [])).length, 0, 'no keys of the owner\'s were needed');
+  // Own keys are kept in gateway_keys (src/modules/gateway-keys); payment_settings has no key column, so the old query
+  // failed and its caught error passed the check without testing anything (AUD-C-1).
+  assert.deepEqual(await sql(world, 'SELECT key_id FROM gateway_keys WHERE tenant_id = $1', [shop.tenantId]), [], 'no keys of the owner\'s were needed');
+  assert.equal((await one(world, 'SELECT own_connection FROM payment_settings WHERE tenant_id = $1', [shop.tenantId]))?.own_connection ?? 'none', 'none', 'no own account is connected (no row is none)');
 });
 
 test('F-78: a Route KYC rejected for a bank name mismatch keeps the step open with Razorpay\'s reason and a fix button, and checkout stays closed', async () => {
@@ -279,8 +282,10 @@ test('F-79: invalid own Razorpay keys fail the test call, are not saved, are not
   assert.equal(state.checkoutOpen, before.checkoutOpen, 'the default path is as it was');
   const mode = json(need(await shop.send('GET', '/payment-account'), 200, 'The payment account'));
   assert.notEqual(mode.mode, 'own');
-  const stored = await sql(world, `SELECT 1 FROM payment_settings WHERE tenant_id = $1 AND razorpay_key_id = 'rzp_${'test'}_invalid000'`, [shop.tenantId]).catch(() => []);
-  assert.equal(stored.length, 0, 'not saved');
+  // Own keys are kept in gateway_keys (src/modules/gateway-keys); payment_settings has no key column, so the old query
+  // failed and its caught error passed the check without testing anything (AUD-C-1).
+  assert.deepEqual(await sql(world, 'SELECT key_id FROM gateway_keys WHERE tenant_id = $1', [shop.tenantId]), [], 'not saved');
+  assert.equal((await one(world, 'SELECT own_connection FROM payment_settings WHERE tenant_id = $1', [shop.tenantId]))?.own_connection ?? 'none', 'none', 'no own account is connected (no row is none)');
   assert.equal((await sql(world, `SELECT 1 FROM audit_log WHERE tenant_id = $1 AND details::text LIKE $2`, [shop.tenantId, `%${secret}%`])).length, 0, 'the secret is in no audit row');
   // Bad shapes are refused before any call.
   for (const body of [{ provider: 'paypal', keyId: 'a', keySecret: 'b' }, { provider: 'razorpay', keyId: '', keySecret: 'b' }, { provider: 'razorpay', keyId: 'a' }]) assert.equal((await shop.send('PUT', '/setup/own-keys', body)).status, 400);

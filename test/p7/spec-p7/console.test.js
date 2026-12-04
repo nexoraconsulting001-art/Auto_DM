@@ -100,7 +100,7 @@ test('F-38: the global kill switch shows actor, reason and a pending release; th
     need(await opCall(world, second, 'POST', '/kill-switch/release/approve', { reason: 'agreed' }), 200, 'Approving');
     assert.equal(json(need(await opCall(world, second, 'GET', '/switches'), 200, 'Switches')).items.find((s) => /global/.test(s.key)).engaged, false);
   } finally {
-    await sql(world, `UPDATE platform_switches SET engaged = false WHERE key = 'global'`).catch(() => {});
+    await sql(world, `UPDATE platform_switches SET engaged = false, release_requested_by = '', release_requested_at = NULL WHERE key = 'global_kill'`); // the key is 'global_kill' (migration 101): 'global' matched nothing (AUD-C-4)
   }
 });
 
@@ -118,7 +118,7 @@ test('F-38: nothing is sent while the global switch is engaged, and a seller can
     await shop.settle();
     assert.equal((await shop.dms()).length, before, 'no DM while the switch is engaged');
   } finally {
-    await sql(world, `UPDATE platform_switches SET engaged = false WHERE key = 'global'`).catch(() => {});
+    await sql(world, `UPDATE platform_switches SET engaged = false, release_requested_by = '', release_requested_at = NULL WHERE key = 'global_kill'`); // the key is 'global_kill' (migration 101): 'global' matched nothing (AUD-C-4)
     await world.switchLag();
   }
 });
@@ -281,7 +281,9 @@ test('F-43: write mode needs a second confirmation with the business name and a 
   need(await s.call('PATCH', `/products/${product.id}`, { pricePaise: 5000 }), 200, 'A write after confirming');
   assert.equal((await shop.getProduct(product.id)).pricePaise, 5000);
   const mine = await opCall(world, await consoleUser(world, 'support'), 'POST', `/impersonations/${sessionRow.id}/write`, { confirm: shop.name, reason: 'someone else\'s session' });
-  assert.ok(mine.status < 500, `another operator confirming this session: never a crash, got ${mine.status}`);
+  // Only the operator who started the session may turn on write mode (src/modules/impersonation, 403 forbidden); the
+  // earlier check took any answer under 500, so a second operator taking over write mode would have passed (AUD-C-2).
+  assert.deepEqual([mine.status, json(mine)?.code], [403, 'forbidden'], `another operator confirming this session: ${mine.status}`);
   assert.ok(IMPERSONATION_BLOCKED, 'the contract names the blocked routes');
   const blocked = routeList.filter((r) => impersonationBlocked(r) && r.id !== 'auth.logout');
   assert.ok(blocked.length >= 20, 'there are routes to try');
