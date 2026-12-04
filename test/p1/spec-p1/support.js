@@ -143,8 +143,20 @@ export function failingDb(db, pattern, state) {
   return { ...wrap(db), platform: wrap(db.platform) };
 }
 
-export async function openWorld({ overrides = {}, worker = true, proxy = false, wrapDb, defaultTenant = '', poolSize } = {}) {
+/**
+ * A clock the test moves by hand, for the engine only (config.complianceNow, the product's clock seam): it stands still until
+ * advance(ms). For a simulation of hours, where travel() (a rewrite of every stored time, ~33 tables) once a simulated minute
+ * costs more than the run may take, and where the real seconds each step takes must not count as engine time. Whatever reads
+ * the database's now() or Date.now() directly keeps real time, so a world with this clock is for tests that drive the send engine.
+ */
+function manualClock() {
+  let at = Date.now();
+  return { now: () => at, advance(ms) { at += ms; } };
+}
+
+export async function openWorld({ overrides = {}, worker = true, proxy = false, wrapDb, defaultTenant = '', poolSize, clock: manual = false } = {}) {
   installFakeInternet();
+  const clock = manual ? manualClock() : null;
   const meta = createMeta({ app: { id: IG_APP_ID, secret: APP_SECRET, verifyToken: VERIFY_TOKEN }, facebookApp: { id: FB_APP_ID, secret: FB_APP_SECRET } });
   await meta.start();
   const graph = proxy ? await startGraphProxy(meta.port) : null;
@@ -187,6 +199,7 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
     dryRun: false,
     oneDmPerUser: false,
     backupStorageDriver: '',
+    ...(clock ? { complianceNow: clock.now } : {}),
     ...overrides,
   };
   const ig = createInstagram(config);
@@ -229,17 +242,28 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
   // would count as pending and every settle() would run its whole window. It is not pending until its bucket holds a token again:
   // the bucket's tokens plus what the elapsed time refilled at the full rate (a slowed account refills slower, so this never
   // calls a job waiting that the engine could send).
-  const budgetSpent = `(o.kind = 'private_reply' AND EXISTS (SELECT 1 FROM send_budgets b WHERE b.tenant_id = o.tenant_id AND b.channel = o.channel
+  // run_at and refilled_at are written on the engine's clock, so the engine's now (config.complianceNow when set), not the
+  // database's, says whether they are due.
+  const budgetSpent = (engineNow) => `(o.kind = 'private_reply' AND EXISTS (SELECT 1 FROM send_budgets b WHERE b.tenant_id = o.tenant_id AND b.channel = o.channel
     AND b.account_id = COALESCE(o.ig_user_id, o.fb_page_id, o.wa_phone_number_id) AND b.budget = 'private_reply'
-    AND b.tokens + GREATEST(EXTRACT(EPOCH FROM (now() - b.refilled_at)), 0) * ${(COMPLIANCE_LIMITS.privateRepliesPerHour - Math.floor(COMPLIANCE_LIMITS.privateRepliesPerHour / 60)) / 3600} < 1))`;
+    AND b.tokens + GREATEST(EXTRACT(EPOCH FROM (${engineNow} - b.refilled_at)), 0) * ${(COMPLIANCE_LIMITS.privateRepliesPerHour - Math.floor(COMPLIANCE_LIMITS.privateRepliesPerHour / 60)) / 3600} < 1))`;
 
   async function pendingCount(tenantId) {
+    const params = tenantId ? [tenantId] : [];
     const own = tenantId ? 'AND tenant_id = $1' : '';
+    let engineNow = 'now()';
+    if (config.complianceNow) {
+      params.push(new Date(config.complianceNow()));
+      engineNow = `$${params.length}::timestamptz`;
+    }
+    // An event the engine put off to a later time (an echo that came before its send was recorded, a retry) comes due by itself
+    // on a live clock, so it is waited for. On the manual clock no wait can make it due, only advance(): until then it is not pending.
+    const deferred = clock ? `AND NOT (status = 'stored' AND COALESCE(lease_until > ${engineNow}, false))` : '';
     const [{ n }] = await rawDb.platform.query(
-      `SELECT (SELECT count(*) FROM inbound_events WHERE status IN ('stored', 'processing') ${own})
-            + (SELECT count(*) FROM outbound_jobs o WHERE (status = 'sending' OR (status = 'queued' AND run_at <= now() AND NOT ${budgetSpent})) ${own})
+      `SELECT (SELECT count(*) FROM inbound_events WHERE status IN ('stored', 'processing') ${deferred} ${own})
+            + (SELECT count(*) FROM outbound_jobs o WHERE (status = 'sending' OR (status = 'queued' AND run_at <= ${engineNow} AND NOT ${budgetSpent(engineNow)})) ${own})
             + (SELECT count(*) FROM jobs WHERE (status = 'running' OR (status = 'queued' AND run_at <= now())) ${tenantId ? 'AND (tenant_id = $1 OR tenant_id IS NULL)' : ''}) AS n`,
-      tenantId ? [tenantId] : [],
+      params,
     );
     return Number(n);
   }
@@ -260,22 +284,26 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
   /**
    * Runs the worker until nothing more happens: every queue idle, and nothing has changed over the last rounds.
    * `only: 'compliance'` runs the send engine's turn each round instead of every periodic job (see tick), for a long simulation that loops settle().
+   * True when it ended quiet (nothing pending and nothing changed over the last rounds), false otherwise: `ms` ran out first,
+   * or nothing changed while work was still pending.
    */
   async function settle({ tenantId, ms = 8000, roundMs = 1200, only = null } = {}) {
-    if (!gate.open) return;
+    if (!gate.open) return false;
     const end = Date.now() + ms;
     let last = null;
     let same = 0;
     while (Date.now() < end) {
       await tick({ only });
       const idleBy = Math.min(end, Date.now() + roundMs);
-      while (Date.now() < idleBy && await pendingCount(tenantId)) await pause(15);
+      let idle = false;
+      while (Date.now() < idleBy && !(idle = !(await pendingCount(tenantId)))) await pause(15);
       await pause(10);
       const now = await signature(tenantId);
       same = now === last ? same + 1 : 0;
       last = now;
-      if (same >= 2) return;
+      if (same >= 2) return idle;
     }
+    return false;
   }
 
   /** PRD 4.12 lets a worker keep using a switch's old value for 5 s. Wait that out after changing one. */
@@ -315,7 +343,7 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
 
   let closed = false;
   const world = {
-    meta, db, rawDb, platform, config, ig, base, port, secrets, server, gate, graph,
+    meta, db, rawDb, platform, config, ig, base, port, secrets, server, gate, graph, clock,
     tick, settle, travel, switchLag, webhook, callback, addWorker,
     stopWorker() { gate.open = false; },
     startWorker() { gate.open = true; gate.waiters.splice(0).forEach((resolve) => resolve()); },

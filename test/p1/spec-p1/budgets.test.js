@@ -23,8 +23,12 @@ async function commentBurst(world, shop, mediaId, n) {
 }
 
 // Its own world, stopped when its time limit passes: a timed-out test keeps running, and its 3,000 jobs must not load the tests after it.
+// Five simulated hours on the engine's own clock (support.js manualClock): it stands still while a minute's work is done and
+// counted, then moves exactly one minute. So each count is one engine minute, whatever real time the step took, and no step
+// rewrites the stored times (travel). A minute ends only when the engine is quiet: a minute cut short would leave its sends
+// for the next, and the 10-token bucket would overflow and lose refill.
 test('C-09: 3,000 keyword comments in an hour never exceed 600 sends per rolling hour, and all drain in about 5 hours', { timeout: 280_000 }, async (t) => {
-  const world = await openWorld();
+  const world = await openWorld({ clock: true });
   try {
     const shop = await addShop(world);
     const reel = await shop.automate();
@@ -33,11 +37,11 @@ test('C-09: 3,000 keyword comments in an hour never exceed 600 sends per rolling
     const perMinute = [];
     let seen = 0;
     for (let minute = 0; minute < 330 && seen < 3000 && !t.signal.aborted; minute++) {
-      await shop.settle({ ms: 1500, roundMs: 500, only: 'compliance' });
+      while (!(await shop.settle({ ms: 60_000, roundMs: 2000, only: 'compliance' })) && !t.signal.aborted);
       const now = (await shop.dms()).length;
       perMinute.push(now - seen);
       seen = now;
-      await world.travel(MINUTE);
+      world.clock.advance(MINUTE);
     }
     for (let start = 0; start < perMinute.length; start++) {
       const hour = perMinute.slice(start, start + 60).reduce((a, b) => a + b, 0);
