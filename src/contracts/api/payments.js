@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { PAYMENT_ATTEMPT_STATUSES, REFUND_STATUSES } from '../orders.js';
 import { MANAGERS, OWNER_ONLY, staffWith } from './access.js';
-import { Id, IdParams, ListQuery, Paise, PaiseInput, Timestamp, page, required, text } from './common.js';
+import { Id, IdParams, ListQuery, OwedBalance, Paise, PaiseInput, Timestamp, page, required, text } from './common.js';
 
 /**
  * Payments, the settlement statement and refunds (PRD 9.6 to 9.8), answered by src/modules/payments and src/modules/refunds.
@@ -113,8 +113,9 @@ export const SettlementSummary = z.object({
 });
 
 /**
- * One movement of the seller's balance with Bhava (managed payments, M-4): an amount is negative when the seller owes it
- * to Bhava and positive when it is in the seller's favour. refund_shortfall: a refund gave back more than the reversal
+ * One movement of the seller's balance with Bhava (managed payments, M-4), as a statement line is written: a debit is owed
+ * by the seller to Bhava, a credit is in the seller's favour, and one of the two is zero. balanceAfter is the balance once
+ * it moved, with who it is owed to (money is never a negative amount in this contract). refund_shortfall: a refund gave back more than the reversal
  * of the seller's transfer brought back (the gateway fee, a courier charge already taken, a settled transfer).
  * transfer_deduction: what was owed, kept back from a later transfer. late_reversal: a reversal that came after its
  * shortfall was written.
@@ -122,16 +123,20 @@ export const SettlementSummary = z.object({
 export const SellerBalanceEntry = z.object({
   id: Id,
   kind: z.enum(['refund_shortfall', 'late_reversal', 'transfer_deduction']),
-  amountPaise: z.number().int(),
-  balanceAfterPaise: z.number().int(),
+  creditPaise: Paise,
+  debitPaise: Paise,
+  balanceAfter: OwedBalance,
   ref: z.string(),
   orderId: Id.nullable(),
   orderNumber: z.string().nullable(),
   at: Timestamp,
 });
-/** The balance now (negative: owed by the seller, taken from its next transfers; positive: held for it) and its movements, newest first. */
+/**
+ * The balance now and its movements, newest first. owedTo 'bhava': owed by the seller, taken from its next transfers
+ * (owedPaise); owedTo 'business': held for it (heldPaise).
+ */
 export const SellerBalance = page(SellerBalanceEntry).extend({
-  balancePaise: z.number().int(),
+  balance: OwedBalance,
   owedPaise: Paise,
   heldPaise: Paise,
 });

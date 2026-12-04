@@ -15,6 +15,7 @@ export default {
   routeIds: [
     'paymentAccount.get', 'paymentAccount.startLinked', 'paymentAccount.connectUrl', 'paymentAccount.setMode', 'paymentAccount.disconnect',
     'paymentSettings.get', 'paymentSettings.update', 'settings.get', 'settings.updatePayment', 'settlements.list', 'settlements.summary',
+    'settlements.balance',
     'console:/payments', 'console:/payments/statement',
   ],
   screens: [
@@ -141,6 +142,13 @@ export default {
       'payments.kind.transfer_reversal': 'Taken back from a transfer',
       'payments.kind.cod_remittance': 'Cash collected by the courier',
       'payments.kind.adjustment': 'Adjustment',
+      'payments.balance.title': 'Balance with Bhava',
+      'payments.balance.owed': 'You owe, taken from your next payouts',
+      'payments.balance.held': 'Held for you, paid to your account',
+      'payments.balance.note': 'A refund is paid back to the shopper in full. What could not be taken back from your transfer for that order (such as the gateway fee) is kept back from your next payouts.',
+      'payments.balance.kind.refund_shortfall': 'Refund not covered by your transfer',
+      'payments.balance.kind.late_reversal': 'Refund covered by your transfer later',
+      'payments.balance.kind.transfer_deduction': 'Kept back from a payout',
     },
     hi: {
       'payments.title': 'पेमेंट',
@@ -260,6 +268,13 @@ export default {
       'payments.kind.transfer_reversal': 'ट्रांसफ़र से वापस लिया',
       'payments.kind.cod_remittance': 'कूरियर ने कैश जमा किया',
       'payments.kind.adjustment': 'समायोजन',
+      'payments.balance.title': 'Bhava के साथ बैलेंस',
+      'payments.balance.owed': 'आपको देना है, आपके अगले पेआउट से कटेगा',
+      'payments.balance.held': 'आपके लिए रखा है, आपके अकाउंट में भेजा जाएगा',
+      'payments.balance.note': 'रिफ़ंड ग्राहक को पूरा लौटाया जाता है। उस ऑर्डर के लिए आपके ट्रांसफ़र से जो वापस नहीं लिया जा सका (जैसे गेटवे फ़ीस), वह आपके अगले पेआउट से काटा जाता है।',
+      'payments.balance.kind.refund_shortfall': 'रिफ़ंड जो आपके ट्रांसफ़र से पूरा नहीं हुआ',
+      'payments.balance.kind.late_reversal': 'रिफ़ंड जो बाद में आपके ट्रांसफ़र से पूरा हुआ',
+      'payments.balance.kind.transfer_deduction': 'पेआउट से रोका गया',
     },
   },
 };

@@ -157,8 +157,8 @@ function SellerBalancePanel({ id }) {
                 {balance.items.map((entry) => (
                   <ListRow
                     key={entry.id}
-                    title={`${BALANCE_KINDS[entry.kind] ?? entry.kind}: ${entry.amountPaise > 0 ? '+' : '−'}${formatPaise(Math.abs(entry.amountPaise))}`}
-                    meta={`${entry.orderNumber ? `Order ${entry.orderNumber} · ` : ''}${entry.ref} · balance ${formatPaise(entry.balanceAfterPaise)}`}
+                    title={`${BALANCE_KINDS[entry.kind] ?? entry.kind}: ${entry.creditPaise > 0 ? `+${formatPaise(entry.creditPaise)}` : `−${formatPaise(entry.debitPaise)}`}`}
+                    meta={`${entry.orderNumber ? `Order ${entry.orderNumber} · ` : ''}${entry.ref} · balance ${formatPaise(entry.balanceAfter.amountPaise)} ${entry.balanceAfter.owedTo === 'bhava' ? 'owed to Bhava' : 'held for the seller'}`}
                     trailing={<When value={entry.at} />}
                   />
                 ))}

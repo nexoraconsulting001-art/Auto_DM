@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ACCOUNT_TYPES, BILLING_CYCLES, ITEM_CYCLES, ITEM_KINDS, METERS, PLANS, REFERRAL_STATES, SIGNUP_MODES, SIGNUP_STEPS, SUBSCRIPTION_STATUSES } from '../billing.js';
 import { OWNER_ONLY, PUBLIC, SIGNED_IN } from './access.js';
-import { Count, Id, IdParams, ListQuery, Paise, Timestamp, page, required, text } from './common.js';
+import { Count, Id, IdParams, ListQuery, OwedBalance, Paise, Timestamp, page, required, text } from './common.js';
 
 /**
  * Phase 7: the plan, billing, usage, referrals and self-serve sign-up (PRD 3, 5.7, 5.12, 5.20).
@@ -154,7 +154,7 @@ export const BillingFile = z.object({ fileUrl: z.string(), fileName: z.string(),
  * A balance is never a negative amount: it says which way it is owed. The database keeps it signed, positive when owed to the
  * business. On a settlement statement it is the seller's balance with Bhava from its ledger (balanceMovements).
  */
-export const StatementBalance = z.object({ amountPaise: Paise, owedTo: z.enum(['business', 'bhava']) });
+export const StatementBalance = OwedBalance;
 export const SettlementStatement = z.object({
   id: Id,
   month: Day,
