@@ -38,6 +38,16 @@ test('Q-11: the workflow builds each business from the manifest, in stages that 
   assert.match(text, /workflow_dispatch/);
   assert.match(text, /seed\/\*\*/);
   assert.doesNotMatch(text, /continue-on-error:\s*true/, 'a failing step is never swallowed');
+  // `|| true` only in a clean-up step of its own that runs whatever happened (`if: always()`), never in a step whose result counts.
+  const swallowed = [];
+  for (const start of text.matchAll(/^( *)- (?:name|uses|run):.*$/gm)) {
+    const indent = start[1].length;
+    const lines = text.slice(start.index).split('\n');
+    const end = lines.findIndex((line, i) => i > 0 && line.trim() && line.search(/\S/) <= indent);
+    const step = lines.slice(0, end === -1 ? lines.length : end).join('\n');
+    if (/\|\|\s*true\b/.test(step) && !new RegExp(`^ {${indent + 2}}if: always\\(\\)$`, 'm').test(step)) swallowed.push(lines[0].trim());
+  }
+  assert.deepEqual(swallowed, [], 'a failing step is never swallowed with || true');
   // The local driver and the one-run signing key (made, never printed, deleted) are the build tool's, which the workflow calls.
   const tool = read('tools/showcase-build/index.mjs');
   assert.match(tool, /'--driver', 'local'/, 'the local driver: no build service account');

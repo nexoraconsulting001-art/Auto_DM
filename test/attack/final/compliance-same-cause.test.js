@@ -156,7 +156,7 @@ test('same cause: brand phrases are refused in DMs; the Hinglish price "bhava" i
 test('same cause: the brand kit refuses at save every public reply the send path refuses', async () => {
   const w = await world();
   const fine = ['Thank you!', 'Sent you a DM', 'Check your messages', 'Glad you like it', 'Love this!'];
-  const repo = brandKitRepo(w.db.platform);
+  const repo = brandKitRepo(w.db); // the business login, as the app saves it
   for (const bad of ['Sale on myshop.xyz/sale', 'Call ९८७६५४३२१० now', 'Just 499 rupees today', 'Price: 499 only', 'Link:bit.ly/x', 'Shop at Bhava today']) {
     assert.ok(checkPublicReply(bad).length, `send path lets through: ${bad}`);
     await assert.rejects(() => w.inBusiness(() => repo.save({ publicReplyVariants: [...fine, bad] })), (err) => err instanceof ValidationError && /public reply/i.test(err.message), `saved: ${bad}`);

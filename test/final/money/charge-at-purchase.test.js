@@ -159,7 +159,8 @@ test('M-1: a purchase not paid is never granted: removed, its bill is cancelled;
   assert.ok(rows.every((r) => r.granted_at === null && r.ends_at), 'never granted, ended');
   assert.equal(await feature(w, shop, 'ai_replies'), false);
   assert.equal((await packUnits(w, shop)).units, 0);
-  assert.equal((await w.rzp.post('/invoices/pay', { id: bills[1].id }).catch((err) => err)).status ?? 409, 409, 'Razorpay will not take a payment for it');
+  // The simulator answers a payment it takes with a body that has no status, so only a refusal (a thrown 409) passes here.
+  await assert.rejects(() => w.rzp.post('/invoices/pay', { id: bills[1].id }), (err) => err.status === 409, 'Razorpay will not take a payment for it');
   // Bought again: a new purchase, a new bill.
   assert.equal((await shop.buy('ai_replies')).status, 201);
   assert.equal(await feature(w, shop, 'ai_replies'), true);
