@@ -37,6 +37,11 @@ export const externalId = (value) => {
 };
 export const Count = z.number().int().min(0);
 export const Paise = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+/**
+ * A balance between a business and Bhava: an amount in paise (never negative, like every *Paise field) and who it is owed
+ * to. A signed balance is written this way in the contract, never as a negative amount.
+ */
+export const OwedBalance = z.object({ amountPaise: Paise, owedTo: z.enum(['business', 'bhava']) });
 export const PaiseInput = z.number().int('Use whole paise').min(0, 'Can’t be negative').max(INT32_MAX, 'That amount is too large');
 export const Quantity = z.number().int('Use a whole number').min(0, 'Can’t be negative').max(INT32_MAX, 'That number is too large');
 

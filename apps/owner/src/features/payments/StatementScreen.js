@@ -10,8 +10,39 @@ import { Fact, Offline, PagedList, RecordView, StatusBadge, formatWhenAt, usePag
 const MONTHS = [0, -1, -2];
 
 /**
+ * Managed payments: the running balance with Bhava (M-4, settlements.balance). A refund the reversal of the transfer did
+ * not cover is owed and comes off the next payouts; each movement is listed. Shown only once there is one, as on the web.
+ */
+function BalanceCard() {
+  const { api } = useServices();
+  const { t, locale } = useStrings();
+  const balance = useQuery({ queryKey: ['payments', 'balance'], queryFn: () => api.settlements.balance({}) });
+  const data = balance.data;
+  if (!data?.items?.length) return null;
+  const now = data.owedPaise > 0
+    ? <Fact label={t('payments.balance.owed')} value={formatPaise(data.owedPaise)} strong testID="balance-owed" />
+    : <Fact label={t('payments.balance.held')} value={formatPaise(data.heldPaise)} strong testID="balance-held" />;
+  return (
+    <Card testID="statement-balance">
+      <Text variant="title">{t('payments.balance.title')}</Text>
+      {now}
+      {data.items.map((entry) => (
+        <ListRow
+          key={entry.id}
+          testID={`balance-entry-${entry.id}`}
+          title={`${t(`payments.balance.kind.${entry.kind}`)} · ${entry.creditPaise > 0 ? `+${formatPaise(entry.creditPaise)}` : `−${formatPaise(entry.debitPaise)}`}`}
+          subtitle={[entry.orderNumber, formatWhenAt(entry.at, locale)].filter(Boolean).join(' · ')}
+        />
+      ))}
+      <Text variant="small">{t('payments.balance.note')}</Text>
+    </Card>
+  );
+}
+
+/**
  * The settlement statement (PRD 9.7): a month's sales, the gateway's fees, courier charges, refunds and what is owed to
- * the business, then each line. Every number is the server's; the app adds nothing up.
+ * the business, the running balance with Bhava (managed payments), then each line. Every number is the server's; the app
+ * adds nothing up.
  */
 export default function StatementScreen() {
   const { api } = useServices();
@@ -46,6 +77,7 @@ export default function StatementScreen() {
           </Card>
         )}
       </RecordView>
+      <BalanceCard />
       <Text variant="title">{t('payments.statement.lines')}</Text>
       <PagedList
         testID="statement-lines"

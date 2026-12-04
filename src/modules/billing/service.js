@@ -1618,16 +1618,26 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     }
   }
 
-  /** The monthly pass-through bills (M-2): every business with costs not yet billed from a closed month, on any plan. */
+  /**
+   * The monthly pass-through bills (M-2): every business with costs not yet billed from a closed month, on any plan. A closed
+   * month's WhatsApp or AI cost counts until bills have claimed all of it, whichever month it is: billPassThrough bills every
+   * closed month (usageChargesSql, u.month < this month), so usage counted for a month before last (a late report, or no run
+   * last month) is found here too, not only last month's.
+   */
   async function passThroughBills(done) {
     const thisMonth = usageMonthOf(at());
     const rows = await platformDb.query(
       `SELECT DISTINCT x.tenant_id FROM (
          SELECT tenant_id FROM pass_through_charges WHERE collected_by = 'invoice' AND invoice_id IS NULL AND queued_at IS NULL AND period < $1::date AND amount_paise > 0
-         UNION SELECT tenant_id FROM usage_months WHERE month = $2::date AND meter IN ('whatsapp_messages', 'ai_units') AND cost_paise > 0
-       ) x WHERE NOT EXISTS (SELECT 1 FROM billing_charges c WHERE c.tenant_id = x.tenant_id AND c.charge_key = $3)
+         UNION SELECT u.tenant_id FROM usage_months u
+         WHERE u.month < $1::date AND u.meter IN ('whatsapp_messages', 'ai_units') AND u.cost_paise > (
+           SELECT COALESCE(sum(p.amount_paise), 0) FROM pass_through_charges p
+           WHERE p.tenant_id = u.tenant_id AND p.kind = CASE u.meter WHEN 'whatsapp_messages' THEN 'whatsapp' ELSE 'ai' END AND p.period = u.month
+             AND p.collected_by = 'invoice' AND p.source_ref LIKE 'usage:%' AND (p.queued_at IS NOT NULL OR p.invoice_id IS NOT NULL)
+         )
+       ) x WHERE NOT EXISTS (SELECT 1 FROM billing_charges c WHERE c.tenant_id = x.tenant_id AND c.charge_key = $2)
        ORDER BY x.tenant_id`,
-      [thisMonth, previousMonth(thisMonth), `pt:${thisMonth.slice(0, 7)}`],
+      [thisMonth, `pt:${thisMonth.slice(0, 7)}`],
     );
     let made = 0;
     for (const { tenant_id: business } of rows) {

@@ -737,11 +737,17 @@ export async function addP2Shop(world, { timeZone = 'UTC', followers = 5000, sco
     runs: (kind) => sql('SELECT * FROM report_runs WHERE tenant_id = $1 AND kind = $2 ORDER BY id', [id, kind]),
     health: () => shop.get('/account-health', undefined, 'Account Health'),
     guard: () => shop.get('/reach-guard', undefined, 'Reach Guard'),
-    /** Reach Guard and Account Health look again, as many times as a schedule might. */
+    /**
+     * Reach Guard and Account Health look again, as many times as a schedule might. Each account is made due, and the worker
+     * runs until the sweep has looked at every one of them. settle() alone stops once this business's rows stop changing, and
+     * in the shared world, after travel(), it stopped before the sweep had looked at the account (seen locally, N-26).
+     */
     evaluate: async () => {
       await shop.poll({ jobs: ['account_daily'] });
       await sql(`UPDATE reach_guard_state SET evaluated_at = NULL WHERE tenant_id = $1`, [id]);
+      const unlooked = async () => (await sql(`SELECT count(*)::int AS n FROM reach_guard_state WHERE tenant_id = $1 AND evaluated_at IS NULL`, [id]))[0].n;
       await shop.settle({ ms: 4000, roundMs: 300 });
+      for (let round = 0; round < 15 && (await unlooked()); round++) await shop.settle({ ms: 4000, roundMs: 300 });
     },
   });
   return shop;

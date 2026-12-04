@@ -117,6 +117,14 @@ const toEntry = (row) => ({
   orderId: row.order_id === null ? null : Number(row.order_id), orderNumber: row.order_number ?? null, at: row.created_at,
 });
 
+/** A signed balance (negative: owed by the seller) as the contract writes it: an amount and who it is owed to. */
+const owed = (paise) => ({ amountPaise: Math.abs(paise), owedTo: paise < 0 ? 'bhava' : 'business' });
+
+/** A ledger row as the seller API answers it (SellerBalanceEntry): a debit or a credit, never a negative amount. */
+const toApiEntry = ({ amountPaise, balanceAfterPaise, ...entry }) => ({
+  ...entry, creditPaise: Math.max(0, amountPaise), debitPaise: Math.max(0, -amountPaise), balanceAfter: owed(balanceAfterPaise),
+});
+
 /** The balance as the seller's console and Bhava's team read it, newest movement first. */
 export function createBalance({ db }) {
   return {
@@ -130,7 +138,7 @@ export function createBalance({ db }) {
         [tenantId(), after, limit + 1],
       );
       const page = pageOfFetched(rows, limit, (r) => [Number(r.id)]);
-      return { balancePaise: balance, owedPaise: Math.max(0, -balance), heldPaise: Math.max(0, balance), items: page.items.map(toEntry), nextCursor: page.nextCursor };
+      return { balance: owed(balance), owedPaise: Math.max(0, -balance), heldPaise: Math.max(0, balance), items: page.items.map((r) => toApiEntry(toEntry(r))), nextCursor: page.nextCursor };
     },
   };
 }

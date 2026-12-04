@@ -60,7 +60,7 @@ function Balance() {
             meta={`${entry.orderNumber ? `Order ${entry.orderNumber} · ` : ''}${formatDateTime(entry.at)}`}
             trailing={(
               <span className="row-end">
-                <span className="row-money">{entry.amountPaise > 0 ? `+${formatPaise(entry.amountPaise)}` : `−${formatPaise(-entry.amountPaise)}`}</span>
+                <span className="row-money">{entry.creditPaise > 0 ? `+${formatPaise(entry.creditPaise)}` : `−${formatPaise(entry.debitPaise)}`}</span>
               </span>
             )}
           />

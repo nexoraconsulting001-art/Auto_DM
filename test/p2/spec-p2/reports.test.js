@@ -9,12 +9,19 @@ const world = useP2World();
 const IST = { timeZone: 'Asia/Kolkata' };
 const MONDAY = 1;
 
-/** The app's clock is put at a moment, and the worker does what is due then. */
+/**
+ * The app's clock is put at a moment, and the worker does what is due then for this business. Every business of the shared
+ * world whose report falls due at that moment is queued with it, and earlier businesses are ahead of it, while settle()
+ * stops as soon as this business's rows stop changing, even with its own job still waiting its turn. So it runs on until
+ * none of this business's jobs that are due is still queued or running (at most 15 rounds).
+ */
 async function at(t, when, shop) {
   const restore = atClock(when);
   t.after(restore);
   await shop.settle({ ms: 4000, roundMs: 300 });
+  for (let round = 0; round < 15 && (await ownJobsWaiting(shop)); round++) await shop.settle({ ms: 4000, roundMs: 300 });
 }
+const ownJobsWaiting = async (shop) => (await shop.sql(`SELECT count(*)::int AS n FROM jobs WHERE tenant_id = $1 AND (status = 'running' OR (status = 'queued' AND run_at <= now()))`, [shop.tenantId]))[0].n > 0;
 const mondayAt = (hour, minute = 0) => lastWeekdayAt({ weekday: MONDAY, hour, minute });
 const firstAt = (hour, minute = 0) => lastFirstOfMonthAt({ hour, minute });
 const emails = (shop) => shop.deliveries(`channel = 'email'`);

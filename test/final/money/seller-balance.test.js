@@ -182,16 +182,17 @@ test('M-4: the seller sees its balance and every movement; another business sees
   const refund = await refundAll(shop, order, 100000);
   const res = await shop.api('GET', '/settlements/balance');
   assert.equal(res.status, 200, res.text);
-  assert.equal(res.json.balancePaise, -2360);
+  // Money is never a negative amount in the API (test/p0/api-contract): a signed balance is an amount and who it is owed to.
+  assert.deepEqual(res.json.balance, { amountPaise: 2360, owedTo: 'bhava' });
   assert.equal(res.json.owedPaise, 2360);
   assert.equal(res.json.heldPaise, 0);
-  assert.deepEqual(res.json.items.map((e) => [e.kind, e.amountPaise, e.balanceAfterPaise, e.orderNumber]), [['refund_shortfall', -2360, -2360, order.order_number]]);
+  assert.deepEqual(res.json.items.map((e) => [e.kind, e.creditPaise, e.debitPaise, e.balanceAfter, e.orderNumber]), [['refund_shortfall', 0, 2360, { amountPaise: 2360, owedTo: 'bhava' }, order.order_number]]);
   assert.equal(res.json.items[0].ref, `refund:${refund.id}`);
 
   const other = await world.secondBusiness();
   const theirs = await other.api('GET', '/settlements/balance');
   assert.equal(theirs.status, 200, theirs.text);
-  assert.deepEqual([theirs.json.balancePaise, theirs.json.items.length], [0, 0]);
+  assert.deepEqual([theirs.json.balance.amountPaise, theirs.json.items.length], [0, 0]);
 
 
   // The app cannot write the ledger or the balance except through the posting function.
@@ -212,8 +213,11 @@ test('M-4: the platform team reads a business balance and its ledger on the cons
   const res = await onConsole(app, support, `/tenants/${owing.tenant.id}/seller-balance`);
   assert.equal(res.status, 200, res.text);
   const seen = JSON.parse(res.text);
-  assert.deepEqual([seen.balancePaise, seen.owedPaise, seen.heldPaise], [-1360, 1360, 0]);
-  assert.deepEqual(seen.items.map((e) => [e.kind, e.amountPaise, e.balanceAfterPaise, e.ref]), [['transfer_deduction', 1000, -1360, 'payment:77'], ['refund_shortfall', -2360, -2360, 'refund:41']]);
+  assert.deepEqual([seen.balance, seen.owedPaise, seen.heldPaise], [{ amountPaise: 1360, owedTo: 'bhava' }, 1360, 0]);
+  assert.deepEqual(seen.items.map((e) => [e.kind, e.creditPaise, e.debitPaise, e.balanceAfter, e.ref]), [
+    ['transfer_deduction', 1000, 0, { amountPaise: 1360, owedTo: 'bhava' }, 'payment:77'],
+    ['refund_shortfall', 0, 2360, { amountPaise: 2360, owedTo: 'bhava' }, 'refund:41'],
+  ]);
   assert.equal(JSON.parse((await onConsole(app, support, `/tenants/${clear.tenant.id}/seller-balance`)).text).items.length, 0);
   assert.equal((await onConsole(app, support, '/tenants/999999/seller-balance')).status, 404);
   // Not on a business's own address.
