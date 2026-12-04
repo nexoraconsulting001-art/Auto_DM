@@ -10,9 +10,13 @@ import { PaymentError, raiseAlert, writeGap } from './util.js';
  *   pendingCheck()  every couple of minutes: a payment still not captured 15 minutes after its gateway order was made is
  *                   looked up at the gateway, and what the gateway says is applied exactly as a webhook would be (S-26). It
  *                   is asked again every 90 s for the first hour, every 30 min for the first day, then every 6 h for a week:
- *                   a payment that arrives after the hold ran out is still found.
+ *                   a payment that arrives after the hold ran out is still found. Managed transfers still to be sent are
+ *                   sent (a payment captured without its fee is read again for it first, R10-PAY M2), and the transfer of a
+ *                   managed refund still waiting for its reversal is read back from Route (R10-PAY M7), on the same backoff
+ *                   as the refund sweep for 30 days.
  *   daily()         once a day, per business: every payment captured in the last three days is matched with the gateway
- *                   (amount and refunds), Route transfers that never arrived or failed are flagged, statement lines that are
+ *                   (amount, refunds and the gateway fee: one still unknown is filled in, one that differs is a gap), Route
+ *                   transfers that never arrived or failed are flagged, statement lines that are
  *                   missing are written, and refunds or reversals stuck for over a day are flagged. What can't be put right
  *                   is written to reconciliation_gaps for the Platform Console.
  */
@@ -84,6 +88,27 @@ export function createReconcile(ctx, service) {
         reportError(err, { msg: 'payments.transfer_failed', tenantId: tid, paymentId: Number(id) });
       }
     }
+    // Managed refunds processed without their reversal in hand: Route's transfer is read back for what it took (R10-PAY M7).
+    const unreversed = await platformDb.query(
+      `SELECT r.tenant_id, r.id, r.payment_id FROM refunds r JOIN payments p ON p.tenant_id = r.tenant_id AND p.id = r.payment_id
+       WHERE r.method = 'gateway' AND r.status = 'processed' AND r.reversal_status = 'pending' AND p.mode = 'managed' AND p.transfer_id IS NOT NULL
+         AND r.created_at > now() - interval '30 days'
+         AND r.updated_at < now() - CASE WHEN r.created_at > now() - interval '1 hour' THEN interval '2 minutes'
+                                         WHEN r.created_at > now() - interval '1 day' THEN interval '30 minutes' ELSE interval '6 hours' END
+       ORDER BY r.updated_at LIMIT $1`,
+      [limit],
+    );
+    for (const { tenant_id: tid, id, payment_id: paymentId } of unreversed) {
+      try {
+        await withTenant(tid, async () => {
+          await db.query('UPDATE refunds SET updated_at = now() WHERE tenant_id = $1 AND id = $2', [tenantId(), id]);
+          const outcome = await service.syncReversal(Number(paymentId));
+          results.push({ tenantId: tid, paymentId: Number(paymentId), outcome: outcome ?? 'unread' });
+        });
+      } catch (err) {
+        reportError(err, { msg: 'payments.reversal_check_failed', tenantId: tid, refundId: Number(id) });
+      }
+    }
     const untaken = await platformDb.query(
       // A charge with a transferred managed payment to take it from, or with no managed payment at all (cash on delivery):
       // takeShipping takes the first and makes the second a gap for ops (M-7).
@@ -136,6 +161,15 @@ export function createReconcile(ctx, service) {
         await gap({ kind: 'amount_mismatch', ref: `payment:${row.id}`, details: { expectedPaise: Number(row.amount_paise), gatewayPaise: Number(gp.amountPaise) || 0, gatewayStatus: String(gp.status ?? '').slice(0, 20) } });
       } else if (Number(gp.amountRefundedPaise ?? 0) !== Number(row.refunded_paise)) {
         await gap({ kind: 'refund_mismatch', ref: `payment:${row.id}`, details: { oursPaise: Number(row.refunded_paise), gatewayPaise: Number(gp.amountRefundedPaise) || 0 } });
+      }
+      // The gateway's fee (R10-PAY M2): one captured without it is filled in now; one recorded that differs is a gap.
+      if (gp.feePaise !== null && gp.feePaise !== undefined) {
+        if (row.fee_unknown) {
+          await service.applyFee(Number(row.id), gp);
+          repaired++;
+        } else if (Number(gp.feePaise) !== Number(row.fee_paise) + Number(row.fee_tax_paise)) {
+          await gap({ kind: 'amount_mismatch', ref: `payment:${row.id}`, details: { reason: 'fee', oursPaise: Number(row.fee_paise) + Number(row.fee_tax_paise), gatewayPaise: Number(gp.feePaise) } });
+        }
       }
     }
 

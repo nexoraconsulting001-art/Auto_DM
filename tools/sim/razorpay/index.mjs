@@ -7,6 +7,7 @@
  *   GET  /v1/orders/:id            GET /v1/orders/:id/payments
  *   GET  /v1/payments/:id
  *   POST /v1/payments/:id/refund { amount?, reverse_all? }               X-Refund-Idempotency repeats the same refund
+ *   GET  /v1/payments/:id/refunds?count=&skip=                           a payment's refunds, newest first, with their notes
  *   GET  /v1/payments/:id/refunds/:refundId
  *   POST /v2/accounts              GET /v2/accounts/:id                  linked accounts (Route)
  *   GET  /v1/transfers/:id
@@ -33,7 +34,14 @@
  *       Plays the shopper paying. Returns { payment, signature } with the checkout signature the browser would bring back.
  *       With webhook true (the default when a webhook URL is set) it also sends payment.captured or payment.failed (and
  *       order.paid), signed with the webhook secret. `amount` pays a different amount than the order's, for the mismatch case.
+ *       noFee true captures it with fee and tax null, as a payment whose fee Razorpay has not yet worked out; POST
+ *       /payments/fee { paymentId } then fills them in.
  *   POST /capture { paymentId }                 an authorized payment is captured
+ *   POST /quirks { refundIdempotency?, reversalInAnswer?, reverseAll? }   behaviour Razorpay has not documented, to test that
+ *       Bhava does not depend on it: refundIdempotency false ignores X-Refund-Idempotency (every POST is a new refund);
+ *       reversalInAnswer false leaves the Route reversal out of the refund's answer; reverseAll 'refund' (default) takes back
+ *       the refund's amount from the transfer, 'whole' all that is left of it, 'prorata' the transfer's share of the refund.
+ *       Cleared by reset.
  *   POST /accounts/kyc { id, status, reason? }  moves a linked account: created, under_review, needs_clarification, activated,
  *       rejected, suspended. `reason` is what Razorpay says is wrong (needs_clarification, rejected): the account then carries it
  *       in status_details, and POST /v2/accounts/:id/onboarding_links answers the hosted page where the owner puts it right
@@ -87,6 +95,7 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
   let codes;
   let ownWebhooks;
   let seq;
+  let quirks;
   const clear = () => {
     orders = new Map();
     payments = new Map();
@@ -105,6 +114,7 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
     invoices = new Map();
     billingUrl = billingWebhookUrl;
     seq = 0;
+    quirks = { refundIdempotency: true, reversalInAnswer: true, reverseAll: 'refund' };
   };
   clear();
   const nextId = (prefix) => `${prefix}_sim${String(++seq).padStart(10, '0')}`;
@@ -122,6 +132,14 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
     return item;
   };
   const publicView = ({ owner: _owner, ...rest }) => rest;
+  /** A refund as Razorpay answers it: with its Route reversal (Bhava's own account), unless that is left out. */
+  const refundView = ({ owner: _owner, reversal, ...rest }, withReversal = true) => (withReversal && reversal
+    ? { ...rest, reversal: { id: reversal.id, entity: 'reversal', transfer_id: reversal.transfer_id, amount: reversal.amount } }
+    : rest);
+  const feeOf = (amount) => {
+    const fee = Math.round((amount * FEE_BP) / 10000);
+    return { fee, tax: Math.round((fee * FEE_TAX_BP) / 10000) };
+  };
 
   let sim = null;
   /** Signs with the platform's webhook secret, or with a seller's own when the event is for its own account. */
@@ -178,7 +196,7 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
       on('POST', '/v1/payments/:id/refund', (req) => {
         const owner = caller(req);
         const payment = owned(payments, req.params.id, owner);
-        const key = req.headers['x-refund-idempotency'];
+        const key = quirks.refundIdempotency ? req.headers['x-refund-idempotency'] : null;
         if (key && refundKeys.has(`${payment.id}:${key}`)) return publicView(refunds.get(refundKeys.get(`${payment.id}:${key}`)));
         if (payment.status !== 'captured') throw razorpayError(400, 'Only a captured payment can be refunded.');
         const amount = req.body?.amount ?? payment.amount - payment.amount_refunded;
@@ -186,25 +204,37 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
         if (amount > payment.amount - payment.amount_refunded) throw razorpayError(400, 'The total refund amount is greater than the refund payment amount');
         payment.amount_refunded += amount;
         payment.refund_status = payment.amount_refunded === payment.amount ? 'full' : 'partial';
-        const refund = { id: nextId('rfnd'), entity: 'refund', amount, currency: payment.currency, payment_id: payment.id, status: 'processed', created_at: seconds(sim.clock.now()), owner };
-        // Route: take the same amount back from the transfer, when asked to.
+        const notes = req.body?.notes && typeof req.body.notes === 'object' ? { ...req.body.notes } : {};
+        const refund = { id: nextId('rfnd'), entity: 'refund', amount, currency: payment.currency, payment_id: payment.id, notes, status: 'processed', created_at: seconds(sim.clock.now()), owner };
+        // Route: take the same amount back from the transfer, when asked to (or, by quirk, all that is left, or its share).
         const transfer = [...transfers.values()].find((t) => t.source === payment.id);
         if (transfer && req.body?.reverse_all) {
-          const reverse = Math.min(amount, transfer.amount - transfer.amount_reversed);
+          const left = transfer.amount - transfer.amount_reversed;
+          const wanted = quirks.reverseAll === 'whole' ? left : quirks.reverseAll === 'prorata' ? Math.floor((amount * transfer.amount) / payment.amount) : amount;
+          const reverse = Math.min(wanted, left);
           if (reverse > 0) {
             transfer.amount_reversed += reverse;
-            refund.reversal = { id: nextId('rvrsl'), entity: 'reversal', transfer_id: transfer.id, amount: reverse };
+            const reversal = { id: nextId('rvrsl'), entity: 'reversal', transfer_id: transfer.id, amount: reverse, currency: 'INR', notes: {}, created_at: seconds(sim.clock.now()) };
+            refund.reversal = reversal;
           }
         }
         refunds.set(refund.id, refund);
         if (key) refundKeys.set(`${payment.id}:${key}`, refund.id);
-        return publicView(refund);
+        return refundView(refund, quirks.reversalInAnswer);
+      });
+      on('GET', '/v1/payments/:id/refunds', (req) => {
+        const payment = owned(payments, req.params.id, caller(req));
+        const count = Math.min(100, Math.max(1, Number(req.query.count) || 10));
+        const skip = Math.max(0, Number(req.query.skip) || 0);
+        const all = [...refunds.values()].filter((r) => r.payment_id === payment.id).reverse();
+        const items = all.slice(skip, skip + count).map((r) => refundView(r, false));
+        return { entity: 'collection', count: items.length, items };
       });
       on('GET', '/v1/payments/:id/refunds/:refundId', (req) => {
         const payment = owned(payments, req.params.id, caller(req));
         const refund = refunds.get(req.params.refundId);
         if (!refund || refund.payment_id !== payment.id) throw razorpayError(400, 'The id provided does not exist');
-        return publicView(refund);
+        return refundView(refund, quirks.reversalInAnswer);
       });
       on('POST', '/v2/accounts', (req) => {
         if (caller(req) !== 'platform') throw razorpayError(400, 'Route is not enabled for this account.');
@@ -553,11 +583,10 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
         const outcome = body.outcome ?? 'captured';
         if (!['captured', 'failed', 'authorized'].includes(outcome)) throw new SimError(400, { error: 'outcome is captured, failed or authorized.' });
         const amount = Number.isInteger(body.amount) ? body.amount : order.amount;
-        const fee = Math.round((amount * FEE_BP) / 10000);
-        const tax = Math.round((fee * FEE_TAX_BP) / 10000);
+        const { fee, tax } = feeOf(amount);
         const payment = {
           id: nextId('pay'), entity: 'payment', amount, currency: order.currency, status: outcome, order_id: order.id, method: body.method ?? 'upi', amount_refunded: 0, refund_status: null,
-          captured: outcome === 'captured', fee: outcome === 'captured' ? fee + tax : 0, tax: outcome === 'captured' ? tax : 0,
+          captured: outcome === 'captured', fee: outcome !== 'captured' ? 0 : body.noFee ? null : fee + tax, tax: outcome !== 'captured' ? 0 : body.noFee ? null : tax,
           error_code: outcome === 'failed' ? 'BAD_REQUEST_ERROR' : null, error_description: outcome === 'failed' ? 'Payment failed' : null, created_at: seconds(sim.clock.now()), owner: order.owner,
         };
         payments.set(payment.id, payment);
@@ -568,6 +597,22 @@ export function createRazorpay({ keyId = 'rzp_test_sim', keySecret = 'sim-key-se
         const wantsWebhook = body.webhook ?? Boolean(order.owner === 'platform' ? hooks.url : ownWebhooks.get(order.owner));
         const webhooks = wantsWebhook ? await paymentEvents(order, payment, body) : [];
         return { payment: publicView(payment), signature, webhooks };
+      });
+      on('POST', '/payments/fee', ({ body }) => {
+        const payment = payments.get(body.paymentId);
+        if (!payment) throw new SimError(404, { error: 'No such payment.' });
+        const { fee, tax } = feeOf(payment.amount);
+        Object.assign(payment, { fee: fee + tax, tax });
+        return { payment: publicView(payment) };
+      });
+      on('POST', '/quirks', ({ body }) => {
+        for (const [key, value] of Object.entries(body ?? {})) {
+          if (!Object.hasOwn(quirks, key)) throw new SimError(400, { error: `Unknown quirk "${key}".` });
+          if (key === 'reverseAll' && !['refund', 'whole', 'prorata'].includes(value)) throw new SimError(400, { error: 'reverseAll is refund, whole or prorata.' });
+          if (key !== 'reverseAll' && typeof value !== 'boolean') throw new SimError(400, { error: `${key} is true or false.` });
+          quirks[key] = value;
+        }
+        return { quirks: { ...quirks } };
       });
       on('POST', '/capture', async ({ body }) => {
         const payment = payments.get(body.paymentId);

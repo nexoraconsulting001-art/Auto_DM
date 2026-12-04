@@ -62,7 +62,7 @@ export function cleanRazorpayEvent(body) {
     createdAt: Number.isSafeInteger(body?.created_at) ? body.created_at : null,
     payment: payment && {
       id: gid(payment.id), orderId: gid(payment.order_id), status: word(payment.status, 30), amountPaise: paiseOf(payment.amount), currency: word(payment.currency, 3),
-      method: methodOf(payment.method), feePaise: paiseOf(payment.fee) ?? 0, taxPaise: paiseOf(payment.tax) ?? 0, amountRefundedPaise: paiseOf(payment.amount_refunded) ?? 0, errorCode: word(payment.error_code, 80),
+      method: methodOf(payment.method), feePaise: paiseOf(payment.fee), taxPaise: paiseOf(payment.tax), amountRefundedPaise: paiseOf(payment.amount_refunded) ?? 0, errorCode: word(payment.error_code, 80),
     },
     order: order && { id: gid(order.id), status: word(order.status, 30), amountPaise: paiseOf(order.amount), amountPaidPaise: paiseOf(order.amount_paid) },
     refund: refund && { id: gid(refund.id), paymentId: gid(refund.payment_id), status: word(refund.status, 30), amountPaise: paiseOf(refund.amount), noteRefund: /^[0-9]{1,18}$/.test(String(refund.notes?.refund ?? '')) ? String(refund.notes.refund) : null },

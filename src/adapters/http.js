@@ -82,9 +82,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export function createHttp({ provider, baseUrl, timeoutMs = DEFAULT_TIMEOUT_MS, codeOf = () => '' }) {
   /**
    * `retries` is how many more times a retryable failure is tried, with backoff (0.2 s, 0.4 s, ...). Only pass it for calls
-   * that are safe to repeat: reads, or writes carrying the provider's idempotency key.
+   * that are safe to repeat: reads, or writes carrying the provider's idempotency key. `retryOn` narrows which failure kinds
+   * are tried again: a money write whose answer may be lost passes ['throttled'] (a 429 proves nothing was done), so a lost
+   * answer is looked up by its caller, never sent again blindly.
    */
-  return async function request(method, path, { headers = {}, query, json, form, retries = 0 } = {}) {
+  return async function request(method, path, { headers = {}, query, json, form, retries = 0, retryOn = null } = {}) {
     const url = new URL(baseUrl + path);
     for (const [key, value] of Object.entries(query ?? {})) if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
     const init = {
@@ -117,7 +119,7 @@ export function createHttp({ provider, baseUrl, timeoutMs = DEFAULT_TIMEOUT_MS, 
         failure = err instanceof ProviderError ? err : new ProviderError({ provider, kind: err?.name === 'TimeoutError' ? 'timeout' : 'network', delivery: 'unknown' });
       }
       reportCall(provider, failure.kind);
-      if (!failure.retryable || attempt >= retries) throw failure;
+      if (!failure.retryable || attempt >= retries || (retryOn && !retryOn.includes(failure.kind))) throw failure;
       await sleep(200 * 2 ** attempt);
     }
   };
