@@ -219,24 +219,27 @@ export const PushCredentialsUpdate = z.strictObject({
   }).nullable().optional(),
 });
 
+/** A plan without either app is refused by the router (plan.feature_off, 403), before any handler: user decision F-32/F-34/F-35. */
+const APP_FEATURES = Object.freeze(['app.android', 'app.ios']);
+
 export const appPublishingRoutes = {
-  'appPublishing.get': { method: 'GET', path: '/app-publishing', access: MANAGERS, response: AppConfig },
-  'appPublishing.save': { method: 'PUT', path: '/app-publishing', access: MANAGERS, body: AppConfigUpdate, response: AppConfig },
-  'appPublishing.validate': { method: 'POST', path: '/app-publishing/validate', access: MANAGERS, response: AppValidation },
-  'appPublishing.builds': { method: 'GET', path: '/app-publishing/builds', access: MANAGERS, query: AppBuildQuery, response: page(AppBuild) },
-  'appPublishing.requestBuild': { method: 'POST', path: '/app-publishing/builds', access: OWNER_ONLY, body: AppBuildRequest, status: 202, response: z.object({ builds: z.array(AppBuild) }) },
-  'appPublishing.submissions': { method: 'GET', path: '/app-publishing/submissions', access: MANAGERS, response: z.object({ items: z.array(AppSubmission) }) },
-  'appListing.get': { method: 'GET', path: '/app-listing/:id', access: MANAGERS, params: PlatformParams, response: StoreListing },
-  'appListing.save': { feature: ['app.android', 'app.ios'], method: 'PUT', path: '/app-listing/:id', access: MANAGERS, params: PlatformParams, body: StoreListingUpdate, response: StoreListing },
-  'appListing.assets': { method: 'GET', path: '/app-listing/:id/assets', access: MANAGERS, params: PlatformParams, response: z.object({ items: z.array(ListingAsset) }) },
-  'storeAccess.get': { feature: ['app.android', 'app.ios'], method: 'GET', path: '/store-access', access: MANAGERS, response: z.object({ items: z.array(StoreAccess) }) },
-  'storeAccess.save': { feature: ['app.android', 'app.ios'], method: 'PUT', path: '/store-access/:id', access: OWNER_ONLY, fresh: true, params: PlatformParams, body: StoreAccessUpdate, response: StoreAccess },
-  'storeAccess.check': { feature: ['app.android', 'app.ios'], method: 'POST', path: '/store-access/:id/check', access: OWNER_ONLY, params: PlatformParams, response: StoreAccess },
-  'pushCampaigns.list': { method: 'GET', path: '/push-campaigns', access: MANAGERS, query: ListQuery, response: page(PushCampaign) },
-  'pushCampaigns.summary': { method: 'GET', path: '/push-campaigns/summary', access: MANAGERS, response: PushSummary },
+  'appPublishing.get': { feature: APP_FEATURES, method: 'GET', path: '/app-publishing', access: MANAGERS, response: AppConfig },
+  'appPublishing.save': { feature: APP_FEATURES, method: 'PUT', path: '/app-publishing', access: MANAGERS, body: AppConfigUpdate, response: AppConfig },
+  'appPublishing.validate': { feature: APP_FEATURES, method: 'POST', path: '/app-publishing/validate', access: MANAGERS, response: AppValidation },
+  'appPublishing.builds': { feature: APP_FEATURES, method: 'GET', path: '/app-publishing/builds', access: MANAGERS, query: AppBuildQuery, response: page(AppBuild) },
+  'appPublishing.requestBuild': { feature: APP_FEATURES, method: 'POST', path: '/app-publishing/builds', access: OWNER_ONLY, body: AppBuildRequest, status: 202, response: z.object({ builds: z.array(AppBuild) }) },
+  'appPublishing.submissions': { feature: APP_FEATURES, method: 'GET', path: '/app-publishing/submissions', access: MANAGERS, response: z.object({ items: z.array(AppSubmission) }) },
+  'appListing.get': { feature: APP_FEATURES, method: 'GET', path: '/app-listing/:id', access: MANAGERS, params: PlatformParams, response: StoreListing },
+  'appListing.save': { feature: APP_FEATURES, method: 'PUT', path: '/app-listing/:id', access: MANAGERS, params: PlatformParams, body: StoreListingUpdate, response: StoreListing },
+  'appListing.assets': { feature: APP_FEATURES, method: 'GET', path: '/app-listing/:id/assets', access: MANAGERS, params: PlatformParams, response: z.object({ items: z.array(ListingAsset) }) },
+  'storeAccess.get': { feature: APP_FEATURES, method: 'GET', path: '/store-access', access: MANAGERS, response: z.object({ items: z.array(StoreAccess) }) },
+  'storeAccess.save': { feature: APP_FEATURES, method: 'PUT', path: '/store-access/:id', access: OWNER_ONLY, fresh: true, params: PlatformParams, body: StoreAccessUpdate, response: StoreAccess },
+  'storeAccess.check': { feature: APP_FEATURES, method: 'POST', path: '/store-access/:id/check', access: OWNER_ONLY, params: PlatformParams, response: StoreAccess },
+  'pushCampaigns.list': { feature: APP_FEATURES, method: 'GET', path: '/push-campaigns', access: MANAGERS, query: ListQuery, response: page(PushCampaign) },
+  'pushCampaigns.summary': { feature: APP_FEATURES, method: 'GET', path: '/push-campaigns/summary', access: MANAGERS, response: PushSummary },
   /** 409 conflict "Weekly offer limit reached" when no opted-in device is under the weekly cap; the row is kept as blocked. */
-  'pushCampaigns.send': { method: 'POST', path: '/push-campaigns', access: MANAGERS, body: PushCampaignSend, status: 202, response: PushCampaign },
-  'pushCredentials.get': { method: 'GET', path: '/push-credentials', access: OWNER_ONLY, response: PushCredentials },
-  'pushCredentials.save': { method: 'PUT', path: '/push-credentials', access: OWNER_ONLY, fresh: true, body: PushCredentialsUpdate, response: PushCredentials },
+  'pushCampaigns.send': { feature: APP_FEATURES, method: 'POST', path: '/push-campaigns', access: MANAGERS, body: PushCampaignSend, status: 202, response: PushCampaign },
+  'pushCredentials.get': { feature: APP_FEATURES, method: 'GET', path: '/push-credentials', access: OWNER_ONLY, response: PushCredentials },
+  'pushCredentials.save': { feature: APP_FEATURES, method: 'PUT', path: '/push-credentials', access: OWNER_ONLY, fresh: true, body: PushCredentialsUpdate, response: PushCredentials },
 };
 
