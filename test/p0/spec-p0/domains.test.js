@@ -60,10 +60,23 @@ test('F-09: a spoofed X-Forwarded-Host of B does not change links generated for 
   const token = await signIn(app, a);
   const spoofed = { headers: { 'x-forwarded-host': b.host } };
 
-  // Since Phase 4 a token for A that arrives on B's own address is refused outright (test/p4/db-login/bearer-address.test.js),
-  // so no link is generated there at all. An address that belongs to no business is the next test.
+  // The Host header is A's own address (PRD 5.2: the Host header is resolved), so a differing X-Forwarded-Host is
+  // dropped and the request is A's: the answer is A's and its links are on A's address, with nothing of B.
   for (const path of [`/reels/${reelId}`, '/settings/setup']) {
-    const refused = need(await api(app, a, token, path, spoofed), 401, 'A token on another business address');
+    const res = need(await api(app, a, token, path, spoofed), 200, `${path} on A's address with a spoofed forwarded host`);
+    assert.doesNotMatch(res.text, /beta-store|Beta Store/, path);
+    assert.ok(!res.text.includes(b.host), `${path} names nothing of B`);
+  }
+  const spoofedLink = new URL(need(await api(app, a, token, `/reels/${reelId}`, spoofed), 200, 'Read reel, spoofed').json().storeUrl);
+  assert.equal(spoofedLink.protocol, 'https:');
+  assert.equal(spoofedLink.hostname, a.host, "the DM link is on A's own address, not the spoofed one");
+
+  // When Host is an address of no business (a local or internal one), X-Forwarded-Host stands in for it, so the request
+  // is on B's own address, and since Phase 4 a token for A there is refused outright (test/p4/db-login/bearer-address.test.js):
+  // no link is generated there at all.
+  const internal = { host: '127.0.0.1', headers: { 'x-forwarded-host': b.host } };
+  for (const path of [`/reels/${reelId}`, '/settings/setup']) {
+    const refused = need(await api(app, a, token, path, internal), 401, 'A token on another business address');
     assert.doesNotMatch(refused.text, /beta-store|storeUrl/);
   }
 
