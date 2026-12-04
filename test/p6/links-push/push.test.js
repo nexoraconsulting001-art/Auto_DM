@@ -244,7 +244,10 @@ test('one order event makes one push per device, even delivered twice at once, a
   const sent = (await w.received()).filter((r) => [android.token, iphone.token, guest.token].includes(r.token));
   for (const r of sent) {
     const text = JSON.stringify({ title: r.title, body: r.body, data: r.data });
-    for (const personal of ['Lake Road', '411001', '9876543210', 'Asha', 'Pune', 'Maharashtra', '500']) assert.ok(!text.includes(personal), personal);
+    // The order number belongs in the push; it is random (KS-nnnnnn) and may itself hold "500", the price looked for below.
+    assert.ok(text.includes(order.order_number), 'The push names its order');
+    const rest = text.replaceAll(order.order_number, '');
+    for (const personal of ['Lake Road', '411001', '9876543210', 'Asha', 'Pune', 'Maharashtra', '500']) assert.ok(!rest.includes(personal), personal);
     assert.equal(namesPlatform(text), false);
     assert.equal(shopperPushProblem({ title: r.title, body: r.body, data: r.data }), null);
   }
