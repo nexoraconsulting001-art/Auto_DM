@@ -850,20 +850,22 @@ export const reportingKeyHeaders = (key) => ({ authorization: `Bearer ${key}`, '
 
 /**
  * An order from a shopper's visit. POST /api/orders (which took the visitor cookie) is gone: the store checkout needs a signed-in shopper, a payment
- * gateway and its own states. A Phase 0 order is the plain one (flow 'manual': its status is written as it is), and what the checkout's
- * order.created event does for the traffic module - tie the order to the visitor's session - is done here, with the same row (ingest.linkOrder).
+ * gateway and its own states. A Phase 0 order is the plain one (flow 'manual': its status is written as it is) and carries the visitor, so the
+ * product ties it to the visit itself: the database writes order.created for every new order, and the traffic module's listener
+ * (traffic.order-link, ingest.linkOrder) records the visit's order event. The test does not write that row: it waits for the product's
+ * listener to have run, and a visitor the product has seen visit must then have the order tied to them.
  */
 export async function placeOrderFromVisit(shop, visitor, product) {
   const order = await shop.repos.orders.create(
     { items: [{ productId: product.id, qty: 1 }], customer: { name: 'Asha K', phone: '9876543210', email: '', address: '12 Long Road', city: 'Pune', state: 'MH', pincode: '411001' }, visitorId: visitor.visitorId },
     await shop.repos.settings.getAll(),
   );
-  const [seen] = await shop.sql('SELECT last_session_id FROM traffic_visitors WHERE tenant_id = $1 AND visitor_id = $2', [shop.tenantId, visitor.visitorId]);
-  await shop.sql(
-    `INSERT INTO traffic_events (tenant_id, session_id, visitor_id, at, surface, name, page_kind, page_ref, path, media_id, order_id, outbound_host, value_paise, event_key)
-     VALUES ($1, $2, $3, now(), 'buyer_page', 'order', 'checkout', '', '/checkout', '', $4, '', 0, $5)`,
-    [shop.tenantId, seen?.last_session_id ?? null, visitor.visitorId, order.id, `order:${order.id}`],
-  );
+  const handled = async () => (await shop.sql(`SELECT 1 FROM order_event_deliveries WHERE tenant_id = $1 AND order_id = $2 AND listener = 'traffic.order-link' AND status = 'done'`, [shop.tenantId, order.id])).length > 0;
+  for (let round = 0; round < 10 && !(await handled()); round++) await shop.settle({ ms: 1500, roundMs: 200 });
+  assert.ok(await handled(), 'The traffic module handled the new order (order.created -> traffic.order-link)');
+  const seen = (await shop.sql('SELECT 1 FROM traffic_visitors WHERE tenant_id = $1 AND visitor_id = $2', [shop.tenantId, visitor.visitorId])).length > 0;
+  const linked = (await shop.sql(`SELECT 1 FROM traffic_events WHERE tenant_id = $1 AND name = 'order' AND order_id = $2`, [shop.tenantId, order.id])).length;
+  assert.equal(linked, seen ? 1 : 0, seen ? 'The product tied the order to the visitor it had seen' : 'A visitor never seen has no visit to tie the order to');
   return { ...order, totalPaise: order.total_paise };
 }
 
