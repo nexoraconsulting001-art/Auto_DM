@@ -46,17 +46,27 @@ test('F-75: the web admin stays platform-branded and shows the seller\'s logo on
     const outside = await page.locator(`img[src*="${logoUrl}"]`).evaluateAll((images) =>
       images.filter((img) => !img.closest('[class*="workspace"], [class*="switcher"]')).length);
     expect(outside, `${href}: the seller's logo outside the workspace identity`).toBe(0);
-    const html = await page.content();
+    // The Brand kit screen is the editor of the seller's colours and fonts (R9-LOW-E1, PROVISIONAL option a, user to
+    // confirm): on that screen only, the editor's own fields and preview ([data-look-editor]) may hold them. The rest of
+    // that screen, and every other screen whole, is checked as before.
+    const editor = href === '/admin/brand-kit' ? '[data-look-editor]' : null;
+    if (editor) expect(await page.locator(editor).count(), `${href}: the brand kit editor's fields and preview`).toBeGreaterThan(0);
+    const withoutEditor = (extra) => page.evaluate((selector) => {
+      const copy = document.documentElement.cloneNode(true);
+      if (selector) copy.querySelectorAll(selector).forEach((box) => box.remove());
+      return copy.outerHTML;
+    }, [extra, editor].filter(Boolean).join(', '));
+    const html = editor ? await withoutEditor(null) : await page.content();
     expect(html.toLowerCase(), `${href}: the seller's colour in the page`).not.toContain(SELLER_PRIMARY.toLowerCase());
     // The store's own font is allowed inside the Looks preview box only (user decision 2026-11-30); everywhere else, Bhava's fonts.
-    const outsidePreview = await page.evaluate(() => {
-      const copy = document.documentElement.cloneNode(true);
-      copy.querySelectorAll('.p3-preview').forEach((box) => box.remove());
-      return copy.outerHTML;
-    });
+    const outsidePreview = await withoutEditor('.p3-preview');
     expect(outsidePreview, `${href}: the seller's font outside the Looks preview box`).not.toContain('Playfair');
-    const paintedInSellerColour = await page.locator('button, a, h1, h2').evaluateAll((elements, rgb) =>
-      elements.filter((e) => [getComputedStyle(e).backgroundColor, getComputedStyle(e).color].includes(rgb)).length, SELLER_PRIMARY_RGB);
+    const allowed = ['.p3-preview', editor].filter(Boolean).join(', ');
+    const inSellerFont = await page.locator('body *').evaluateAll((elements, where) =>
+      elements.filter((e) => getComputedStyle(e).fontFamily.includes('Playfair') && !e.closest(where)).length, allowed);
+    expect(inSellerFont, `${href}: elements set in the seller's font outside the preview`).toBe(0);
+    const paintedInSellerColour = await page.locator('button, a, h1, h2').evaluateAll((elements, [rgb, skip]) =>
+      elements.filter((e) => !(skip && e.closest(skip)) && [getComputedStyle(e).backgroundColor, getComputedStyle(e).color].includes(rgb)).length, [SELLER_PRIMARY_RGB, editor]);
     expect(paintedInSellerColour, `${href}: elements in the seller's colour`).toBe(0);
   });
 });

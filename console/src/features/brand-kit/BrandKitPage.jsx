@@ -6,23 +6,33 @@ import { Banner, Button, ErrorState, FieldGroup, Loadable, PageHeader, Panel, Se
 import { SESSION_KEY, api } from '../../lib/api/index.js';
 import { useForm } from '../../lib/forms.js';
 import { useRefresh } from '../../lib/query.js';
+import { lookFonts } from '../themes/form.js';
 import { COLOR_SLOTS, FONT_CHOICES, MIN_CONTRAST, applyPreset, contrastRatio, formToKit, isHex, kitToForm } from './options.js';
+
+/**
+ * The brand kit is the editor of the seller's colours and fonts, so they appear on this screen, and only in the editor's own
+ * fields and preview, each marked data-look-editor (F-75 exempts exactly these here: R9-LOW-E1, provisional option a). The
+ * console around them stays Bhava's: the store's fonts are applied inside the preview box only (as on Looks, lookFonts), never
+ * loaded for the console.
+ */
+const EDITOR = { 'data-look-editor': '' };
 
 /** The seller's look, on a miniature of the seller's own page. The console around it stays Bhava's. */
 function ShopPreview({ form }) {
-  const { colors } = form.values;
+  const { colors, headingFont, bodyFont } = form.values;
+  const fonts = lookFonts({ headingFont, bodyFont });
   return (
     <Panel title="How shoppers see it">
-      <div className="kit-preview" style={{ background: colors.ground, color: colors.ink, borderColor: colors.line }}>
+      <div className="kit-preview" {...EDITOR} style={{ background: colors.ground, color: colors.ink, borderColor: colors.line, ...fonts.body }}>
         <span className="kit-preview-eyebrow" style={{ color: colors.eyebrow }}>New in</span>
-        <span className="kit-preview-title">Shop the reels you love</span>
+        <span className="kit-preview-title" style={fonts.heading}>Shop the reels you love</span>
         <div className="kit-preview-card" style={{ background: colors.card, borderColor: colors.line }}>
           <span className="kit-preview-line" style={{ color: colors.muted }}>Cotton kurta, ₹899</span>
           <span className="kit-preview-button" style={{ background: colors.primary, color: colors.on_primary }}>Buy now</span>
           <span className="kit-preview-tag" style={{ background: colors.accent, color: colors.on_accent }}>20% off</span>
         </div>
+        <span className="kit-preview-line" style={{ color: colors.muted }}>Headings in <span style={fonts.heading}>{headingFont}</span>, text in {bodyFont}.</span>
       </div>
-      <p className="field-hint">Headings in {form.values.headingFont}, text in {form.values.bodyFont}.</p>
     </Panel>
   );
 }
@@ -103,7 +113,7 @@ function BrandKitForm({ kit, presets }) {
       </Panel>
 
       <Panel title="Colours">
-        <div className="color-list">
+        <div className="color-list" {...EDITOR}>
           {COLOR_SLOTS.map(([slot, label]) => (
             <ColorRow key={slot} slot={slot} label={label} value={colors[slot]} error={form.errors[`color_${slot}`]} onChange={setColor} />
           ))}
@@ -114,14 +124,16 @@ function BrandKitForm({ kit, presets }) {
       </Panel>
 
       <Panel title="Fonts">
-        <FieldGroup>
-          <SelectField label="Heading font" {...form.field('headingFont')}>
-            {FONT_CHOICES.map((font) => <option key={font} value={font}>{font}</option>)}
-          </SelectField>
-          <SelectField label="Body font" {...form.field('bodyFont')}>
-            {FONT_CHOICES.map((font) => <option key={font} value={font}>{font}</option>)}
-          </SelectField>
-        </FieldGroup>
+        <div {...EDITOR}>
+          <FieldGroup>
+            <SelectField label="Heading font" {...form.field('headingFont')}>
+              {FONT_CHOICES.map((font) => <option key={font} value={font}>{font}</option>)}
+            </SelectField>
+            <SelectField label="Body font" {...form.field('bodyFont')}>
+              {FONT_CHOICES.map((font) => <option key={font} value={font}>{font}</option>)}
+            </SelectField>
+          </FieldGroup>
+        </div>
       </Panel>
 
       {form.message && <Banner tone="bad">{form.message}</Banner>}
