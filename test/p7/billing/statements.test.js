@@ -31,20 +31,33 @@ const line = (w, shop, orderId, kind, amount, ref, at) => shop.in(() => w.app.db
   'INSERT INTO settlement_lines (tenant_id, order_id, kind, amount_paise, ref, occurred_at) VALUES ($1, $2, $3, $4, $5, $6::timestamptz)', [shop.tenant.id, orderId, kind, amount, ref, at],
 ));
 
+/** A payment on Bhava's default path (managed), with its Route transfer, as Phase 4 records it. -> its id */
+const payment = (w, shop, orderId, amount, transferId) => shop.in(() => w.app.db.query(
+  `INSERT INTO payments (tenant_id, order_id, purpose, provider, mode, amount_paise, status, transfer_id, transfer_status, transfer_paise) VALUES ($1, $2, 'full', 'razorpay', 'managed', $3, 'captured', $4, 'processed', $3) RETURNING id`,
+  [shop.tenant.id, orderId, amount, transferId],
+)).then(([p]) => Number(p.id));
+const refund = (w, shop, orderId, paymentId, amount) => shop.in(() => w.app.db.query(
+  `INSERT INTO refunds (tenant_id, order_id, payment_id, amount_paise, status, method, requested_by, idempotency_key) VALUES ($1, $2, $3, $4, 'processed', 'gateway', 'user:1', $5) RETURNING id`,
+  [shop.tenant.id, orderId, paymentId, amount, crypto.randomUUID()],
+)).then(([r]) => Number(r.id));
+
 test('F-83 and F-113: the statement shows every line type and no commission; fees and shipping are passed through at cost', async (t) => {
   const w = await openBilling(t);
   const shop = await w.business({ state: '29', plan: 't3' });
   const month = lastMonth();
   const at = `${month}T10:00:00+05:30`;
+  // The lines as Phase 4 writes them: a payment's sale, fee and transfer under 'payment:<id>', a refund's under 'refund:<id>'.
   for (let i = 1; i <= 3; i++) {
     const id = await order(w, shop, 100000);
-    await line(w, shop, id, 'sale', 100000, `payment:${i}`, at);
-    await line(w, shop, id, 'gateway_fee', -2360, `payment:${i}`, at);
+    const paid = await payment(w, shop, id, 100000, `trf_${i}`);
+    await line(w, shop, id, 'sale', 100000, `payment:${paid}`, at);
+    await line(w, shop, id, 'gateway_fee', -2360, `payment:${paid}`, at);
     await line(w, shop, id, 'shipping_charge', -5000, `shipment:${i}`, at);
-    await line(w, shop, id, 'transfer', 100000, `trf_${i}`, at);
+    await line(w, shop, id, 'transfer', 100000, `payment:${paid}`, at);
     if (i === 1) {
-      await line(w, shop, id, 'refund', -20000, 'refund:1', at);
-      await line(w, shop, id, 'transfer_reversal', -20000, 'refund:1', at);
+      const back = await refund(w, shop, id, paid, 20000);
+      await line(w, shop, id, 'refund', -20000, `refund:${back}`, at);
+      await line(w, shop, id, 'transfer_reversal', -20000, `refund:${back}`, at);
     }
   }
   const built = await shop.in(() => w.billing.statements.build(month));
@@ -55,11 +68,12 @@ test('F-83 and F-113: the statement shows every line type and no commission; fee
   );
   assert.deepEqual([Number(built.opening_balance_paise), Number(built.balance_movements_paise), built.balance_movements], [0, 0, []]);
   assert.deepEqual(built.counts, { orders: 3, refunds: 1, shipments: 3 });
-  assert.equal(built.payouts.length, 3);
+  assert.deepEqual(built.payouts.map((p) => p.transferId), ['trf_1', 'trf_2', 'trf_3'], 'each payout by its Route transfer');
   assert.equal(built.reconciliation, 'pending', 'no linked account to check against');
   assert.equal((await shop.in(() => w.billing.statements.build(month))).id, built.id, 'once a month');
-  const passed = await w.sql('SELECT kind, amount_paise, quantity, collected_by FROM pass_through_charges WHERE tenant_id = $1 ORDER BY kind', [shop.tenant.id]);
-  assert.deepEqual(passed.map((p) => [p.kind, Number(p.amount_paise), Number(p.quantity), p.collected_by]), [['gateway_fee', 7080, 3, 'payout'], ['shipping', 15000, 3, 'payout']]);
+  // R10-STMT: recorded by their one writer (usage passThrough.collect), one row per payment and per shipment.
+  const passed = await w.sql('SELECT kind, sum(amount_paise)::bigint AS amount, sum(quantity)::bigint AS quantity, count(*)::int AS rows, collected_by FROM pass_through_charges WHERE tenant_id = $1 GROUP BY kind, collected_by ORDER BY kind', [shop.tenant.id]);
+  assert.deepEqual(passed.map((p) => [p.kind, Number(p.amount), Number(p.quantity), p.rows, p.collected_by]), [['gateway_fee', 7080, 3, 3, 'payout'], ['shipping', 15000, 3, 3, 'payout']]);
   await assert.rejects(w.sql('UPDATE settlement_statements SET commission_paise = 1 WHERE id = $1', [built.id]), /check/i, 'a commission can never be recorded');
 
   const list = await shop.api('GET', '/billing/statements');
