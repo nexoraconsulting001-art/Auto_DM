@@ -168,7 +168,7 @@ export function BillingSettingsPage() {
                 ['Statement day', String(settings.statementDay)],
                 ['Grace days', String(settings.graceDays)],
                 ['After grace', settings.afterGrace === 'suspend' ? 'Suspend' : 'Move to Free'],
-                ['Proration', settings.proration === 'daily' ? 'By the day' : 'None'],
+                ['Proration', settings.proration === 'daily' ? 'By the day' : 'Whole months'],
                 ['Free can buy packs', settings.freeCanBuyPacks ? 'Yes' : 'No'],
                 ['Referral reward', formatPaise(settings.referralRewardPaise)],
               ]}
@@ -176,14 +176,14 @@ export function BillingSettingsPage() {
             </Panel>
             {can('platform.saveBillingSettings') && (
               <>
-                <Button variant="outline" onClick={() => { setDraft({ legalName: settings.legalName, gstin: settings.gstin, graceDays: String(settings.graceDays), afterGrace: settings.afterGrace, freeCanBuyPacks: settings.freeCanBuyPacks }); setOpen(true); }}>Change these details</Button>
+                <Button variant="outline" onClick={() => { setDraft({ legalName: settings.legalName, gstin: settings.gstin, graceDays: String(settings.graceDays), afterGrace: settings.afterGrace, proration: settings.proration, freeCanBuyPacks: settings.freeCanBuyPacks }); setOpen(true); }}>Change these details</Button>
                 <ActionSheet
                   open={open}
                   title="Change billing details"
                   submitLabel="Save details"
                   valid={Boolean(draft) && /^\d{1,2}$/.test(String(draft.graceDays))}
                   onClose={() => setOpen(false)}
-                  onSubmit={(reason) => act(() => api.saveBillingSettings({ body: { legalName: draft.legalName, gstin: draft.gstin, graceDays: Number(draft.graceDays), afterGrace: draft.afterGrace, freeCanBuyPacks: draft.freeCanBuyPacks, reason } }), 'The billing details are saved.')}
+                  onSubmit={(reason) => act(() => api.saveBillingSettings({ body: { legalName: draft.legalName, gstin: draft.gstin, graceDays: Number(draft.graceDays), afterGrace: draft.afterGrace, proration: draft.proration, freeCanBuyPacks: draft.freeCanBuyPacks, reason } }), 'The billing details are saved.')}
                 >
                   {draft && (
                     <>
@@ -193,6 +193,10 @@ export function BillingSettingsPage() {
                       <SelectField label="After grace" value={draft.afterGrace} onChange={set('afterGrace')}>
                         <option value="suspend">Suspend</option>
                         <option value="move_to_free">Move to Free</option>
+                      </SelectField>
+                      <SelectField label="Proration" value={draft.proration} onChange={set('proration')}>
+                        <option value="daily">By the day</option>
+                        <option value="none">Whole months</option>
                       </SelectField>
                       <Toggle label="Free can buy packs" checked={draft.freeCanBuyPacks} onChange={set('freeCanBuyPacks')} />
                     </>
