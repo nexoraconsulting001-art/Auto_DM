@@ -1,4 +1,6 @@
 import { ApiError } from '../../contracts/api/index.js';
+import { IMAGE_UPLOAD } from '../../contracts/api/media.js';
+import { sniffImageType } from '../../platform/safe-fetch.js';
 import { invalidField, refusedByState, retryOnRace } from './errors.js';
 import { mapPage, pageOf } from './paging.js';
 
@@ -123,7 +125,11 @@ export function catalogApi({ repos }) {
     },
 
     'media.upload': async ({ file }) => {
-      const id = await repos.media.save(file.buffer, file.mimetype);
+      // The type the browser names is only a claim: the bytes must be one of the image types, and the type kept and served
+      // is the one the bytes are, so a file that is not an image is never stored or served as one.
+      const type = sniffImageType(file.buffer);
+      if (!type || !IMAGE_UPLOAD.mimeTypes.includes(type)) throw new ApiError('unsupported_media_type', 'That file isn’t an image. Upload a PNG, JPEG, WebP or GIF.');
+      const id = await repos.media.save(file.buffer, type);
       return { id, url: `/media/${id}` };
     },
   };

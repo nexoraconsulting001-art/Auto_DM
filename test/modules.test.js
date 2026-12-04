@@ -92,14 +92,16 @@ test('an image uploaded in the admin is served back from storage', async () => {
   try {
     const { cookie, csrf } = await login(app.base);
     const fd = new FormData();
-    fd.append('file', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), 'a.png');
+    // A real 1x1 PNG: the upload checks the bytes are an image, not only the type the browser names.
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    fd.append('file', new Blob([png], { type: 'image/png' }), 'a.png');
     const res = await fetch(`${app.base}/api/v1/media`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf }, body: fd });
     assert.equal(res.status, 201);
     const { url } = await res.json();
     const img = await fetch(`${app.base}${url}`);
     assert.equal(img.status, 200);
     assert.equal(img.headers.get('content-type'), 'image/png');
-    assert.deepEqual([...Buffer.from(await img.arrayBuffer())], [0x89, 0x50, 0x4e, 0x47]);
+    assert.deepEqual(Buffer.from(await img.arrayBuffer()), png);
   } finally {
     app.close();
   }
