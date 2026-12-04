@@ -404,7 +404,7 @@ test('C-45: a release needs a second platform admin', async () => {
     assert.equal((await one('POST', '/kill-switch/release/approve', { reason: 'no request yet' })).status, 409);
     assert.equal((await one('POST', '/kill-switch/release', { reason: 'all clear' })).status, 200);
     const selfApproved = await one('POST', '/kill-switch/release/approve', { reason: 'me again' });
-    assert.equal(selfApproved.status, 409);
+    assert.equal(selfApproved.status, 403, 'the admin who asked cannot approve (C-45); no request at all is 409 above');
     const [kill] = await app.db.platform.query(`SELECT engaged FROM platform_switches WHERE key = 'global_kill'`);
     assert.equal(kill.engaged, true);
 

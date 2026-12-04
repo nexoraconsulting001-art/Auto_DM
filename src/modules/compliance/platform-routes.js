@@ -93,7 +93,15 @@ export function registerPlatformRoutes(router, ctx) {
        WHERE key = 'global_kill' AND engaged AND release_requested_at IS NOT NULL AND release_requested_by <> '' AND release_requested_by <> $1 RETURNING key`,
       [actor, at],
     );
-    if (!released.length) return res.status(409).json({ error: 'Release needs a request from one platform admin and approval from another.' });
+    if (!released.length) {
+      // Why not, read after the refused update: the admin who asked approving it themselves is not allowed (403, C-45); no
+      // request to approve is a state conflict (409).
+      const [kill] = await db.platform.query(`SELECT engaged, release_requested_by, release_requested_at FROM platform_switches WHERE key = 'global_kill'`);
+      if (kill?.engaged && kill.release_requested_at && kill.release_requested_by === actor) {
+        return res.status(403).json({ error: 'You asked for this release, so another platform admin must approve it.' });
+      }
+      return res.status(409).json({ error: 'Release needs a request from one platform admin and approval from another.' });
+    }
     const [{ n }] = await db.platform.query(`SELECT count(*)::int AS n FROM tenants WHERE status NOT IN ${LIVE_STATUSES}`);
     await adminAudit(actor, 'kill_switch.released', { reason: body.reason });
     compliance.invalidateSwitches();

@@ -3,7 +3,7 @@
 // is audited, tells ops and shows a timeline. P-24, P-25, P-26.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DELETION_GRACE_DAYS, MINUTE, PLATFORM_PHONE_ID, REVIEW, addSeller, captureLogs, freshen, local10, newDevice, noCrash, ownerApp, ownerPhone, appSignIn, staleAll, startCode, useP5World, verifyCode } from './kit.js';
+import { DELETION_GRACE_DAYS, MINUTE, PLATFORM_PHONE_ID, REVIEW, addMember, addSeller, captureLogs, freshen, local10, newDevice, noCrash, ownerApp, ownerPhone, appSignIn, staleAll, startCode, useP5World, verifyCode } from './kit.js';
 
 const world = useP5World();
 const DAY = 24 * 60 * MINUTE;
@@ -95,6 +95,12 @@ test('P-26: Delete my account needs a fresh re-auth and "DELETE", is audited, te
   assert.deepEqual([stale.status, stale.data?.code], [403, 'reauth_required'], 'Deleting the account without a fresh re-auth');
   await freshen(world, s);
   for (const confirm of ['delete', 'yes', '', 'DELETE ']) assert.equal((await s.send('POST', '/auth/delete-account', { confirm })).status, 400, `confirm ${JSON.stringify(confirm)}`);
+  // The only owner of a working business is refused and told what to do (provisional decision 2026-12-04, review S3).
+  const sole = await s.send('POST', '/auth/delete-account', { confirm: 'DELETE' });
+  assert.deepEqual([sole.status, sole.data?.reason], [409, 'account.sole_owner'], 'The only owner deleting their account');
+  assert.match(sole.data.error, /owner/);
+  assert.equal((await world.sql('SELECT count(*)::int AS n FROM account_deletion_requests WHERE person_id = (SELECT person_id FROM users WHERE tenant_id = $1 AND role = $2 AND person_id IS NOT NULL LIMIT 1)', [shop.tenantId, 'owner']))[0].n, 0);
+  await addMember(shop, { role: 'owner', name: 'Second Owner' });
   const startedAt = Date.now();
   const asked = await s.send('POST', '/auth/delete-account', { confirm: 'DELETE' });
   assert.equal(asked.status, 202, `Delete my account: ${asked.status} ${asked.text.slice(0, 200)}`);
@@ -121,6 +127,7 @@ test('P-26: Delete my account needs a fresh re-auth and "DELETE", is audited, te
 
 test('P-26: signing in again inside the grace period cancels the deletion', async () => {
   const shop = await addSeller(world);
+  await addMember(shop, { role: 'owner', name: 'Second Owner' });
   const s = await ownerApp(world, shop);
   assert.equal((await s.send('POST', '/auth/delete-account', { confirm: 'DELETE' })).status, 202);
   const [row] = await world.sql(`SELECT * FROM account_deletion_requests WHERE status = 'requested' ORDER BY id DESC LIMIT 1`);

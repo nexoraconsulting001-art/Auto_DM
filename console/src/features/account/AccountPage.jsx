@@ -321,7 +321,7 @@ function DeleteAccount({ fresh }) {
   return (
     <Panel title="Delete my account" className="acct-danger">
       <p className="muted">Your account and your ways of signing in are deleted 30 days after you ask, and you’re signed out everywhere at once. Signing in again before then cancels it. Records the law needs a business to keep, such as invoices, stay with that business.</p>
-      <p className="muted">If you’re the only owner of a business, make someone else an owner first, or that business can’t be run without you.</p>
+      <p className="muted">If you’re the only owner of a business that is still open, your account can’t be deleted: make another team member an owner first, or ask us to close the business, which ends its billing.</p>
       <Button variant="danger" onClick={() => { setTyped(''); setProblem(''); sheet.current?.showModal(); }}>Delete my account</Button>
       <Sheet ref={sheet} title="Delete your account?">
         <form className="stack" onSubmit={submit} noValidate>

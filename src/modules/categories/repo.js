@@ -250,14 +250,21 @@ export function categorySequencesRepo(db) {
       });
     },
 
-    /** Pins to the top of the pinned reels. Pinning a pinned reel changes nothing. */
+    /**
+     * Pins above the unpinned reels, after the reels already pinned: the pinned ones stay in the owner's own drag order
+     * (8.13), which a new pin never rearranges (K-45, provisional decision 2026-12-04). Pinning a pinned reel changes nothing.
+     */
     async pin(categoryId, pageId) {
       return withCategory(categoryId, async (t) => {
         const row = await member(t, categoryId, pageId);
         if (!row) throw refuse('not_found', 'That reel isn’t in this category.');
         if (row.pinned) return true;
-        await t.query('UPDATE category_reels SET pin_position = pin_position + 1 WHERE tenant_id = $1 AND category_id = $2 AND pinned', [t0(), categoryId]);
-        await t.query('UPDATE category_reels SET pinned = true, pin_position = 0 WHERE tenant_id = $1 AND category_id = $2 AND page_id = $3', [t0(), categoryId, pageId]);
+        await t.query(
+          `UPDATE category_reels SET pinned = true,
+             pin_position = (SELECT COALESCE(max(pin_position) + 1, 0) FROM category_reels WHERE tenant_id = $1 AND category_id = $2 AND pinned)
+           WHERE tenant_id = $1 AND category_id = $2 AND page_id = $3`,
+          [t0(), categoryId, pageId],
+        );
         return true;
       });
     },

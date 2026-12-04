@@ -123,14 +123,18 @@ export function complianceRepo(db) {
       return rows.length > 0;
     },
 
-    /** The activity view (PRD 4.16). Never a person's id, hashed or otherwise. */
+    /**
+     * The activity view (PRD 4.16: why a person did or did not get a DM). Never a person's id, hashed or otherwise. The
+     * business's own release-gate checks (kind 'gate', PRD 4.15) are not decisions about a message and are left out; the
+     * go-live status shows them (C-55, provisional decision 2026-12-04).
+     */
     async activity({ cursor, limit = 25, reason, outcome, automationId, mediaId } = {}) {
       const rows = await db.query(
         `SELECT e.id, e.created_at, e.channel, e.kind, e.decision, e.reason, e.automation_id, e.media_id, e.comment_id,
            (SELECT t.target_type FROM automation_triggers t WHERE t.tenant_id = e.tenant_id AND t.media_id = e.media_id AND e.media_id <> ''
               ORDER BY (t.automation_id IS NOT DISTINCT FROM e.automation_id) DESC, t.id DESC LIMIT 1) AS media_type
          FROM compliance_events e
-         WHERE e.tenant_id = $1 AND e.channel IS NOT NULL AND e.channel <> 'whatsapp' AND ($2::bigint IS NULL OR e.id < $2::bigint) AND ($3::text IS NULL OR e.reason = $3)
+         WHERE e.tenant_id = $1 AND e.channel IS NOT NULL AND e.channel <> 'whatsapp' AND e.kind IS DISTINCT FROM 'gate' AND ($2::bigint IS NULL OR e.id < $2::bigint) AND ($3::text IS NULL OR e.reason = $3)
            AND ($4::text IS NULL OR e.decision = $4) AND ($5::integer IS NULL OR e.automation_id = $5) AND ($6::text IS NULL OR e.media_id = $6)
          ORDER BY e.id DESC LIMIT $7`,
         [tenantId(), cursorId(cursor), reason ?? null, outcome ?? null, automationId ?? null, mediaId ?? null, limit + 1],

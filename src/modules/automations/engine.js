@@ -307,6 +307,43 @@ export function createAutomationEngine({ db, repos, compliance, meta, inbound = 
     return true;
   }
 
+  /**
+   * A follow-up whose person never replied (PRD 4.5, C-20): once the follow-up's time has come (the automation's delay,
+   * at least 30 minutes, after our DM) and the person has written nothing since our DM, the compliance log says so,
+   * skipped with followup.no_response, once per DM. Nothing is created or sent: a follow-up job is still made only when
+   * the person replies (scheduleFollowup), so no cap is claimed for a message that will not go. The rule is the gate's
+   * own (gate.js evaluate, purpose 'followup'): no message from the person after the automation's last DM to them.
+   * Only the automation's latest DM to that person within the 24-hour window counts, and not when a follow-up job
+   * exists for that automation and person (one was already given). Provisional decision 2026-12-04.
+   */
+  async function logFollowupNoResponse() {
+    const at = clock();
+    await db.platform.tx(async (t) => {
+      await t.query(`SELECT pg_advisory_xact_lock(hashtextextended('automations.followup_no_response', 0))`);
+      await t.query(
+        `INSERT INTO compliance_events (tenant_id, channel, kind, subject, decision, reason, details, automation_id, media_id, comment_id, created_at)
+         SELECT j.tenant_id, j.channel, 'dm', j.subject_hash, 'skipped', 'followup.no_response', jsonb_build_object('purpose', 'followup', 'triggerJobId', j.id),
+                j.automation_id, j.media_id, '', $1::timestamptz
+         FROM outbound_jobs j
+         JOIN automations a ON a.tenant_id = j.tenant_id AND a.id = j.automation_id
+         WHERE j.purpose = 'trigger' AND j.status IN ('sent', 'sent_fallback') AND j.subject_hash <> ''
+           AND j.sent_at > $1::timestamptz - make_interval(secs => $2::double precision / 1000)
+           AND j.sent_at + make_interval(secs => GREATEST($3::double precision / 1000, a.followup_delay_minutes * 60)) <= $1::timestamptz
+           AND a.followup_enabled AND a.state IN ('live', 'test')
+           AND EXISTS (SELECT 1 FROM message_templates m WHERE m.tenant_id = a.tenant_id AND m.automation_id = a.id AND m.role = 'followup')
+           AND NOT EXISTS (SELECT 1 FROM outbound_jobs k WHERE k.tenant_id = j.tenant_id AND k.channel = j.channel AND k.subject_hash = j.subject_hash
+                             AND k.automation_id = j.automation_id AND k.purpose = 'trigger' AND k.status IN ('sent', 'sent_fallback') AND k.sent_at > j.sent_at)
+           AND NOT EXISTS (SELECT 1 FROM outbound_jobs f WHERE f.tenant_id = j.tenant_id AND f.channel = j.channel AND f.subject_hash = j.subject_hash
+                             AND f.automation_id = j.automation_id AND f.purpose = 'followup')
+           AND NOT EXISTS (SELECT 1 FROM inbox_threads th WHERE th.tenant_id = j.tenant_id AND th.channel = j.channel AND th.subject_hash = j.subject_hash
+                             AND th.last_user_message_at > j.sent_at)
+           AND NOT EXISTS (SELECT 1 FROM compliance_events e WHERE e.tenant_id = j.tenant_id AND e.subject = j.subject_hash AND e.subject <> ''
+                             AND e.automation_id = j.automation_id AND e.reason = 'followup.no_response' AND e.created_at >= j.sent_at)`,
+        [at, L.messagingWindowMs, L.followupMinDelayMs],
+      );
+    });
+  }
+
   const HANDLERS = { comment: onComment, dm: onDirectMessage, story_reply: onStoryReply, story_mention: onMention, postback: onPostback };
 
   return {
@@ -326,7 +363,7 @@ export function createAutomationEngine({ db, repos, compliance, meta, inbound = 
       });
     },
 
-    /** End dates, held jobs whose hours have arrived, and retention, across businesses: the same work for every one of them. */
+    /** End dates, held jobs whose hours have arrived, follow-ups nobody replied to, and retention, across businesses: the same work for every one of them. */
     async housekeeping({ retention = false } = {}) {
       await db.platform.query(`UPDATE automations SET state = 'paused', paused_reason = 'paused.automation', updated_at = $1 WHERE state IN ('live', 'test') AND ends_at <= $1`, [clock()]);
       const waiting = await db.platform.query(
@@ -342,6 +379,7 @@ export function createAutomationEngine({ db, repos, compliance, meta, inbound = 
           [row.tenant_id, row.automation_id, clock()],
         );
       }
+      await logFollowupNoResponse();
       if (!retention) return;
       await db.platform.query(`DELETE FROM inbox_messages WHERE created_at < now() - ${INBOX_RETENTION}`);
       await db.platform.query(`UPDATE inbox_threads SET username = '', last_message = '' WHERE last_message_at < now() - ${INBOX_RETENTION} AND (username <> '' OR last_message <> '')`);
