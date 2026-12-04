@@ -1,7 +1,7 @@
 // PRD 2: what a buyer sees carries the seller's brand, what a seller sees carries the platform's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CUSTOMER, addBusiness, addOrder, connectWhatsapp, drainNotifications, addProduct, addReel, api, assertBuyerPageClean, connectInstagram, hit, linksIn, need, noPlatformName, placeOrder, sendComment, signIn, startWorld, waitFor } from './support.js';
+import { CUSTOMER, setSharedProfile, addBusiness, addOrder, connectWhatsapp, drainNotifications, addProduct, addReel, api, assertBuyerPageClean, connectInstagram, hit, linksIn, need, noPlatformName, placeOrder, sendComment, signIn, startWorld, waitFor } from './support.js';
 import { buyerPaths, fakeMail, fakeWhatsapp, hooks, orderStates, shopperPaths } from './surfaces.js';
 import { csrfFor } from '../../../src/modules/shoppers/keys.js';
 import { withTenant } from '../../../src/tenancy.js';
@@ -158,6 +158,8 @@ async function verifyShopper(app, business, whatsapp, phone) {
 test('U-09: a shopper verified at A gets one consent screen naming the platform at each new business', async (t) => {
   const whatsapp = fakeWhatsapp();
   const app = await startWorld(t, { overrides: { [hooks.whatsapp]: whatsapp } });
+  // The shared shopper login is behind a switch, off by default (user decision 2026-11-30): this spec is the feature itself.
+  await setSharedProfile(app, true);
   const a = await addBusiness(app, { slug: 'alpha-store', name: 'Alpha Store' });
   const sid = (cookie) => /(?:^|;\s*)_sid=([^;]+)/.exec(cookie)[1];
   const b = await addBusiness(app, { slug: 'beta-store', name: 'Beta Store' });

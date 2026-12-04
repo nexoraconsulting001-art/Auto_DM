@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { setLogSink } from '../../../src/platform/log.js';
+import { SHARED_PROFILE_FLAG } from '../../../src/contracts/store-routes.js';
 import { bindTenant } from '../../../src/repos/index.js';
 import { createRazorpay } from '../../../tools/sim/razorpay/index.mjs';
 import { startApp } from '../../helpers.js';
@@ -153,6 +154,14 @@ export async function startWorld(t, options = {}) {
     await Promise.all([rzp.close(), mail?.close(), whatsapp?.close()]);
   });
   return Object.assign(app, { rzp });
+}
+
+/**
+ * Switches the shared shopper profile (PRD 9.22, SHARED_PROFILE_FLAG) on or off for every business. It is off by default,
+ * as in production (user decision 2026-11-30); a spec of the feature itself switches it on.
+ */
+export async function setSharedProfile(app, enabled) {
+  await app.db.platform.query('UPDATE feature_flags SET enabled = $2, updated_at = now() WHERE key = $1', [SHARED_PROFILE_FLAG, enabled]);
 }
 
 /** A business with its own owner. `host` is the address its pages and API answer on. */
