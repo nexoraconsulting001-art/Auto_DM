@@ -183,7 +183,7 @@ export const SettlementStatement = z.object({
    * happened in the month; they are not a second balance.
    */
   balanceMovements: z.array(z.object({
-    kind: z.enum(['refund_shortfall', 'late_reversal', 'transfer_deduction']),
+    kind: z.enum(['refund_shortfall', 'late_reversal', 'transfer_deduction', 'cod_courier_charge']),
     amountPaise: z.number().int(),
     balanceAfterPaise: z.number().int(),
     orderNumber: z.string().nullable(),

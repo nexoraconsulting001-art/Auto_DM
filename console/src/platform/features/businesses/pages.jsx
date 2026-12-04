@@ -138,7 +138,7 @@ export function NewBusinessPage() {
   );
 }
 
-const BALANCE_KINDS = { refund_shortfall: 'Refund not covered by the transfer reversal', late_reversal: 'Reversal arrived later', transfer_deduction: 'Kept back from a transfer' };
+const BALANCE_KINDS = { refund_shortfall: 'Refund not covered by the transfer reversal', late_reversal: 'Reversal arrived later', transfer_deduction: 'Kept back from a transfer', cod_courier_charge: 'Courier charge on a COD order' };
 
 /** Managed payments (M-4): what the business owes Bhava (taken from its next transfers) or Bhava holds for it, and every movement. */
 function SellerBalancePanel({ id }) {

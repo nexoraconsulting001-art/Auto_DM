@@ -4,7 +4,7 @@ import { tenantId } from '../../tenancy.js';
 import { writeAudit } from '../audit/index.js';
 import { changeOrder, changeRow, holdOrder } from '../orders/state.js';
 import { createRefunds } from '../refunds/service.js';
-import { createBalance, deductFromTransfer, postLateReversal, postRefundShortfall } from './balance.js';
+import { createBalance, deductFromTransfer, postBalance, postLateReversal, postRefundShortfall } from './balance.js';
 import { createReconcile } from './reconcile.js';
 import { createSettings } from './settings.js';
 import { createStatement } from './statement.js';
@@ -429,8 +429,14 @@ export function createPayments(ctx) {
    * each is taken back from the order's Route transfer once, as a transfer reversal, and shown as a transfer_reversal line
    * with the shipment's ref. The line is written first, so a charge is never taken twice; a gateway that definitely refused
    * gives it back, and an answer that was lost is left for ops. An order whose transfer is still to be made is taken when it
-   * is (sendTransfer); one with no managed online payment, or not enough left on it, is a gap for ops. -> what was taken
+   * is (sendTransfer). A cash-on-delivery order of a seller on managed payments has no transfer to take it from: it is a
+   * debit on the seller's balance (cod_courier_charge, once per charge), taken from the seller's later transfers, and its
+   * shipping_uncollected gap is closed (R7-MONEY-4b, provisional). Any other order with no managed online payment (the
+   * seller's own account), or with not enough left on it, is a gap for ops. -> what was taken ({ onBalance } when posted)
    */
+  /** Whether the business's online payments go through Bhava's account (managed), so its transfers can take what it owes. */
+  const paidOutByBhava = async (t) => ((await t.query('SELECT mode FROM payment_settings WHERE tenant_id = $1', [tenantId()]))[0]?.mode ?? 'managed') === 'managed';
+
   async function takeShipping(orderId) {
     const [cfg] = await db.query('SELECT charge_billing FROM shipping_settings WHERE tenant_id = $1', [tenantId()]);
     if (cfg?.charge_billing === 'monthly') return [];
@@ -439,6 +445,7 @@ export function createPayments(ctx) {
        LEFT JOIN settlement_lines c ON c.tenant_id = l.tenant_id AND c.kind = 'adjustment' AND c.ref = l.ref || ':cancelled'
        WHERE l.tenant_id = $1 AND l.order_id = $2 AND l.kind = 'shipping_charge'
          AND NOT EXISTS (SELECT 1 FROM settlement_lines r WHERE r.tenant_id = l.tenant_id AND r.kind = 'transfer_reversal' AND r.ref = l.ref)
+         AND NOT EXISTS (SELECT 1 FROM seller_balance_entries b WHERE b.tenant_id = l.tenant_id AND b.kind = 'cod_courier_charge' AND b.ref = l.ref)
        ORDER BY l.id`,
       [tenantId(), orderId],
     );
@@ -447,8 +454,14 @@ export function createPayments(ctx) {
       const amount = Number(paise);
       if (!(amount > 0)) continue;
       const claim = await db.tx(async (t) => {
-        await lockOrder(t, orderId);
+        const order = await lockOrder(t, orderId);
         const online = await t.query(`SELECT * FROM payments WHERE tenant_id = $1 AND order_id = $2 AND mode = 'managed' AND status = 'captured' ORDER BY id DESC FOR UPDATE`, [tenantId(), orderId]);
+        if (!online.length && order?.payment_mode === 'cod' && (await paidOutByBhava(t))) {
+          // Cash on delivery: the seller owes it on its balance; its later transfers pay it (R7-MONEY-4b).
+          await postBalance(t, { kind: 'cod_courier_charge', amountPaise: -amount, ref, orderId, details: { chargePaise: amount }, actor: 'job:shipping-charge' });
+          await t.query('SELECT resolve_shipping_uncollected($1)', [ref]);
+          return { onBalance: true };
+        }
         if (!online.length) {
           // No managed online payment (cash on delivery, or the seller's own account): no payout to take it from (M-7).
           await writeGap(t, { kind: 'settlement_missing', ref, details: { reason: 'shipping_uncollected', amountPaise: amount, noOnlinePayment: true } });
@@ -470,6 +483,10 @@ export function createPayments(ctx) {
         return { payment: p, lineId: line.id };
       });
       if (!claim) continue;
+      if (claim.onBalance) {
+        taken.push({ ref, amountPaise: amount, onBalance: true });
+        continue;
+      }
       try {
         const creds = await settings.credentials('managed', { accountRef: claim.payment.account_ref });
         await creds.adapter.reverseTransfer(creds.account, claim.payment.transfer_id, { amountPaise: amount, notes: { charge: ref } });
