@@ -12,6 +12,7 @@ import { createCleanup } from '../../../tools/prod-checks/cleanup.mjs';
 import { startProxy } from '../../../tools/prod-checks/proxy.mjs';
 import { createReport } from '../../../tools/prod-checks/report.mjs';
 import { compareRuns, counts, failures, gitState, sourceChanges } from '../../../tools/prod-checks/suite.mjs';
+import { ERROR_CHARS, errorLine } from '../../../tools/prod-checks/suite-reporter.mjs';
 import { classifyDifference, compareSnapshots, configDifference } from '../../../tools/readiness/r07.mjs';
 
 const SECRET = 'pw-zq81-secret';
@@ -178,6 +179,22 @@ test('a test that passes on the simple drivers and fails on the production ones 
   assert.deepEqual(failures([row({ name: 'test/b.test.js', file: 'test/b.test.js', nesting: 0, ok: false, suite: false })]).map((f) => f.name), ['test/b.test.js']);
   // A skipped test is neither passed nor failed.
   assert.deepEqual(counts([row({ skipped: true }), row({ name: 'b', line: 5 })]), { passed: 1, skipped: 1, failed: 0, files: 1 });
+});
+
+test('a failed test keeps its whole assertion message on one line, so R-05 can say which check failed', () => {
+  // R21-Q05: the reporter kept the first line only, and an assertion with its own message has its values on the lines after it.
+  let err;
+  try {
+    assert.deepEqual(['Q-05 peak memory postgres: 600 vs 512 MB'], [], 'every check passes');
+  } catch (e) {
+    err = e;
+  }
+  const line = errorLine({ cause: err });
+  assert.match(line, /^every check passes /);
+  assert.match(line, /Q-05 peak memory postgres: 600 vs 512 MB/);
+  assert.doesNotMatch(line, /\n/);
+  assert.equal(errorLine({ message: 'x'.repeat(ERROR_CHARS + 50) }).length, ERROR_CHARS);
+  assert.equal(errorLine(undefined), '');
 });
 
 test('the git state sees a changed file, a new file under src and a moved commit, and names them', () => {

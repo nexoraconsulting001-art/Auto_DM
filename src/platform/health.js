@@ -89,6 +89,9 @@ export function createHealth({ db = null, platform = {}, config = {}, migrations
   const checks = new Map(HEALTH_DEPENDENCIES.map((name) => [name, async () => 'unchecked']));
   const drainSteps = [];
   const open = new Set();
+  // Probe requests in flight. They are not work (inFlight and idle() leave them out), but a drain must still end their
+  // keep-alive connections: a balancer polling /readyz on one would otherwise hold the closed listener open (R21-DRAIN-1).
+  const probing = new Set();
   let idleWaiters = [];
   let started = false;
   let startedOk = false;
@@ -225,7 +228,17 @@ export function createHealth({ db = null, platform = {}, config = {}, migrations
     middleware() {
       return (req, res, next) => {
         const url = String(req.path ?? req.url ?? '').split('?')[0];
-        if (PROBE_PATHS.has(url)) return next();
+        if (PROBE_PATHS.has(url)) {
+          // A probe answers while draining (liveness must not get the process killed early), and then its connection closes.
+          if (draining) res.setHeader('Connection', 'close');
+          else {
+            probing.add(res);
+            const done = () => probing.delete(res);
+            res.once('finish', done);
+            res.once('close', done);
+          }
+          return next();
+        }
         if (draining) {
           res.statusCode = 503;
           res.setHeader('Connection', 'close');
@@ -249,7 +262,8 @@ export function createHealth({ db = null, platform = {}, config = {}, migrations
       if (health.drained) return health.drained;
       draining = true;
       // The requests in flight finish, and their connections close after them instead of waiting for another request.
-      for (const res of open) if (!res.headersSent) res.setHeader('Connection', 'close');
+      // Probes in flight too: their connection is kept alive like any other.
+      for (const res of [...open, ...probing]) if (!res.headersSent) res.setHeader('Connection', 'close');
       const steps = [];
       const work = (async () => {
         for (const { name, fn } of drainSteps) {
@@ -296,8 +310,16 @@ export function createHealth({ db = null, platform = {}, config = {}, migrations
  * A drain step for a node:http server: it stops listening (a new connection is refused), closes the idle keep-alive
  * connections, and resolves when the requests in flight have finished and their connections closed. With `health`, a
  * request that still arrives on an open connection is refused by health.middleware() and never starts.
+ *
+ * Every request that arrives on a kept-alive connection from now on, whatever its path, is answered with Connection: close,
+ * so its connection ends with it. server.close() waits for every connection, and closeIdleConnections() only ends the ones
+ * idle at the moment it runs: a client that reuses its connection more often than the keep-alive timeout (a balancer
+ * polling /readyz every 200 ms) kept the drain open until its deadline, and the process exited 1 (R21-DRAIN-1).
  */
 export function drainHttp(server, health = null) {
+  server.prependListener('request', (_req, res) => {
+    if (!res.headersSent) res.setHeader('Connection', 'close');
+  });
   return new Promise((resolve) => {
     let closed = false;
     server.close(() => {
