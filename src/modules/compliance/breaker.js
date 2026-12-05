@@ -92,10 +92,22 @@ export function createBreaker({ db, repos, now, gate }) {
       );
       if (policy >= POLICY_ERRORS_TO_TRIP) return 'policy';
     }
+    // The same sample as ever: this channel's last 50 sends by id, of those logged after the breaker last opened. Read through
+    // the two partial indexes on send rows (migration 1050), so its cost does not grow with the log: first whether 50 such sends
+    // exist at all (at most 50 entries of the created_at index; fewer than 50 can never trip it, and the sample is then left
+    // empty), and only then the newest 50 by id (the id index, read from the newest down).
     const [{ sends, failed }] = await db.query(
-      `SELECT count(*)::int AS sends, (count(*) FILTER (WHERE decision IN ('unknown', 'failed')))::int AS failed FROM (
+      `WITH enough AS (
+         SELECT count(*)::int AS n FROM (
+           SELECT 1 FROM compliance_events
+           WHERE tenant_id = $1 AND channel = $2 AND kind IN ${SEND_KINDS} AND decision IN ${SEND_DECISIONS} AND created_at > ${opened}
+           LIMIT ${SAMPLE_SENDS}
+         ) x
+       )
+       SELECT count(*)::int AS sends, (count(*) FILTER (WHERE decision IN ('unknown', 'failed')))::int AS failed FROM (
          SELECT decision FROM compliance_events
-         WHERE tenant_id = $1 AND channel = $2 AND kind IN ${SEND_KINDS} AND decision IN ${SEND_DECISIONS} AND created_at > ${opened}
+         WHERE (SELECT n FROM enough) >= ${SAMPLE_SENDS}
+           AND tenant_id = $1 AND channel = $2 AND kind IN ${SEND_KINDS} AND decision IN ${SEND_DECISIONS} AND created_at > ${opened}
          ORDER BY id DESC LIMIT ${SAMPLE_SENDS}
        ) recent`,
       [tenantId(), channel],

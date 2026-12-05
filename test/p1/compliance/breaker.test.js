@@ -88,6 +88,35 @@ test('the sends that tripped it are not counted again once its probe has closed 
   assert.equal((await w.breakerState()).state, 'closed', 'the old 50 sends do not reopen it');
 });
 
+test('the 50-send sample is of sends since it last opened: 49 there never trip it, whatever came before, and the 50th does (R18-C09-5)', async () => {
+  const unknown = () => metaError({ status: 500, kind: 'server_error', delivery: 'unknown' });
+  // Trips on 11 of 50, closes on its probe, then 38 good sends and 11 errors: 11 of the 50 sends since it opened.
+  const script = [
+    ...Array.from({ length: 39 }, () => null), ...Array.from({ length: 11 }, unknown),
+    null,
+    ...Array.from({ length: 38 }, () => null), ...Array.from({ length: 11 }, unknown),
+  ];
+  const w = await world({ ig: scriptedIg(script), limits: { privateRepliesPerHour: 1_000_000 } });
+  for (let i = 0; i < 50; i++) await newJob(w, i);
+  await w.settle();
+  assert.equal((await w.breakerState()).state, 'open');
+  w.clock.advance(31 * MINUTE);
+  await newJob(w, 'probe');
+  await w.turn();
+  assert.equal((await w.breakerState()).state, 'closed', 'the probe closed it');
+  for (let i = 0; i < 48; i++) await newJob(w, `after${i}`);
+  await w.settle();
+  assert.equal(w.ig.calls.length, 99);
+  // The last 50 by id hold 11 errors (the newest send from before it opened is one), but only 49 were logged since it opened.
+  assert.equal((await w.breakerState()).state, 'closed', '49 sends since it opened are not yet a sample');
+  await newJob(w, 'fiftieth');
+  await w.settle();
+  assert.equal(w.ig.calls.length, 100);
+  const state = await w.breakerState();
+  assert.equal(state.state, 'open', 'the 50th send since it opened makes a sample: 11 of 50 is over 20%');
+  assert.equal(state.trip_reason, 'error_rate');
+});
+
 test('at exactly 20% it stays closed', async () => {
   const unknown = () => metaError({ status: 500, kind: 'server_error', delivery: 'unknown' });
   const script = [...Array.from({ length: 40 }, () => null), ...Array.from({ length: 10 }, unknown)];
