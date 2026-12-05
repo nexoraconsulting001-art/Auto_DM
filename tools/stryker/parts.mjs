@@ -218,6 +218,8 @@ export const PARTS = [
     tests: [
       'test/p5/accounts/team.test.js',
       'test/p5/accounts/people.test.js',
+      'test/p5/accounts/team-rules.test.js',
+      'test/p5/accounts/invite-rules.test.js',
       'test/p5/accounts/invite-accept.test.js',
       'test/p5/accounts/roles.test.js',
       'test/p5/spec-p5/roles.test.js',
