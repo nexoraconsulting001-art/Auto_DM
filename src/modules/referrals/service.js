@@ -6,6 +6,7 @@ import { localPhone } from '../../contracts/accounts.js';
 import { SELLER_ROLES } from '../../contracts/api/access.js';
 import { log } from '../../platform/log.js';
 import { platformHostOf } from '../platform-console/host.js';
+import { normalizeHost } from '../../tenancy.js';
 
 const platformOf = (db) => db.platform ?? db;
 
@@ -62,12 +63,17 @@ export async function notePaymentMethod(db, { tenantId, fingerprint, key }) {
 
 const URLS = /\bhttps?:\/\/[^\s<>"'()]+/gi;
 
-/** Bhava's own addresses: the sign-up page's host, the sign-in host and the Platform Console's. A seller's own store address is not one. */
+/**
+ * Bhava's own addresses: the sign-up page's host, the sign-in host and the Platform Console's. A seller's own store address is not one.
+ * Each is in normalizeHost's form (lower case, no port, no trailing dot), as every host is compared in the app.
+ */
 export function platformHosts(config = {}) {
   const hosts = new Set();
-  for (const value of [platformAppHostOf(config), platformHostOf(config)]) if (value) hosts.add(String(value).toLowerCase());
   const site = platformSiteUrlOf(config);
-  if (site) hosts.add(new URL(site).hostname.toLowerCase());
+  for (const value of [platformAppHostOf(config), platformHostOf(config), site ? new URL(site).hostname : '']) {
+    const host = normalizeHost(value);
+    if (host) hosts.add(host);
+  }
   return hosts;
 }
 
@@ -86,7 +92,8 @@ export async function platformLinkIn(texts, { config, knownCode }) {
       } catch {
         continue;
       }
-      if (hosts.has(url.hostname.toLowerCase())) return index;
+      // A link's host counts in the same form, so `app.<host>.` (the fully-qualified spelling, trailing dot) is the same host.
+      if (hosts.has(normalizeHost(url.hostname))) return index;
       const ref = normalizeReferralCode(url.searchParams.get(REFERRAL_PARAM));
       if (ref && (await knownCode(ref))) return index;
     }

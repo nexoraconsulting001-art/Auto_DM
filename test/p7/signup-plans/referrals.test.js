@@ -236,6 +236,24 @@ test('the referral-link check names the field that carries the link, reads http 
   assert.equal(await platformLinkIn([own], { config: {}, knownCode: async () => false }), -1);
 });
 
+test('a platform host is the same host written with its trailing dot, in any case or with a port; a look-alike host is not', async () => {
+  const config = { platformDomain: 'bhava.test', platformSiteUrl: 'https://www.bhava-site.example/join' };
+  const knownCode = async () => false;
+  for (const link of [
+    'https://app.bhava.test./signup',
+    'https://APP.Bhava.Test./signup',
+    'http://app.bhava.test.:8443/signup',
+    'https://admin.bhava.test./console',
+    'https://www.bhava-site.example./join',
+  ]) assert.equal(await platformLinkIn(['fine', `Join at ${link}`], { config, knownCode }), 1, link);
+  // A configured host written with a trailing dot, upper case or a port is the same host.
+  assert.equal(await platformLinkIn(['https://app.bhava.test/signup'], { config: { platformAppHost: 'App.Bhava.Test.' }, knownCode }), 0);
+  assert.equal(await platformLinkIn(['https://admin.bhava.test./'], { config: { platformHost: 'admin.bhava.test:8443' }, knownCode }), 0);
+  // Hosts that only start or end like a platform host, and a seller's own host with a trailing dot, pass.
+  for (const link of ['https://app.bhava.test.evil.example/signup', 'https://evilapp.bhava.test/signup', 'https://shop.example./p', 'https://app.bhava.testx/'])
+    assert.equal(await platformLinkIn([link], { config, knownCode }), -1, link);
+});
+
 test('a business’s code is read, not rewritten; when none can be made after five draws the read fails instead of looping', async () => {
   // A stand-in database: `reads` answers each SELECT in turn (null: no code yet); every statement is noted.
   const fake = (reads) => {

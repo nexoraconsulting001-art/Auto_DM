@@ -144,7 +144,7 @@ export const PARTS = [
   {
     id: 'money-referrals',
     mutate: ['src/modules/referrals/service.js', 'src/modules/referrals/repo.js', 'src/modules/referrals/index.js'],
-    tests: ['test/p4/engagement/referrals.test.js', 'test/p7/signup-plans/referrals.test.js', 'test/final/money/referral-credit.test.js'],
+    tests: ['test/p4/engagement/referrals.test.js', 'test/p7/signup-plans/referrals.test.js', 'test/final/money/referral-credit.test.js', 'test/p7/contract/contracts.test.js'],
   },
   {
     id: 'money-usage',
