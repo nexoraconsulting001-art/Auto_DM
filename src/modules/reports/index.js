@@ -1,6 +1,7 @@
 import { notBuilt } from '../not-built.js';
 import { reportsApi } from './api.js';
 import { registerReportJobs } from './jobs.js';
+import { reportTokenKey } from './preferences.js';
 import { registerPages } from './pages.js';
 import { registerReportingApi } from './reporting-api.js';
 import { reportServices } from './services.js';
@@ -24,6 +25,14 @@ const ANSWERED_BY_TRAFFIC = [
  */
 export const reports = {
   name: 'reports',
+
+  /**
+   * The report unsubscribe key (report_token_keys, 1051) is read, and the first time stored, as the app or worker starts: from the DATA_KEY that
+   * made the links already emailed, before any rotation. A failure here is not kept: the next report run reads it again and reports it.
+   */
+  setup(ctx) {
+    reportTokenKey(ctx)().catch(() => {});
+  },
 
   /** The reporting API is signed by key, not session, and the key names the business, so it comes before the web address is looked at. */
   beforeTenant(app, ctx) {
