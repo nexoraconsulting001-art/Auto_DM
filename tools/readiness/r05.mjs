@@ -117,8 +117,10 @@ export async function run({ env = process.env, keep = false, log = () => {} } = 
       const { onlyHere, onBoth } = compareRuns(result.rows, simple.rows);
       const problems = [];
       if (!failed.length) problems.push(`every test passed but node exited ${result.code}`);
-      if (onlyHere.length) problems.push(`${onlyHere.length} tests pass on the simple drivers and fail on the production ones: ${describeProblems(onlyHere.map((f) => `${f.file} "${f.name}"${f.error ? ` (${f.error.slice(0, 120)})` : ''}`), { limit: 8 })}`);
-      if (onBoth.length) problems.push(`${onBoth.length} tests fail on the simple drivers too: ${describeProblems(onBoth.map((f) => `${f.file} "${f.name}"`), { limit: 8 })}`);
+      // The error on one line and long enough to hold an assertion's actual and expected values (the first line alone does not say which check failed).
+      const why = (f) => (f.error ? ` (${scrub(f.error.replace(/\s+/g, ' ')).slice(0, 600)})` : '');
+      if (onlyHere.length) problems.push(`${onlyHere.length} tests pass on the simple drivers and fail on the production ones: ${describeProblems(onlyHere.map((f) => `${f.file} "${f.name}"${why(f)}`), { limit: 8 })}`);
+      if (onBoth.length) problems.push(`${onBoth.length} tests fail on the simple drivers too: ${describeProblems(onBoth.map((f) => `${f.file} "${f.name}"${why(f)}`), { limit: 8 })}`);
       return { problems };
     });
 
