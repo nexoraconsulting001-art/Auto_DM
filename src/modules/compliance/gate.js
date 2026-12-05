@@ -141,18 +141,23 @@ export function evaluate(action, s, { at, limits, trigger = '' }) {
   return OK;
 }
 
+/** The reads that stop when the usage header reaches 75% (PRD 4.3 row 75, plus a person's name: decision C-09). */
+const STOP_AT_75 = Object.freeze(['insights', 'public_reply', 'media_list', 'person']);
+
 const freshUsage = (rate, at) => (rate?.usageAt && at - +rate.usageAt <= USAGE_STALE_MS ? rate.usagePercent ?? 0 : 0);
 
 /**
  * Whether a call that isn't a message may run (PRD 4.3). Rows 75 and 90 are the usage header; 80002 pauses everything here until the
- * regain time. Token refresh and subscribed_apps always run.
+ * regain time. Token refresh and subscribed_apps always run. A person's name ({first_name}, the inbox's username) is the lowest
+ * priority read and stops at 75% with insights (decision C-09, 2026-12-05): the DM still goes, without the name, and the budget
+ * left is kept for the comment-time reads every private reply needs.
  */
 export function callAllowed(rate, callClass, at) {
   if (callClass === 'token_refresh' || callClass === 'subscribed_apps') return { allow: true, reason: '' };
   if (rate?.otherPausedUntil && +rate.otherPausedUntil > at) return { allow: false, reason: 'rate.usage_header', retryAt: rate.otherPausedUntil };
   const usage = freshUsage(rate, at);
   if (usage >= 90) return { allow: false, reason: 'rate.usage_header' };
-  if (usage >= 75 && ['insights', 'public_reply', 'media_list'].includes(callClass)) return { allow: false, reason: 'rate.usage_header' };
+  if (usage >= 75 && STOP_AT_75.includes(callClass)) return { allow: false, reason: 'rate.usage_header' };
   return { allow: true, reason: '' };
 }
 

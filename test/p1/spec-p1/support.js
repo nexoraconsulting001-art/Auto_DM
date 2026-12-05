@@ -398,8 +398,11 @@ export const tokenOfCall = (call) => call.headers?.authorization?.replace(/^Bear
 
 // ---- a business in that world ----
 
-/** Sets up a business with Instagram connected and every release gate passed, unless told otherwise. */
-export async function addShop(world, { plan = 't3', slug, igUserId = numericId(17_841_400_000_000_000n), name, scopes = [...DEFAULT_SCOPES], appRole = true, gates = true, subscribe = true, igConnected = true } = {}) {
+/**
+ * Sets up a business with Instagram connected and every release gate passed, unless told otherwise. `impressions` is the
+ * account's daily impressions at Meta (the simulator's default is 1): its Business Use Case read budget is 4,800 x impressions.
+ */
+export async function addShop(world, { plan = 't3', slug, igUserId = numericId(17_841_400_000_000_000n), name, scopes = [...DEFAULT_SCOPES], appRole = true, gates = true, subscribe = true, igConnected = true, impressions } = {}) {
   const n = unique();
   const business = await addBusiness(world, { slug: slug ?? `shop-${n}`, name: name ?? `Shop ${n}`, plan });
   const tenantId = business.tenant.id;
@@ -415,7 +418,7 @@ export async function addShop(world, { plan = 't3', slug, igUserId = numericId(1
 
   let igToken = null;
   if (igConnected) {
-    ({ token: igToken } = await world.meta.post('/accounts', { igUserId, username: `${business.slug}_ig`, subscribedFields: subscribe ? ALL_FIELDS : [], appRole, scopes }));
+    ({ token: igToken } = await world.meta.post('/accounts', { igUserId, username: `${business.slug}_ig`, subscribedFields: subscribe ? ALL_FIELDS : [], appRole, scopes, ...(impressions === undefined ? {} : { impressions }) }));
     await world.platform.tenants.linkIgAccount(tenantId, igUserId, `${business.slug}_ig`);
     await business.repos.igAccounts.setToken(igUserId, igToken);
     await world.rawDb.platform.query(

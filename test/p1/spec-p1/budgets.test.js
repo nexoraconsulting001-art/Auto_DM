@@ -27,10 +27,14 @@ async function commentBurst(world, shop, mediaId, n) {
 // counted, then moves exactly one minute. So each count is one engine minute, whatever real time the step took, and no step
 // rewrites the stored times (travel). A minute ends only when the engine is quiet: a minute cut short would leave its sends
 // for the next, and the 10-token bucket would overflow and lose refill.
+// The account is seen as an account drawing 3,000 comments an hour is: 200,000 impressions a day (comments run at around 1-2%
+// of views). Meta's read budget is 4,800 x impressions a day, so its reads stay far from the 75% and 90% lines; the
+// simulator's default of 1 impression (a budget of 4,800) is an account nobody sees (decision C-09, R12-C09-E1).
+const BUSY_ACCOUNT_IMPRESSIONS = 200_000;
 test('C-09: 3,000 keyword comments in an hour never exceed 600 sends per rolling hour, and all drain in about 5 hours', { timeout: 280_000 }, async (t) => {
   const world = await openWorld({ clock: true });
   try {
-    const shop = await addShop(world);
+    const shop = await addShop(world, { impressions: BUSY_ACCOUNT_IMPRESSIONS });
     const reel = await shop.automate();
     await commentBurst(world, shop, reel.mediaId, 3000);
     await shop.settle({ ms: 60_000, roundMs: 2000, only: 'compliance' });

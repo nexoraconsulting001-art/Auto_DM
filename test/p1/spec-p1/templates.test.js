@@ -184,6 +184,43 @@ for (const [label, fault] of [['times out', { kind: 'timeout' }], ['answers junk
   });
 }
 
+// Decision C-09 (2026-12-05): a person's name is the lowest-priority read and stops at 75% of the read budget, with insights.
+test('C-09: at 75% read usage the name is not read and the DM still goes without it; below 75% it is read', async () => {
+  const shop = await addShop(world);
+  const auto = await shop.automate({ body: 'Hi {first_name}, your link.' });
+  const named = async (name) => {
+    const person = world.fan();
+    await world.meta.post('/people', { igUserId: shop.igUserId, id: person.id, name });
+    return person;
+  };
+  const nameReads = (person) => world.meta.calls({ method: 'GET', path: `*/${person.id}` });
+  const dmFor = async (comment) => (await shop.dms()).find((m) => m.commentId === comment.id);
+  try {
+    // A first comment lets the product see Meta's usage header at 78%.
+    await world.meta.post('/usage', { igUserId: shop.igUserId, percent: 78 });
+    await shop.comment(auto.mediaId);
+    await shop.settle();
+    const high = await named('Asha');
+    const atHigh = await shop.comment(auto.mediaId, { from: high });
+    await shop.settle();
+    const dm = await dmFor(atHigh);
+    assert.ok(dm, 'The DM went at 78% usage');
+    assert.doesNotMatch(textOf(dm), /\{first_name\}|Asha|Hi\s*,/);
+    assert.equal((await nameReads(high)).length, 0, 'The name was read at 78% usage');
+    // Below the line the name is read and used.
+    await world.meta.post('/usage', { igUserId: shop.igUserId, percent: 74 });
+    await shop.comment(auto.mediaId);
+    await shop.settle();
+    const low = await named('Ravi');
+    const atLow = await shop.comment(auto.mediaId, { from: low });
+    await shop.settle();
+    assert.match(textOf(await dmFor(atLow)), /Hi Ravi, your link\./);
+    assert.ok((await nameReads(low)).length >= 1, 'The name was not read at 74% usage');
+  } finally {
+    await world.meta.post('/usage', { igUserId: shop.igUserId, percent: null });
+  }
+});
+
 test('A-28: the preview shows the message filled in and with no name', async () => {
   const shop = await addShop(world);
   const out = await shop.call('/automations/preview', 200, { method: 'POST', body: { body: 'Hi {first_name}, see {url}', linkUrl: shop.siteUrl('/p/1') } });

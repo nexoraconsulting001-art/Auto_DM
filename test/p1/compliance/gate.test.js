@@ -143,10 +143,13 @@ test('after slow mode ends, sending restores at 75% for 48 hours, then 100%', ()
   assert.equal(budgetMultiplier(ended, at + 48 * HOUR, limits), 1);
 });
 
-test('C-12: at 75% usage non-story insights, public replies and the media list pause; messaging and story insights do not', () => {
+test('C-12: at 75% usage non-story insights, public replies, the media list and person names pause; messaging and story insights do not', () => {
   const rate = { usagePercent: 78, usageAt: new Date(at - MINUTE) };
-  for (const cls of ['insights', 'public_reply', 'media_list']) assert.equal(callAllowed(rate, cls, at).allow, false, cls);
+  for (const cls of ['insights', 'public_reply', 'media_list', 'person']) assert.equal(callAllowed(rate, cls, at).allow, false, cls);
   for (const cls of ['story_insights', 'comment_timestamp', 'token_refresh', 'subscribed_apps']) assert.equal(callAllowed(rate, cls, at).allow, true, cls);
+  // The line is 75 exactly: a name is read at 74% and not at 75% (decision C-09: names stop with insights, the DM still goes).
+  assert.equal(callAllowed({ usagePercent: 74, usageAt: new Date(at - MINUTE) }, 'person', at).allow, true);
+  assert.equal(callAllowed({ usagePercent: 75, usageAt: new Date(at - MINUTE) }, 'person', at).allow, false);
 });
 
 test('C-13: at 90% only token refresh and subscribed_apps run', () => {
