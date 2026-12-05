@@ -16,6 +16,7 @@ import { createShiprocket } from '../../../tools/sim/shiprocket/index.mjs';
 import { createShopify } from '../../../tools/sim/shopify/index.mjs';
 import { createWhatsApp } from '../../../tools/sim/whatsapp/index.mjs';
 import { createApp } from '../../../src/server.js';
+import { endBackgrounds } from '../../../src/platform/background.js';
 import { createPlatform } from '../../../src/platform/index.js';
 import { SHARED_PROFILE_FLAG, SHOPPER_COOKIE, SIGNATURE_HEADERS, STORE_PROVIDER_PATHS } from '../../../src/contracts/store-routes.js';
 import { STORE_LIMITS } from '../../../src/contracts/orders.js';
@@ -213,11 +214,12 @@ export async function openP4World({ overrides = {}, worker = true, defaultTenant
     },
     /** A second web server on the same database, as a second instance behind the load balancer would be. */
     async secondInstance() {
-      const app = createApp({ db: world.db, ig: world.ig, config: world.config, platform: createPlatform(world.config, { db: world.db }) });
+      const platform = createPlatform(world.config, { db: world.db });
+      const app = createApp({ db: world.db, ig: world.ig, config: world.config, platform });
       const server = await new Promise((resolve) => {
         const s = app.listen(0, '127.0.0.1', () => resolve(s));
       });
-      extra.push(server);
+      extra.push({ server, platform });
       return { port: server.address().port };
     },
     /** A signed (or badly signed) Razorpay webhook body, posted by hand. */
@@ -228,7 +230,11 @@ export async function openP4World({ overrides = {}, worker = true, defaultTenant
     },
     webhookRows: (provider) => sql('SELECT * FROM provider_webhook_events WHERE provider = $1 ORDER BY id', [provider]),
     async close() {
-      for (const server of extra) await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
+      for (const { server } of extra) await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
+      // Each second instance's own loops stop and its batches are written, as the server's drain, before the world's database
+      // closes; its queue closes after them (R15-BG-1).
+      await endBackgrounds(extra.map((e) => e.platform));
+      for (const { platform } of extra) await platform.queue.close();
       await closeWorld();
       await Promise.all(sims.map((s) => s.close()));
     },

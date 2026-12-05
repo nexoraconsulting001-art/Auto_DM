@@ -6,6 +6,7 @@ import { VISITOR_COOKIE, TRAFFIC_PATHS } from '../../../src/contracts/analytics.
 import { createGoogleAdapters } from '../../../src/adapters/google/index.js';
 import { createMetaAdapters } from '../../../src/adapters/meta/index.js';
 import { servicesFor } from '../../../src/modules/traffic/services.js';
+import { endBackgrounds } from '../../../src/platform/background.js';
 import { createPlatform } from '../../../src/platform/index.js';
 import { bindTenant } from '../../../src/repos/index.js';
 import { createApp } from '../../../src/server.js';
@@ -37,7 +38,12 @@ export async function startTraffic({ plan = 't3', overrides = {}, consent = null
   const token = await signIn(base, OWNER);
   // The worker's view of the same database and drivers, for the jobs a test runs by hand.
   const jobContext = { db, repos: platform, platform: appPlatform, config: appConfig, meta: createMetaAdapters(appConfig), google: createGoogleAdapters(appConfig), modules: [] };
-  return { db, repos, platform, tenant, drivers, platformDrivers: appPlatform, config: appConfig, clock, base, port, token, jobContext, services: () => servicesFor(jobContext), inTenant: (fn) => withTenant(tenant, fn), close: () => server.close() };
+  // close() stops the listener, then the app's own background work, before the file's end drops the database (R15-BG-1).
+  const close = async () => {
+    server.close();
+    await endBackgrounds([drivers]);
+  };
+  return { db, repos, platform, tenant, drivers, platformDrivers: appPlatform, config: appConfig, clock, base, port, token, jobContext, services: () => servicesFor(jobContext), inTenant: (fn) => withTenant(tenant, fn), close };
 }
 
 export async function secondBusiness(world, { slug = 'leaf-and-clay', plan = 't3' } = {}) {

@@ -9,6 +9,7 @@
  *   batch(name, { flush })   a batch: flush() writes what is waiting now and resolves once every write it started has ended
  *   await stop()             stops every loop, side by side; rejects naming the ones whose stop failed, after all have ended
  *   await flush()            flushes every batch, the same way
+ *   live()                   the names of the loops not stopped yet, or with a turn still in flight (none once stop() resolved)
  *
  * The drain runs stop() after the requests in flight have finished and flush() after stop() (a run records metrics), and
  * closes Redis, ClickHouse and the database only after both (src/server.js, src/worker.js).
@@ -20,25 +21,52 @@
 export function createBackground() {
   const loops = new Set();
   const batches = new Set();
-  const add = (set, name, fn) => {
+  const add = (set, name, fn, source) => {
     if (typeof fn !== 'function') throw new Error(`Background work "${name}" needs its function`);
-    const entry = { name, fn };
+    const entry = { name, fn, source };
     set.add(entry);
     return () => set.delete(entry);
   };
   return {
-    loop: (name, { stop }) => add(loops, name, stop),
+    loop: (name, source) => add(loops, name, source?.stop, source),
     batch: (name, { flush }) => add(batches, name, flush),
     stop: () => settleAll(loops, 'stop'),
     flush: () => settleAll(batches, 'flush'),
     names: () => ({ loops: [...loops].map((e) => e.name), batches: [...batches].map((e) => e.name) }),
+    // A kicker says itself whether it stopped and has a turn in flight; any other loop is live until its stop() has resolved.
+    live: () => [...loops].filter((e) => ('stopped' in Object(e.source) ? !e.source.stopped || e.source.running : !e.ended)).map((e) => e.name),
   };
+}
+
+/**
+ * Ends the background work of every platform a process built, in the drain's order (src/server.js, src/worker.js): every loop
+ * stops (no new turn; the turn in flight ends), then `between()` runs, then every batch is written. `between` is where a worker's
+ * queue closes, as in the worker's drain, so a job still running records its metrics before the batches are written.
+ *
+ * For a process that builds platforms without the signal drain (the test worlds, the simulator's world: a web platform and a
+ * worker's, each with its own background): call it before the queues, the analytics store and the database close. Without it
+ * the worker's notify poll went on every 5 s after the world's database had closed, failing with "Cannot use a pool after
+ * calling end", for the rest of the run (R15-BG-1). A platform given twice, or a copy of one ({ ...platform }), is ended once.
+ * Everything runs whatever failed before it; then it rejects with the first failure (an AggregateError for more than one).
+ */
+export async function endBackgrounds(platforms, { between = null } = {}) {
+  const backgrounds = [...new Set(platforms.map((p) => p?.background).filter(Boolean))];
+  const failures = [];
+  const settle = async (runs) => {
+    for (const result of await Promise.allSettled(runs)) if (result.status === 'rejected') failures.push(result.reason);
+  };
+  await settle(backgrounds.map((b) => b.stop()));
+  if (between) await settle([Promise.resolve().then(between)]);
+  await settle(backgrounds.map((b) => b.flush()));
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, `ending background work failed ${failures.length} times`);
 }
 
 /** Runs every entry's function at once and waits for all; one that fails does not stop the others. */
 async function settleAll(entries, what) {
   const list = [...entries];
   const results = await Promise.allSettled(list.map((entry) => Promise.resolve().then(() => entry.fn())));
+  list.forEach((entry, i) => { entry.ended ||= results[i].status === 'fulfilled'; });
   const failed = list.filter((_entry, i) => results[i].status === 'rejected').map((entry) => entry.name);
   if (failed.length) throw Object.assign(new Error(`background ${what} failed: ${failed.join(', ')}`), { code: `background_${what}_failed`, failed });
 }

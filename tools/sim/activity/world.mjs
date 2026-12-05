@@ -23,6 +23,7 @@ import http from 'node:http';
 import { config as baseConfig } from '../../../src/config.js';
 import { STORE_PROVIDER_PATHS } from '../../../src/contracts/store-routes.js';
 import { createInstagram } from '../../../src/instagram.js';
+import { endBackgrounds } from '../../../src/platform/background.js';
 import { createPlatform } from '../../../src/platform/index.js';
 import { createSecrets } from '../../../src/platform/secrets.js';
 import { createRepos } from '../../../src/repos/index.js';
@@ -308,8 +309,15 @@ export async function openShowcaseWorld({ db, env = process.env, overrides = {},
     async close() {
       if (closed) return;
       closed = true;
-      await Promise.all(workers.map((w) => w.drivers.queue.close()));
-      await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
+      // As the worker's and the server's drains: the loops stop (the worker's notify poll among them), the worker's jobs in
+      // flight finish and the server closes, the batches are written, and only then do the queues close, before the caller
+      // closes the database (R15-BG-1).
+      await endBackgrounds([webDrivers, ...workers.map((w) => w.drivers)], {
+        async between() {
+          await Promise.all(workers.map((w) => w.drivers.queue.close()));
+          await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
+        },
+      });
       await webDrivers.queue.close();
       for (const sim of Object.values(sims)) await sim.close();
     },

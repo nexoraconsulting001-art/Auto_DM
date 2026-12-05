@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { backupStorage, runBackup, runRestore } from '../../../src/backup.js';
 import { MIGRATIONS_DIR, openDb } from '../../../src/db/index.js';
+import { endBackgrounds } from '../../../src/platform/background.js';
 import { createPlatform, describePlatform } from '../../../src/platform/index.js';
 import { createQueue } from '../../../src/platform/queue.js';
 import { createSecrets } from '../../../src/platform/secrets.js';
@@ -149,7 +150,12 @@ function serverOn(db, storageDir, ig = fakeIg(), extra = {}) {
   };
   const platform = createPlatform(config, { db });
   const server = createApp({ db, ig, config, platform }).listen(0);
-  return { port: server.address().port, platform, ig, close: () => server.close() };
+  // close() stops the listener, then the server's own background work, before its database closes (R15-BG-1).
+  const close = async () => {
+    server.close();
+    await endBackgrounds([platform]);
+  };
+  return { port: server.address().port, platform, ig, close };
 }
 
 async function shared(t) {
@@ -158,9 +164,8 @@ async function shared(t) {
   const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spec-storage-'));
   const one = serverOn(db, storageDir);
   const two = serverOn(db, storageDir);
-  t.after(() => {
-    one.close();
-    two.close();
+  t.after(async () => {
+    await Promise.all([one.close(), two.close()]);
     fs.rmSync(storageDir, { recursive: true, force: true });
   });
   return { db, repos, platform, tenant, one, two, shop: { host: `default.${NEUTRAL}` } };
@@ -274,7 +279,7 @@ test('R-07: after moving the database, all data is back and only the connection 
 
   const original = serverOn(db, storageDir);
   const { token } = need(await hit(original, '/api/v1/auth/login', { host: shopHost, method: 'POST', body: { phone: OWNER.phone, password: OWNER.password } }), 201, 'Sign in before the move').json();
-  original.close();
+  await original.close();
   await db.close();
 
   const openMoved = await store.move();

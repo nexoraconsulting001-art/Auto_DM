@@ -15,6 +15,7 @@ import { createApple } from '../../../tools/sim/apple/index.mjs';
 import { createGoogle } from '../../../tools/sim/google/index.mjs';
 import { createPush } from '../../../tools/sim/push/index.mjs';
 import { createApp } from '../../../src/server.js';
+import { endBackgrounds } from '../../../src/platform/background.js';
 import { createPlatform } from '../../../src/platform/index.js';
 import * as accounts from '../../../src/contracts/accounts.js';
 import * as notifyRules from '../../../src/contracts/notifications.js';
@@ -250,8 +251,10 @@ export async function openP5World({ overrides = {}, worker = true, signupMode = 
     async close() {
       for (const server of extra) await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
       if (service) {
+        // The second instance's own loops (notify, the order event bus, the webhook drains) stop and its batches are written, as
+        // the server's drain, before the world's database closes (R15-BG-1); then its push connection and its queue close.
+        await endBackgrounds([service.platform]);
         try { await service.ctx.notify?.close?.(); } catch { /* best effort */ }
-        try { await service.ctx.orderEvents?.close?.(); } catch { /* best effort */ }
         try { await service.platform.queue?.close?.(); } catch { /* best effort */ }
       }
       await closeP4();

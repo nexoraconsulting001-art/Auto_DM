@@ -5,6 +5,7 @@ import '../../../tools/net-guard.mjs';
 import { config as baseConfig } from '../../../src/config.js';
 import { MODULES } from '../../../src/modules/index.js';
 import { importService, jobHandlers } from '../../../src/modules/imports/index.js';
+import { endBackgrounds } from '../../../src/platform/background.js';
 import { createPlatform } from '../../../src/platform/index.js';
 import { bindTenant, createRepos } from '../../../src/repos/index.js';
 import { withTenant } from '../../../src/tenancy.js';
@@ -40,6 +41,8 @@ export async function openWorld(t, { adapters = [], overrides = {} } = {}) {
   const drivers = createPlatform(config, { db: app.db });
   const repos = createRepos(app.db, { storage: drivers.storage, secrets: drivers.secrets, modules: MODULES });
   const jobCtx = { db: app.db, repos, platform: drivers, config, modules: MODULES };
+  // Its own background work ends before the file's end drops the database, as src/worker.js drains (R15-BG-1).
+  t.after(() => endBackgrounds([drivers]));
   const handlers = jobHandlers(jobCtx);
 
   /** Runs every queued job of this module until nothing is left (a step of an import may queue the next). */
