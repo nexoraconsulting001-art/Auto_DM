@@ -21,6 +21,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { config as baseConfig } from '../../../src/config.js';
+import { secretBinding } from '../../../src/contracts/secrets.js';
 import { STORE_PROVIDER_PATHS } from '../../../src/contracts/store-routes.js';
 import { createInstagram } from '../../../src/instagram.js';
 import { endBackgrounds } from '../../../src/platform/background.js';
@@ -78,6 +79,53 @@ const freePort = () => new Promise((resolve, reject) => {
     probe.close(() => resolve(port));
   });
 });
+
+/**
+ * The database outlives the simulators. A world opened on a database an earlier run loaded starts a Meta simulator that never issued
+ * the tokens stored there, and the worker's first insights poll then got Meta's 190 for a token that is fine: the app wrote the
+ * connection off (token.rejected: an alert, an audit row, a notification) and the seed connected it again (R23-Q01). So every
+ * Instagram account the database holds a token for that this world can read is made in the simulator as it is stored, with that
+ * token, its scopes, its webhook fields and its lifetime. A token this world cannot read is one the app treats as missing, so
+ * nothing calls Meta with it and the simulator need not know it.
+ */
+async function knownAccountsToSimulator({ db, secrets, meta }) {
+  const rows = await db.platform.query(
+    `SELECT tenant_id, ig_user_id, app_scoped_id, username, access_token_enc, granted_scopes, subscribed_fields, token_issued_at, token_expires_at
+       FROM ig_accounts WHERE status = 'active' AND access_token_enc <> '' ORDER BY tenant_id, ig_user_id`,
+  );
+  const made = new Set();
+  for (const row of rows) {
+    let token;
+    try {
+      token = secrets.decrypt(row.access_token_enc, secretBinding('ig_accounts', 'access_token_enc', row));
+    } catch {
+      continue;
+    }
+    const issuedAt = row.token_issued_at ? +new Date(row.token_issued_at) : undefined;
+    const ttlMs = issuedAt !== undefined && row.token_expires_at ? +new Date(row.token_expires_at) - issuedAt : undefined;
+    const lifetime = {
+      ...(row.granted_scopes?.length ? { scopes: row.granted_scopes } : {}),
+      ...(issuedAt !== undefined ? { issuedAt } : {}),
+      ...(ttlMs !== undefined ? { ttlMs } : {}),
+    };
+    // One Instagram account connected to a second business holds a token of its own there: Meta knows both.
+    if (made.has(row.ig_user_id)) {
+      await meta.post('/tokens', { igUserId: row.ig_user_id, kind: 'long', value: token, ...lifetime });
+      continue;
+    }
+    await meta.post('/accounts', {
+      igUserId: row.ig_user_id,
+      ...(row.app_scoped_id ? { appScopedId: row.app_scoped_id } : {}),
+      ...(row.username ? { username: row.username } : {}),
+      subscribedFields: row.subscribed_fields ?? [],
+      token,
+      ...(lifetime.scopes ? { scopes: lifetime.scopes } : {}),
+      ...(issuedAt !== undefined ? { tokenIssuedAt: issuedAt } : {}),
+      ...(ttlMs !== undefined ? { tokenTtlMs: ttlMs } : {}),
+    });
+    made.add(row.ig_user_id);
+  }
+}
 
 /** Every table's stored times move, so a seller's setup, a shopper's cart and a refund all age together. */
 const NEVER_SHIFTED = new Set(['schema_migrations']);
@@ -165,6 +213,8 @@ export async function openShowcaseWorld({ db, env = process.env, overrides = {},
   };
 
   const secrets = createSecrets({ dataKey });
+  // Before the app and the worker start: they call Meta from their first tick (R23-Q01).
+  await knownAccountsToSimulator({ db, secrets, meta });
   const ig = createInstagram(config);
   const webDrivers = createPlatform(config, { db });
   // The repos an operator's script uses share the app's file storage, so a file saved through them is one the app serves.

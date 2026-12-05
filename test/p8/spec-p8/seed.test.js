@@ -456,3 +456,29 @@ test('Q-04: the database fence, as the app login, shows each business only its o
   assert.ok(exists('seed/showcase/manifest.json'));
   assert.ok(keys().length >= 2);
 });
+
+test('Q-01: a world opened again on the loaded database keeps every Instagram connection: its first jobs write none off', { timeout: 540_000 }, async () => {
+  // A second run opens a new world, whose Meta simulator starts empty, on a database that holds the first run's tokens, and its worker
+  // polls insights from the first tick. Whether a poll falls due inside a run depends on where in the hour each business polls (R23-Q01),
+  // so here every poll of the sample businesses is due when the world opens, and settle() runs every periodic job.
+  const { app, businesses } = await seededWorld();
+  const ids = [];
+  for (const { seed } of businesses) ids.push((await sql(app, 'SELECT id FROM tenants WHERE slug = $1', [seed.business.slug]))[0].id);
+  const connections = () => sql(app, 'SELECT tenant_id, ig_user_id, status, token_version FROM ig_accounts WHERE tenant_id = ANY($1) ORDER BY tenant_id', [ids]);
+  const losses = () => sql(app, `SELECT count(*)::int AS n FROM compliance_events WHERE tenant_id = ANY($1) AND decision IN ('token.rejected', 'token.deauthorized')`, [ids]);
+  const before = { connections: await connections(), losses: await losses() };
+  assert.ok(before.connections.length >= businesses.length && before.connections.every((c) => c.status === 'active'), 'every sample business is connected');
+  const [{ at: opened }] = await sql(app, 'SELECT now() AS at');
+  const due = await sql(app, 'UPDATE insight_polls SET next_due_at = now(), lease_until = NULL, locked_by = NULL WHERE tenant_id = ANY($1) AND stopped_at IS NULL RETURNING tenant_id', [ids]);
+  assert.deepEqual([...new Set(due.map((p) => p.tenant_id))].sort(), [...ids].sort(), 'each sample business has insights polls');
+  const { openShowcaseWorld } = await import('../../../tools/sim/activity/world.mjs');
+  const world = await openShowcaseWorld({ db: app.db });
+  try {
+    await world.settle({ ms: 6000 });
+  } finally {
+    await world.close();
+  }
+  const [polled] = await sql(app, 'SELECT count(DISTINCT tenant_id)::int AS n FROM insight_polls WHERE tenant_id = ANY($1) AND last_finished_at >= $2', [ids, opened]);
+  assert.equal(polled.n, ids.length, 'the new world asked Meta for every business\'s insights');
+  assert.deepEqual({ connections: await connections(), losses: await losses() }, before, 'no connection was written off or connected again');
+});

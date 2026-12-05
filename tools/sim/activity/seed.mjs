@@ -117,7 +117,8 @@ async function connectInstagram(world, { api, repos, seed, tenant }) {
   const present = (await api.get('/instagram/connection')).data;
   const [passed] = await world.sql('SELECT gate_passed_at FROM compliance_settings WHERE tenant_id = $1', [tenant.id]);
   const meta = world.sims.meta;
-  // The simulator starts empty every run, so the account is made there either way. Its app-scoped id is a made-up one in the reserved range (the simulator's own would be 9 + the id).
+  // The simulator starts empty every run: a world opened on a database that holds the account has made it there already, with its
+  // stored token (openShowcaseWorld, R23-Q01); otherwise it is made here. Its app-scoped id is a made-up one in the reserved range (the simulator's own would be 9 + the id).
   await once(() => meta.post('/accounts', { igUserId, appScopedId: `90009${String(igUserId).slice(5)}`, username: igUsername, subscribedFields: [] }));
   if (present?.status === 'active' && present.igUserId === igUserId && passed?.gate_passed_at) return;
   await repos.igConnect.allowAppRole();
