@@ -58,9 +58,15 @@ function c09Progress(t, total) {
     console.log(`C-09 summary (${why}): ${describe()}`);
   };
   t.signal.addEventListener('abort', () => summary('stopped by its time limit'), { once: true });
+  // After the summary nothing more is said: a step cut short by the time limit would read as a finished one.
   return {
-    mark(name, phase) { marks.set(name, Date.now() - started); state.phase = phase; },
+    mark(name, phase) {
+      if (done) return;
+      marks.set(name, Date.now() - started);
+      state.phase = phase;
+    },
     minute(minute, sent) {
+      if (done) return;
       state.minute = minute;
       state.sent = sent;
       if (verbose && minute % every === 0) console.log(`C-09 progress: ${describe()}`);
