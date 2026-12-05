@@ -43,8 +43,8 @@ test('too short means under 2 characters or only emoji', () => {
 
 test('A-28: a message reads correctly with the name missing', () => {
   assert.equal(render('Hi {first_name}, here it is!', { firstName: 'Asha' }), 'Hi Asha, here it is!');
-  assert.equal(render('Hi {first_name}, here it is!', {}), 'Hi, here it is!');
-  assert.equal(render('Hi {first_name}!', {}), 'Hi!');
+  assert.equal(render('Hi {first_name}, here it is!', {}), 'Hi there, here it is!');
+  assert.equal(render('Hi {first_name}!', {}), 'Hi there!');
   assert.equal(render('{first_name}, your link', {}), 'your link');
   assert.equal(render('Line one\n\nLine two', {}), 'Line one\n\nLine two', 'a message with no variables is left alone');
 });

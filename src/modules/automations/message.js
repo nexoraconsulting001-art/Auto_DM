@@ -28,9 +28,13 @@ export function firstNameFrom(name) {
 /** What an empty {first_name} or {url} leaves behind: "Hi , here it is" reads "Hi, here it is". */
 const tidy = (text) => text.replace(/[^\S\n]+([,.!?:;])/g, '$1').replace(/[^\S\n]{2,}/g, ' ').replace(/^[\s,;:.!?-]+/, '').trim();
 
+/** A greeting straight before {first_name}: with no name it says "there" (A-28, user 2026-12-05: "Hi there,"). */
+const GREETING_BEFORE_NAME = /\b(hi|hello|hey)([^\S\n]+)\{first_name\}/gi;
+
 /** The template with its variables filled. It still reads correctly when a value is missing (PRD 6.5, A-28). */
 export function render(template, { firstName = '', url = '' } = {}) {
-  const filled = fillTemplate(template, { firstName, url });
+  const greeted = firstName ? template : template.replace(GREETING_BEFORE_NAME, '$1$2there');
+  const filled = fillTemplate(greeted, { firstName, url });
   const leftEmpty = (!firstName && template.includes('{first_name}')) || (!url && template.includes('{url}'));
   return leftEmpty ? tidy(filled) : filled;
 }

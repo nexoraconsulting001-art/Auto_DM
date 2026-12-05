@@ -305,7 +305,7 @@ test('A-28: with no name available the DM still reads correctly, and with one it
   await w.create({ linkMode: 'one_tap', variants: [{ label: 'A', body: 'Hi {first_name}, here it is' }] });
   await w.handle(await w.events.comment({ from: 'P-KNOWN' }));
   await w.handle(await w.events.comment({ from: 'P-UNKNOWN' }));
-  assert.deepEqual(asked(w).map((a) => a.action.message.text), ['Hi Asha, here it is', 'Hi, here it is']);
+  assert.deepEqual(asked(w).map((a) => a.action.message.text), ['Hi Asha, here it is', 'Hi there, here it is']);
 }));
 
 test('A-28: when the profile lookup fails the DM still goes, and a name holding template syntax is no name (never expanded, and the DM still reads correctly)', async () => {
@@ -316,7 +316,7 @@ test('A-28: when the profile lookup fails the DM still goes, and a name holding 
     await w.handle(await w.events.comment({ from: 'P-BAD' }));
     await w.handle(await w.events.comment({ from: 'P-SYNTAX' }));
     // "Hi {url}, here it is" would never be expanded, but the gate refuses a text with a variable left in it (content.bad_variable), so nobody would get the DM (spec A-28).
-    assert.deepEqual(asked(w).map((a) => a.action.message.text), ['Hi, here it is', 'Hi, here it is']);
+    assert.deepEqual(asked(w).map((a) => a.action.message.text), ['Hi there, here it is', 'Hi there, here it is']);
   } finally {
     await closeWorld(w);
   }
