@@ -19,7 +19,7 @@ import { z } from 'zod';
  * is not known when its value is written is bound to a natural key that is (push_devices, store_access). A value copied
  * to another business's row, another row or another column does not open there.
  */
-export const SECRET_KINDS = Object.freeze(['token', 'gateway', 'courier', 'shopify', 'push', 'totp', 'store_key', 'tag', 'shopper']);
+export const SECRET_KINDS = Object.freeze(['token', 'gateway', 'courier', 'shopify', 'push', 'totp', 'store_key', 'tag', 'shopper', 'mark']);
 
 const column = (table, name, key, kind, tenant = true, bind = null) => {
   const sealedTo = bind ?? (tenant && !key.includes('tenant_id') ? ['tenant_id', ...key] : key);
@@ -49,6 +49,8 @@ export const SECRET_COLUMNS = Object.freeze([
   column('shared_profiles', 'phone_enc', ['id'], 'shopper', false),
   column('shared_profiles', 'name_enc', ['id'], 'shopper', false),
   column('shared_addresses', 'address_enc', ['id'], 'shopper', false, ['id', 'profile_id']),
+  // The key payment-method marks are made with (referrals, migration 1046): kept across DATA_KEY rotations by the re-wrap.
+  column('payment_mark_keys', 'key_enc', ['id'], 'mark', false),
 ]);
 
 /** The SECRET_COLUMNS entry of a table's column, or an error: a value is sealed only to a listed column. */

@@ -7,7 +7,7 @@ import { tenantId, withTenant } from '../../tenancy.js';
 import { alertsRepo } from '../alerts/index.js';
 import { writeAudit } from '../audit/index.js';
 import { opsAlert } from '../payments/util.js';
-import { notePaymentMethod } from '../referrals/service.js';
+import { notePaymentMethod, paymentMarkKey } from '../referrals/service.js';
 import { previousMonth } from '../usage/meter.js';
 import { createPassThrough, usageChargesSql } from '../usage/pass-through.js';
 import { creditLines, discountFor, taxedLine, totalsOf } from './money.js';
@@ -72,6 +72,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
   const { db } = ctx;
   const platformDb = db.platform ?? db;
   const provider = () => ctx.providers.razorpay.billing;
+  /** The key a payment's method mark is made with, read before the billing transaction (it is the platform's); null with no method. */
+  const markKeyFor = async (payment) => (String(payment?.methodMark ?? '').trim() ? paymentMarkKey(platformDb, ctx.platform?.secrets) : null);
   const at = () => new Date(now());
 
   const lock = (t) => t.query('SELECT pg_advisory_xact_lock($1, $2)', [LOCK_SPACE, tenantId()]);
@@ -1118,6 +1120,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       err.code = 'billing_not_ready';
       throw err;
     }
+    const markKey = await markKeyFor(ev.payment);
     const outcome = await locked(async (t) => {
       const s = await subOf(t, { forUpdate: true });
       if (!s) return { outcome: 'unknown_subscription' };
@@ -1165,7 +1168,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
         if (passing.length) await t.query('UPDATE pass_through_charges SET invoice_id = $3 WHERE tenant_id = $1 AND id = ANY($2::bigint[])', [business, passing.flatMap((c) => c.ids.map(Number)), invoice.id]);
       }
       // The payment method is noted before any plan change of this charge, so a method shared with the referrer blocks the referral before it is credited (F-129).
-      await notePaymentMethod(t, { tenantId: business, fingerprint: ev.payment.methodMark });
+      await notePaymentMethod(t, { tenantId: business, fingerprint: ev.payment.methodMark, key: markKey });
       await recordPayment(t, { s, payment: ev.payment, status: 'captured', invoiceId: invoice?.id ?? null });
       // Paid: the offer place held for this business becomes its own (M-8). Already given back and none left, the charge
       // was still at the offer price, so the invoice says so and ops decides.
@@ -1224,6 +1227,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     const business = tenantId();
     const settings = await settingsOf(db);
     if (!complete(settings)) throw billingNotReady();
+    const markKey = await markKeyFor(ev.payment);
     const out = await locked(async (t) => {
       const [bill] = await t.query('SELECT * FROM billing_charges WHERE tenant_id = $1 AND provider_invoice_id = $2 FOR UPDATE', [business, ev.invoice?.id ?? '']);
       if (!bill) return { outcome: 'unknown_bill' };
@@ -1231,7 +1235,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
       const buyer = await buyerOf(t, settings);
       const lines = bill.lines.map((l) => ({ ...l, periodStart: l.periodStart ?? null, periodEnd: l.periodEnd ?? null }));
       const invoice = await issue(t, { sourceRef: `charge:${ev.payment.id}`, lines, settings, buyer, placeOfSupply: bill.place_of_supply || buyer.stateCode || settings.state_code });
-      await notePaymentMethod(t, { tenantId: business, fingerprint: ev.payment.methodMark });
+      await notePaymentMethod(t, { tenantId: business, fingerprint: ev.payment.methodMark, key: markKey });
       await recordPayment(t, { s: { provider_subscription_id: null }, payment: { ...ev.payment, invoiceId: ev.invoice.id }, status: 'captured', invoiceId: invoice.id });
       const paidTwice = bill.status === 'paid';
       let endedUnpaid = false;

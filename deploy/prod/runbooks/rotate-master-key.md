@@ -1,6 +1,6 @@
 # Rotating the master key
 
-Stored secrets (tokens, gateway keys, courier and Shopify credentials, push credentials, TOTP secrets, store keys: `SECRET_COLUMNS` in `src/contracts/secrets.js`) are each encrypted with their own data key, which is wrapped by the master key `DATA_KEY`. Rotating the master key re-wraps the data keys only (F-66). Do it yearly, when someone who held the key leaves, or at once if it may have leaked.
+Stored secrets (tokens, gateway keys, courier and Shopify credentials, push credentials, TOTP secrets, store keys, the payment-method mark key: `SECRET_COLUMNS` in `src/contracts/secrets.js`) are each encrypted with their own data key, which is wrapped by the master key `DATA_KEY`. Rotating the master key re-wraps the data keys only (F-66). Do it yearly, when someone who held the key leaves, or at once if it may have leaked.
 
 ## Steps
 
