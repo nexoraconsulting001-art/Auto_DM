@@ -18,8 +18,8 @@ import { bannerMiddleware, consentRoutes, unsubscribeUrl } from './routes.js';
  * buyer page of a business with a tag on, until the browser answers (mounted before the business's pages, in beforeTenant).
  * Console routes: privacy, policies, consentNotice and dataRequests (src/contracts/api/store.js).
  *
- * For other modules: consentLinks(ctx).unsubscribeUrl({ origin, shopperId?, phone?, email?, channel, purpose? }) is the
- * direct link a marketing message carries (call it inside the business; origin is the business's buyer address).
+ * For other modules: await consentLinks(ctx).unsubscribeUrl({ origin, shopperId?, phone?, email?, channel, purpose? }) is
+ * the direct link a marketing message carries (call it inside the business; origin is the business's buyer address).
  * Erasure masks orders and invoices (erased_at, buyer_masked_at) and removes the rest, return proofs included (erasure.js).
  */
 const services = new WeakMap();
@@ -32,7 +32,7 @@ function consentServices(ctx) {
       db: ctx.db,
       store,
       privacy: createPrivacy(ctx),
-      requests: createDataRequests({ db: ctx.db, config: ctx.config, storage: ctx.platform.storage }),
+      requests: createDataRequests({ db: ctx.db, config: ctx.config, storage: ctx.platform.storage, secrets: ctx.platform.secrets }),
     };
     services.set(ctx.db, found);
   }
@@ -42,7 +42,7 @@ function consentServices(ctx) {
 /** Links other modules put in messages to shoppers. */
 export function consentLinks(ctx) {
   const { store } = consentServices(ctx);
-  return { unsubscribeUrl: (args) => unsubscribeUrl(ctx.config, store, args) };
+  return { unsubscribeUrl: (args) => unsubscribeUrl(store, args) };
 }
 
 const TEN_MINUTES = 10 * 60_000;

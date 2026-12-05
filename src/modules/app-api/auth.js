@@ -45,7 +45,7 @@ export function mountAuthRoutes(app, ctx) {
   const services = () => shopperServices(ctx);
   const requestsOf = () => {
     let found = deletions.get(ctx);
-    if (!found) deletions.set(ctx, (found = createDataRequests({ db: ctx.db, config: ctx.config, storage: ctx.platform.storage })));
+    if (!found) deletions.set(ctx, (found = createDataRequests({ db: ctx.db, config: ctx.config, storage: ctx.platform.storage, secrets: ctx.platform.secrets })));
     return found;
   };
   const shopperRow = async (id) => (await ctx.db.query(`SELECT ${SHOPPER_COLS} FROM shoppers WHERE tenant_id = $1 AND id = $2 AND erased_at IS NULL`, [tenantId(), id]))[0] ?? null;

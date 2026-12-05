@@ -7,7 +7,7 @@ import { readCursor, writeCursor } from '../admin-api/paging.js';
 import { buyable, priceLines } from '../checkout/pricing.js';
 import { toE164 } from '../checkout/quote.js';
 import { limited, parseBody, storeCall } from '../storefront/http.js';
-import { COUPON_CODE, evaluate, normalizeCode } from './rules.js';
+import { COUPON_CODE, couponCustomerKeys, evaluate, normalizeCode } from './rules.js';
 
 /**
  * The console's coupons (PRD 9.14) and the shopper's code check. A code is unique per business whatever its case. Once a
@@ -203,7 +203,7 @@ export function couponCheck(ctx) {
     const priced = (await priceLines(ctx.db, body.lines)).lines.filter(buyable);
     const phone = (body.phone && toE164(body.phone)) || req.shopper?.phone || '';
     const result = priced.length
-      ? await evaluate(ctx.db, { code: body.code, lines: priced, phone, shopperId: req.shopper?.id ?? null, config: ctx.config })
+      ? await evaluate(ctx.db, { code: body.code, lines: priced, phone, shopperId: req.shopper?.id ?? null, customerKeys: couponCustomerKeys(ctx) })
       : { code: normalizeCode(body.code), applied: false, message: 'Your bag is empty.', discountPaise: 0, freeShipping: false };
     return { body: { code: result.code, applied: result.applied, message: result.message, discountPaise: result.discountPaise, freeShipping: result.freeShipping } };
   });

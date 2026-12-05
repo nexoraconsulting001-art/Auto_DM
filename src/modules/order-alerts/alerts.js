@@ -158,7 +158,7 @@ export function createOrderAlerts(ctx, settings) {
     let unsubscribeUrl = '';
     if (row.channel === 'email' && business.base && order.email) {
       try {
-        unsubscribeUrl = consentLinks(ctx).unsubscribeUrl({ origin: business.base, shopperId: order.shopper_id ?? undefined, email: order.email, channel: 'email', purpose: 'order_updates' });
+        unsubscribeUrl = await consentLinks(ctx).unsubscribeUrl({ origin: business.base, shopperId: order.shopper_id ?? undefined, email: order.email, channel: 'email', purpose: 'order_updates' });
       } catch (err) {
         reportError(err, { msg: 'order_alert.unsubscribe_link_failed' });
       }

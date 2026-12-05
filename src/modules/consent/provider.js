@@ -1,6 +1,6 @@
 import { CHANNEL_PURPOSES, CONSENT_CHANNELS } from '../../platform/consent.js';
 import { tenantId } from '../../tenancy.js';
-import { keyedHash, normalEmail, toE164 } from '../shoppers/keys.js';
+import { normalEmail, shopperHashing, toE164 } from '../shoppers/keys.js';
 
 /**
  * The answers behind platform.consent (PRD 9.18): the ledger in consent_records, read newest first.
@@ -36,22 +36,27 @@ export async function storeName(runner) {
   return String(settings?.value || tenant?.name || 'This store').slice(0, 120);
 }
 
-export function createConsentStore({ db, config }) {
-  const phoneHash = (phone) => {
+/**
+ * `platform` is the app's or worker's (its secrets store keeps the shopper hash key, shoppers/keys.js). The hashes are the
+ * shoppers' keyed hashes, so the ledger keeps matching across DATA_KEY rotations (R18-KEYS).
+ */
+export function createConsentStore({ db, config, platform }) {
+  const keyed = shopperHashing({ db, config, secrets: platform?.secrets });
+  const phoneHash = async (phone) => {
     const e164 = toE164(phone);
-    return e164 ? keyedHash(config, `phone:${tenantId()}`, e164) : null;
+    return e164 ? keyed(`phone:${tenantId()}`, e164) : null;
   };
-  const emailHash = (email) => {
+  const emailHash = async (email) => {
     const e = normalEmail(email);
-    return e ? keyedHash(config, `email:${tenantId()}`, e) : null;
+    return e ? keyed(`email:${tenantId()}`, e) : null;
   };
 
   /** The keys of a person, as the ledger holds them. */
-  function keysOf(subject = {}) {
+  async function keysOf(subject = {}) {
     return {
       shopperId: isId(subject.shopperId) ? subject.shopperId : null,
-      phoneHash: subject.phoneHash && /^[0-9a-f]{64}$/.test(subject.phoneHash) ? subject.phoneHash : phoneHash(subject.phone),
-      emailHash: subject.emailHash && /^[0-9a-f]{64}$/.test(subject.emailHash) ? subject.emailHash : emailHash(subject.email),
+      phoneHash: subject.phoneHash && /^[0-9a-f]{64}$/.test(subject.phoneHash) ? subject.phoneHash : await phoneHash(subject.phone),
+      emailHash: subject.emailHash && /^[0-9a-f]{64}$/.test(subject.emailHash) ? subject.emailHash : await emailHash(subject.email),
       visitorId: typeof subject.visitorId === 'string' && UUID.test(subject.visitorId) ? subject.visitorId.toLowerCase() : null,
     };
   }
@@ -62,7 +67,7 @@ export function createConsentStore({ db, config }) {
     const [row] = await runner.query('SELECT phone, email FROM shoppers WHERE tenant_id = $1 AND id = $2 AND erased_at IS NULL', [tenantId(), keys.shopperId]);
     // A shopper who is gone (erased) is no longer a key: a row naming them could not be written.
     if (!row) return { ...keys, shopperId: null };
-    return { ...keys, phoneHash: keys.phoneHash ?? phoneHash(row.phone), emailHash: keys.emailHash ?? emailHash(row.email) };
+    return { ...keys, phoneHash: keys.phoneHash ?? (await phoneHash(row.phone)), emailHash: keys.emailHash ?? (await emailHash(row.email)) };
   }
 
   async function ensureNotice(runner = db) {
@@ -119,7 +124,7 @@ export function createConsentStore({ db, config }) {
 
   const provider = {
     async allows({ purpose, channel, ...subject }) {
-      const keys = keysOf(subject);
+      const keys = await keysOf(subject);
       if (purpose === 'analytics_ads') {
         if (!keys.visitorId) return { granted: false, answered: false, reason: 'consent.no_visitor' };
         return answer(await newestForVisitor(keys.visitorId));
@@ -130,7 +135,7 @@ export function createConsentStore({ db, config }) {
     async record({ subject, choices, noticeVersion, source, orderId }, t) {
       const runner = t ?? db;
       // A row carries every key of the person, so a later question asked by phone, by email or by account finds it.
-      const keys = await withShopperKeys(keysOf(subject), runner);
+      const keys = await withShopperKeys(await keysOf(subject), runner);
       if (!keys.shopperId && !keys.phoneHash && !keys.emailHash && !keys.visitorId) throw new Error('A consent record needs who it is about');
       const notice = await ensureNotice(runner);
       // A choice names the wording that was on screen. A version this business never published is refused, not rounded.
@@ -144,7 +149,7 @@ export function createConsentStore({ db, config }) {
 
     async revoke({ subject, purpose, channel, source }, t) {
       const runner = t ?? db;
-      const keys = await withShopperKeys(keysOf(subject), runner);
+      const keys = await withShopperKeys(await keysOf(subject), runner);
       if (!keys.shopperId && !keys.phoneHash && !keys.emailHash && !keys.visitorId) return { recorded: 0 };
       if (purpose !== 'analytics_ads' && !keys.shopperId && !keys.phoneHash && !keys.emailHash) throw new Error('A browser alone can only answer for analytics and ads');
       const notice = await ensureNotice(runner);
@@ -153,7 +158,7 @@ export function createConsentStore({ db, config }) {
     },
 
     async status(subject) {
-      const keys = await withShopperKeys(keysOf(subject));
+      const keys = await withShopperKeys(await keysOf(subject));
       const out = [];
       for (const purpose of ['fulfilment', ...CHANNEL_PURPOSES]) {
         for (const channel of CHANNEL_PURPOSES.includes(purpose) ? CONSENT_CHANNELS : ['']) {
@@ -176,6 +181,8 @@ export function createConsentStore({ db, config }) {
     keysOf,
     phoneHash,
     emailHash,
+    /** The shopper hash key, which also signs the unsubscribe links (routes.js), so they outlive a DATA_KEY rotation. */
+    hashKey: keyed.key,
     ensureNotice: async (runner) => toNotice(await ensureNotice(runner)),
 
     /** The wording as the seller last published it, or version 0 with the default wording when nothing is published yet. */
@@ -197,7 +204,7 @@ export function createConsentStore({ db, config }) {
 
     /** What a signed-in shopper or a browser has said, as the buyer pages show it. null means never asked. */
     async choicesFor({ shopperId = null, visitorId = null }) {
-      const keys = await withShopperKeys(keysOf({ shopperId, visitorId }));
+      const keys = await withShopperKeys(await keysOf({ shopperId, visitorId }));
       const yes = async (purpose, channel) => {
         const row = await newest(keys, purpose, channel);
         return row ? row.granted === true : null;
@@ -213,7 +220,7 @@ export function createConsentStore({ db, config }) {
 
     /** Does this person hold a marketing yes here, per channel. For the seller's customer list (S-104: this business's ledger only). */
     async marketingFor(subject) {
-      const keys = await withShopperKeys(keysOf(subject));
+      const keys = await withShopperKeys(await keysOf(subject));
       const out = {};
       for (const channel of CONSENT_CHANNELS) out[channel] = (await newest(keys, 'marketing', channel))?.granted === true;
       return out;

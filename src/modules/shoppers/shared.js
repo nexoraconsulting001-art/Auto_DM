@@ -1,5 +1,5 @@
 import { log } from '../../platform/log.js';
-import { keyedHash, newToken, readToken, signToken } from './keys.js';
+import { newToken, readToken, shopperHashing, signToken } from './keys.js';
 import { secretBinding } from '../../contracts/secrets.js';
 import { SHARED_PLATFORM_PROOFS, SHARED_PROFILE_FLAG, SHARED_PROOFS_IN_USE } from '../../contracts/store-routes.js';
 import { flagFor } from '../entitlements/flags.js';
@@ -44,8 +44,10 @@ const COD_EVENT_GUARD_MS = 400 * 24 * 3_600_000;
 
 export function createSharedProfiles({ db, config, platform }) {
   const pdb = db.platform ?? db;
-  const phoneHash = (phone) => keyedHash(config, 'shared:phone', phone);
-  const googleHash = (sub) => keyedHash(config, 'shared:google', sub);
+  // The shopper hash key (keys.js), kept across DATA_KEY rotations: a profile is found by these hashes.
+  const keyed = shopperHashing({ db, config, secrets: platform?.secrets });
+  const phoneHash = (phone) => keyed('shared:phone', phone);
+  const googleHash = (sub) => keyed('shared:google', sub);
   const grievanceContact = () => config.platformGrievanceEmail || (config.platformDomain ? `privacy@${config.platformDomain}` : 'the address on the platform’s website');
   // A profile's phone and an address are sealed to their own row (R2-SEC-1): `row` names the row, as secretBinding() takes it.
   const enc = (value, column, row) => platform.secrets.encrypt(JSON.stringify(value), secretBinding(column === 'address_enc' ? 'shared_addresses' : 'shared_profiles', column, row));
@@ -145,8 +147,8 @@ export function createSharedProfiles({ db, config, platform }) {
       if (!(await on(tenantId))) throw Object.assign(new Error('Saving details for other stores isn’t available here yet.'), { code: 'not_available' });
       const current = await notice();
       if (noticeVersion !== current.version) throw Object.assign(new Error('The notice changed. Please read it again.'), { code: 'notice_changed' });
-      const pHash = shopper.phone ? phoneHash(shopper.phone) : null;
-      const gHash = googleSub ? googleHash(googleSub) : null;
+      const pHash = shopper.phone ? await phoneHash(shopper.phone) : null;
+      const gHash = googleSub ? await googleHash(googleSub) : null;
       if (!pHash && !gHash) throw new Error('A shared profile needs a verified phone or Google account');
       return pdb.tx(async (t) => {
         let [profile] = await t.query('SELECT id, phone_hash, google_hash FROM shared_profiles WHERE ($1::text IS NOT NULL AND phone_hash = $1) OR ($2::text IS NOT NULL AND google_hash = $2) ORDER BY id LIMIT 1 FOR UPDATE', [pHash, gHash]);
@@ -186,8 +188,8 @@ export function createSharedProfiles({ db, config, platform }) {
      * delivered the code that proved `phone` (SHARED_PROOFS); a Google account is always 'google'. Nothing while the flag is off.
      */
     async linkAfterSignIn({ tenantId, shopperId, phone = null, googleSub = null, phoneProof = 'store_code' }) {
-      const pHash = phone ? phoneHash(phone) : null;
-      const gHash = googleSub ? googleHash(googleSub) : null;
+      const pHash = phone ? await phoneHash(phone) : null;
+      const gHash = googleSub ? await googleHash(googleSub) : null;
       if (!pHash && !gHash) return;
       if (!(await on(tenantId))) return;
       const [profile] = await pdb.query('SELECT id, google_hash FROM shared_profiles WHERE ($1::text IS NOT NULL AND phone_hash = $1) OR ($2::text IS NOT NULL AND google_hash = $2) ORDER BY id LIMIT 1', [pHash, gHash]);

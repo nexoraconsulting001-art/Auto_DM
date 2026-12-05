@@ -3,7 +3,7 @@ import { formatRupees } from '../../contracts/catalog.js';
 import { log } from '../../platform/log.js';
 import { visitorIdFrom } from '../../platform/visitor.js';
 import { tenantId } from '../../tenancy.js';
-import { keyedHash, toE164 } from '../shoppers/keys.js';
+import { shopperHashing, toE164 } from '../shoppers/keys.js';
 import { cookieOf } from '../reviews/page-hook.js';
 import { LOOP_DEPTH, REF_COOKIE, REF_DEVICE_COOKIE, addressKey, normalizeCode } from './rules.js';
 
@@ -31,7 +31,9 @@ const COUNTS_AS_ORDER = `fulfilment_status NOT IN ('pending', 'cancelled')`;
 
 export function createReferrals(ctx, service) {
   const { db, config } = ctx;
-  const friendKeyOf = (phone) => keyedHash(config, `referral-friend:${tenantId()}`, phone);
+  // The shopper hash key (shoppers/keys.js), kept across DATA_KEY rotations, so a friend referred once stays known.
+  const keyed = shopperHashing({ db, config, secrets: ctx.platform?.secrets });
+  const friendKeyOf = (phone) => keyed(`referral-friend:${tenantId()}`, phone);
 
   /** The shopper's own code, made the first time it is asked for. */
   async function codeFor(shopperId) {
@@ -92,7 +94,7 @@ export function createReferrals(ctx, service) {
       const [me] = await t.query('SELECT phone FROM shoppers WHERE tenant_id = $1 AND id = $2', [tenantId(), current]);
       const [up] = await t.query(
         `SELECT referrer_shopper_id FROM referrals WHERE tenant_id = $1 AND status <> 'blocked' AND (friend_shopper_id = $2 OR friend_key = $3) ORDER BY id LIMIT 1`,
-        [tenantId(), current, me?.phone ? friendKeyOf(me.phone) : ''],
+        [tenantId(), current, me?.phone ? await friendKeyOf(me.phone) : ''],
       );
       if (!up) return false;
       if (up.referrer_shopper_id === friendId) return true;
@@ -117,7 +119,7 @@ export function createReferrals(ctx, service) {
     const referrer = await ownerOf(code, q);
     const friendPhone = toE164(phone);
     if (!referrer || !friendPhone) return null;
-    const friendKey = friendKeyOf(friendPhone);
+    const friendKey = await friendKeyOf(friendPhone);
     const [known] = await q.query('SELECT id FROM shoppers WHERE tenant_id = $1 AND phone = $2', [tenantId(), friendPhone]);
     const friendId = shopperId ?? known?.id ?? null;
 

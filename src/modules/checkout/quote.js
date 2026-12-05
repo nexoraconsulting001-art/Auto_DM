@@ -3,7 +3,7 @@ import { INDIAN_STATES, STORE_LIMITS, orderTotal } from '../../contracts/orders.
 import { SETTING_DEFAULTS, shippingFor } from '../../repos/settings.js';
 import { tenantId } from '../../tenancy.js';
 import { normalizePhone } from '../../util.js';
-import { evaluate, normalizeCode } from '../coupons/rules.js';
+import { couponCustomerKeys, evaluate, normalizeCode } from '../coupons/rules.js';
 import { entitlementsRepo } from '../entitlements/index.js';
 import { buyable, lineTax, priceLines, publicLine, splitDiscount } from './pricing.js';
 
@@ -93,7 +93,7 @@ export async function buildQuote(q, ctx, { lines: linesIn, address = null, phone
   // Coupons are a plan feature; asked on `q`, so it holds inside the order's transaction too.
   const couponsOn = couponCode ? await entitlementsRepo(q).can('store.coupons') : false;
   const coupon = !couponCode || !sellable.length ? null
-    : couponsOn ? await evaluate(q, { code: couponCode, lines: sellable, phone: buyerPhone, shopperId, lock, config: ctx.config })
+    : couponsOn ? await evaluate(q, { code: couponCode, lines: sellable, phone: buyerPhone, shopperId, lock, customerKeys: couponCustomerKeys(ctx) })
       : { code: normalizeCode(couponCode), applied: false, message: 'This code isn’t valid.' };
   const applied = coupon?.applied ? coupon : null;
   const couponPaise = applied?.discountPaise ?? 0;

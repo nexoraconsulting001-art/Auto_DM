@@ -7,7 +7,7 @@ import { log, reportError } from '../../platform/log.js';
 import { tenantId } from '../../tenancy.js';
 import { writeAudit } from '../audit/index.js';
 import { hiddenReason, PAGE_COLS } from '../categories/repo.js';
-import { keyedHash } from '../shoppers/keys.js';
+import { shopperHashing } from '../shoppers/keys.js';
 import { parseBody } from '../storefront/http.js';
 import { checkApnsKey, checkServiceAccount, senderFor } from './sender.js';
 import { secretBinding } from '../../contracts/secrets.js';
@@ -106,6 +106,8 @@ function maskEmail(email) {
 export function createShopperPush(ctx) {
   const { db, config } = ctx;
   const secrets = ctx.platform.secrets;
+  // A token's hash finds the install it is on: the shopper hash key (shoppers/keys.js), kept across DATA_KEY rotations.
+  const pushTokenHash = shopperHashing({ db, config, secrets });
   const weeklyCap = () => Number(config.shopperPushWeeklyCap) || SHOPPER_PUSH_RULES.weeklyCap;
   const tid = () => tenantId();
 
@@ -226,7 +228,7 @@ export function createShopperPush(ctx) {
       log.warn('shopper_push.token_not_stored', { reason: 'no_data_key' });
       keep = false;
     }
-    const hash = keep ? keyedHash(config, `shopper-push-token:${tid()}`, token) : '';
+    const hash = keep ? await pushTokenHash(`shopper-push-token:${tid()}`, token) : '';
     const notice = await noticeVersion();
     const saved = await db.tx(async (t) => {
       if (hash) await t.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LOCK_SPACE, `${tid()}:${hash}`]);

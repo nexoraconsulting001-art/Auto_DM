@@ -124,7 +124,7 @@ export function createCartReminders(ctx, { clock = () => new Date() } = {}) {
     }
     const lines = await db.query('SELECT product_id AS "productId", variant_id AS "variantId", qty FROM cart_lines WHERE tenant_id = $1 AND cart_id = $2 ORDER BY id', [tenantId(), row.cart_id]);
     const priced = (await priceLines(db, lines)).lines.filter(buyable).slice(0, 10);
-    const unsubscribeUrl = consentLinks(ctx).unsubscribeUrl({ origin: business.base, shopperId: shopper.id, email: shopper.email, channel: 'email', purpose: 'marketing' });
+    const unsubscribeUrl = await consentLinks(ctx).unsubscribeUrl({ origin: business.base, shopperId: shopper.id, email: shopper.email, channel: 'email', purpose: 'marketing' });
     const items = priced.map((l) => `${l.name}${l.option ? ` (${l.option})` : ''} × ${l.qty} – ${formatRupees(l.linePaise)}`);
     const text = [`Hi ${firstName(shopper.name)},`, '', `You left something in your bag at ${business.name}.`, '', ...items, '', `Back to your bag: ${link}`, '', business.name, '', `Unsubscribe: ${unsubscribeUrl}`].join('\n');
     const body = html`<!doctype html><html><body style="margin:0;padding:0;background:#f6f6f4;font-family:${raw(business.bodyFont)};color:#1d1d1f">

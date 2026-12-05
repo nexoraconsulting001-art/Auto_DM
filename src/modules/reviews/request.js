@@ -85,7 +85,7 @@ export function reviewRequests(ctx) {
       if (!id) continue;
       let result;
       try {
-        const unsubscribeUrl = channel === 'email' ? consentLinks(ctx).unsubscribeUrl({ origin: base, shopperId: order.shopper_id ?? undefined, email: order.email, channel }) : '';
+        const unsubscribeUrl = channel === 'email' ? await consentLinks(ctx).unsubscribeUrl({ origin: base, shopperId: order.shopper_id ?? undefined, email: order.email, channel }) : '';
         result = await ctx.shopperMessages.send(message(channel, { order, product, store, link, unsubscribeUrl }));
       } catch (err) {
         reportError(err, { msg: 'reviews.request_failed', orderId, channel });

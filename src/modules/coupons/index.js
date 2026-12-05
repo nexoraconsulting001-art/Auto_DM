@@ -1,6 +1,6 @@
 import { STORE_ROUTES } from '../../contracts/store-routes.js';
 import { couponCheck, couponsApi } from './api.js';
-import { reapply, release } from './rules.js';
+import { couponCustomerKeys, reapply, release } from './rules.js';
 
 /**
  * PRD 9.14: coupons. Percentage (with an optional cap), flat and free delivery, limited by dates, a minimum order, total
@@ -11,11 +11,17 @@ import { reapply, release } from './rules.js';
  *   api.js     the console's routes (coupons.*) and POST /api/store/coupons/check.
  *
  * order.cancelled releases the order's use, once; order.reinstated takes it back.
+ *
+ * coupon_customer_keys (1048, platform only): the key per-customer uses are counted under, stored encrypted and kept across
+ * DATA_KEY rotations (rules.js, src/platform/stored-keys.js).
  */
 export const coupons = {
   name: 'coupons',
   api: (ctx) => couponsApi(ctx),
   setup(ctx) {
+    // The coupon customer key is read (and, the first time, stored) as the app or worker starts, so an order's transaction
+    // never waits on its first read. A failure here is not kept: the first coupon check reads it again and reports it.
+    couponCustomerKeys(ctx)().catch(() => {});
     ctx.orderEvents.on('order.cancelled', 'coupons.release', async (event) => {
       await ctx.db.tx((t) => release(t, event.orderId));
     });
