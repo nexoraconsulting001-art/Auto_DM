@@ -5,8 +5,9 @@
  * Memory, per process:
  *   web, worker   resident memory (Linux: VmRSS, Windows: working set, macOS: ps rss), the same measure as rssMb in stack.mjs
  *   postgres      the whole server: the postmaster and every process under it. Where the system can say what is private to
- *                 each process (Linux: proportional set size; Windows: private bytes) those are added up and the shared
- *                 buffers are counted once on top; where it cannot (macOS) resident sizes are added, which over-counts.
+ *                 each process (Linux: proportional set size without its shared-memory part; Windows: private bytes) those
+ *                 are added up and the shared buffers are counted once on top, in full; where it cannot (macOS) resident
+ *                 sizes are added, which over-counts.
  *                 The QA server's limit is on the whole container, which is what this stands for.
  */
 import { execFile, spawn } from 'node:child_process';
@@ -63,6 +64,21 @@ async function windowsTable() {
   return state.latest ?? [];
 }
 
+/**
+ * A Linux process's own share of memory in MB, from /proc/<pid>/smaps_rollup, without its share of shared memory (Pss_Shmem).
+ * Postgres's shared buffers are shared memory: each process's Pss holds its share of the pages it has touched, so adding every
+ * Pss and then the shared buffers counted them twice (R5-WEB-5, R20-LOAD). readMemory adds the shared buffers once, in full.
+ * A kernel without Pss_Shmem (before 5.9) gives the whole Pss, which over-counts as before rather than under-counting.
+ */
+export function privateOfRollup(text) {
+  const kb = (field) => {
+    const match = new RegExp(`^${field}:\\s+(\\d+)`, 'm').exec(text);
+    return match ? Number(match[1]) : null;
+  };
+  const pss = kb('Pss') ?? 0;
+  return (pss - Math.min(kb('Pss_Shmem') ?? 0, pss)) / 1024;
+}
+
 async function linuxTable() {
   const rows = [];
   for (const entry of fs.readdirSync('/proc')) {
@@ -74,7 +90,7 @@ async function linuxTable() {
       const rss = Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1] ?? 0) / 1024;
       let pss = null;
       try {
-        pss = Number(/^Pss:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${entry}/smaps_rollup`, 'utf8'))?.[1] ?? 0) / 1024;
+        pss = privateOfRollup(fs.readFileSync(`/proc/${entry}/smaps_rollup`, 'utf8'));
       } catch {
         pss = null;
       }

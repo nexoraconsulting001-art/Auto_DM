@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import test, { after } from 'node:test';
-import { closeProcessReader, peaks, processTable, readMemory, startMonitor } from '../../../tools/load/monitor.mjs';
+import { closeProcessReader, peaks, privateOfRollup, processTable, readMemory, startMonitor } from '../../../tools/load/monitor.mjs';
 
 after(() => closeProcessReader());
 
@@ -49,6 +49,13 @@ test('readMemory: a server of several processes is the postmaster and everything
   } finally {
     parent.kill();
   }
+});
+
+test('privateOfRollup: a process counts its own share, not its share of shared memory (the shared buffers are added once)', () => {
+  const rollup = ['Rss:               61440 kB', 'Pss:               45056 kB', 'Pss_Dirty:         30720 kB', 'Pss_Anon:          12288 kB', 'Pss_File:           2048 kB', 'Pss_Shmem:         30720 kB', 'Shared_Clean:       4096 kB'].join('\n');
+  assert.equal(privateOfRollup(rollup), (45056 - 30720) / 1024);
+  assert.equal(privateOfRollup('Rss: 2048 kB\nPss: 1024 kB\n'), 1, 'a kernel without Pss_Shmem gives the whole Pss (over-counts, never under)');
+  assert.equal(privateOfRollup('Rss: 0 kB\n'), 0);
 });
 
 test('the monitor samples on its own and stops with its samples and their peaks', async () => {
