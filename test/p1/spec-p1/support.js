@@ -328,24 +328,52 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
   /** PRD 4.12 lets a worker keep using a switch's old value for 5 s. Wait that out after changing one. */
   const switchLag = () => pause(SWITCH_LAG_MS);
 
-  /** Makes everything already stored `ms` older. `sim` also moves the simulator's clock, for what Meta itself enforces. */
+  /**
+   * Makes everything already stored `ms` older. `sim` also moves the simulator's clock, for what Meta itself enforces.
+   *
+   * The app may still be writing these tables when a test travels: work it does after answering (the deletion callback
+   * erases the account in one transaction over ~14 of them, in its own order, after Meta has its answer) and the worker's
+   * jobs. One transaction that rewrote table after table while such a writer took the same tables in another order
+   * deadlocked on Postgres (R19-UI-2, C-49). So: no new job starts while it travels (the worker's gate); then, holding
+   * nothing, it waits table by table for the writers in flight to commit (a lock that waits for every open writer of that
+   * table, released at once: with no lock held while waiting, no cycle can form); then one transaction takes every table
+   * up front, in one fixed order, before it changes a row, so once it has them no update of its own can wait on anyone.
+   * PGlite has one connection, so no other transaction is ever open beside this one: there it neither waits nor shuts the gate.
+   */
   async function travel(ms, { sim = false } = {}) {
     const interval = `${Math.round(ms)} milliseconds`;
-    await rawDb.platform.tx(async (t) => {
-      const columns = await t.query(
-        `SELECT table_name, column_name FROM information_schema.columns
-         WHERE table_schema = 'public' AND data_type = 'timestamp with time zone' AND table_name = ANY($1)`,
-        [CLOCK_TABLES],
-      );
-      const byTable = new Map();
-      for (const { table_name: table, column_name: column } of columns) byTable.set(table, [...(byTable.get(table) ?? []), column]);
-      for (const [table, list] of byTable) {
-        const fix = list.map((c) => `"${c}" = "${c}" - interval '${interval}'`).join(', ');
-        if (INSERT_ONLY.has(table)) await t.exec(`ALTER TABLE "${table}" DISABLE TRIGGER USER`);
-        await t.exec(`UPDATE "${table}" SET ${fix}`);
-        if (INSERT_ONLY.has(table)) await t.exec(`ALTER TABLE "${table}" ENABLE TRIGGER USER`);
+    const columns = await rawDb.platform.query(
+      `SELECT table_name, column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND data_type = 'timestamp with time zone' AND table_name = ANY($1)
+       ORDER BY table_name, column_name`,
+      [CLOCK_TABLES],
+    );
+    const byTable = new Map();
+    for (const { table_name: table, column_name: column } of columns) byTable.set(table, [...(byTable.get(table) ?? []), column]);
+    const tables = [...byTable.keys()];
+    const lock = (list) => `LOCK TABLE ${list.map((table) => `"${table}"`).join(', ')} IN SHARE ROW EXCLUSIVE MODE`;
+    const beside = rawDb.kind === 'postgres';
+    const reopen = beside && gate.open;
+    if (beside) gate.open = false;
+    try {
+      if (beside) {
+        for (const table of tables) await rawDb.platform.tx((t) => t.exec(lock([table])));
       }
-    });
+      await rawDb.platform.tx(async (t) => {
+        await t.exec(lock(tables));
+        for (const [table, list] of byTable) {
+          const fix = list.map((c) => `"${c}" = "${c}" - interval '${interval}'`).join(', ');
+          if (INSERT_ONLY.has(table)) await t.exec(`ALTER TABLE "${table}" DISABLE TRIGGER USER`);
+          await t.exec(`UPDATE "${table}" SET ${fix}`);
+          if (INSERT_ONLY.has(table)) await t.exec(`ALTER TABLE "${table}" ENABLE TRIGGER USER`);
+        }
+      });
+    } finally {
+      if (reopen) {
+        gate.open = true;
+        gate.waiters.splice(0).forEach((resolve) => resolve());
+      }
+    }
     if (sim) await meta.post('/clock', { advanceMs: ms });
   }
 
