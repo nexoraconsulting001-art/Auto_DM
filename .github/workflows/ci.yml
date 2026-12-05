@@ -116,6 +116,16 @@ jobs:
           path: ${{ runner.temp }}/e2e-report-${{ matrix.shard }}.json
           if-no-files-found: ignore
           retention-days: 3
+      # A failed test's error-context.md: the page's accessibility snapshot and the step it stopped on (sample data only).
+      # A test timeout's report names no pending call, so this is the only record of where it stood (R12-E2E-7).
+      - name: Upload the failed tests' page snapshots
+        if: ${{ failure() && matrix.suite == 'e2e' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-context-shard-${{ matrix.shard }}
+          path: test-results/**/error-context.md
+          if-no-files-found: ignore
+          retention-days: 3
 
   production-profile:
     name: All tests on production drivers [${{ matrix.shard }}/${{ matrix.of }}]
