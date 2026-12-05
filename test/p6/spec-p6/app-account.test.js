@@ -35,9 +35,25 @@ test('P-30: deleting the account in the app erases personal data, masks the tax 
   // The real deletion.
   const old = app.tokens.accessToken;
   const res = accepted(await app.post('/api/store/app/account/delete', { confirm: true }), 'Deleting the account');
-  assert.ok(['completed', 'waiting'].includes(res.data.status));
+  // The paid order is not delivered yet: its parcel still needs the name, phone and address, so the erasure waits for it
+  // (the rule is kept; decision P-30-spec, provisional 2026-12-05), and the app is signed out at once all the same.
+  assert.equal(res.data.status, 'waiting', 'The erasure did not wait for the open order');
   assert.equal(res.data.signedOut, true, 'The app is signed out');
   assertNoPlatformName(res, 'The deletion answer');
+  // While the order is open, after the worker has had its turns: the request shows as waiting on that order, nothing is
+  // erased yet, the parcel keeps its address, and the shopper stays signed out (the old token and the refresh token).
+  await world.quiet();
+  const waiting = await shop.sql(`SELECT * FROM data_requests WHERE tenant_id = $1 AND kind = 'erasure'`, [shop.tenantId]);
+  assert.equal(waiting.length, 1, 'One deletion request');
+  assert.equal(waiting[0].status, 'requested', 'The request does not show as waiting');
+  assert.equal(Number(waiting[0].summary?.waitingOnOrders), 1, 'The request does not say it waits on the open order');
+  assert.equal((await shop.sql('SELECT * FROM shoppers WHERE tenant_id = $1 AND id = $2', [shop.tenantId, me[0].id])).length, 1, 'The shopper was erased while an order was open');
+  const open = await shop.order(row.order_number);
+  assert.ok(!open.erased_at && JSON.stringify(open).includes('12 Lake Road'), 'The open order lost its delivery address');
+  assert.equal((await shop.app().get('/api/store/app/orders', { authorization: `Shopper ${old}` })).status, 401, 'The deleted shopper\'s token works while the erasure waits');
+  assert.equal((await app.refresh()).status, 401, 'The deleted shopper\'s refresh token works while the erasure waits');
+  // The order is delivered: the erasure now completes.
+  await shop.handDeliver(row);
   const done = await world.until(async () => (await shop.sql(`SELECT * FROM data_requests WHERE tenant_id = $1 AND status = 'completed'`, [shop.tenantId]))[0], 15_000);
   assert.ok(done, 'The deletion never completed');
   assert.ok(Object.values(done.summary).every((v) => typeof v === 'number'), 'The request summary holds more than counts');

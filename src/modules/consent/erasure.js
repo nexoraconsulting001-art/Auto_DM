@@ -1,4 +1,4 @@
-import { INDIAN_STATES } from '../../contracts/orders.js';
+import { FULFILMENT_STATUSES, INDIAN_STATES, ORDER_EVENTS, RETURN_STATUSES } from '../../contracts/orders.js';
 import { log } from '../../platform/log.js';
 import { tenantId } from '../../tenancy.js';
 import { readCursor, writeCursor } from '../admin-api/paging.js';
@@ -18,12 +18,18 @@ import { keyedHash, normalEmail } from '../shoppers/keys.js';
  *     reminders, this business's consent records for that account, and the link to the shared profile. The shared profile
  *     itself is the platform's (9.22) and is withdrawn from the shared-profile screen, not here.
  * The request row stays as the record that it was done, with counts only. While an order is still on its way, the
- * erasure waits: an address cannot be taken from a parcel in transit. The worker tries again.
+ * erasure waits: an address cannot be taken from a parcel in transit. It is tried again when an order or a return of the
+ * business closes (ERASURE_RETRY_EVENTS, on the order event bus), and by the worker's sweep as the safety net.
  *
  * Erasure and access are per business: nothing here reads or changes another business's rows (RLS and tenant_id both).
  */
 const OPEN_FULFILMENT = ['pending', 'new', 'packed', 'ready_to_ship', 'shipped', 'out_for_delivery', 'rto_initiated'];
 const OPEN_RETURNS = ['requested', 'approved', 'pickup_scheduled', 'picked_up', 'received'];
+/** The order events that close what an erasure waits on: an order or a return reaching a status that is not open. */
+export const ERASURE_RETRY_EVENTS = Object.freeze([
+  ...FULFILMENT_STATUSES.filter((s) => !OPEN_FULFILMENT.includes(s)).map((s) => `order.${s}`),
+  ...RETURN_STATUSES.filter((s) => !OPEN_RETURNS.includes(s)).map((s) => `return.${s}`),
+].filter((type) => ORDER_EVENTS.includes(type)));
 
 /** The local 10-digit form an old order may hold, and the international one, for matching guest orders by phone. */
 function phoneForms(phone) {
@@ -199,6 +205,14 @@ export function createDataRequests({ db, config, storage }) {
     },
 
     process,
+
+    /** Works again every erasure of this business still waiting (an order or a return of it has just closed). */
+    async processWaiting({ actor = 'system' } = {}) {
+      const rows = await db.query(`SELECT id FROM data_requests WHERE tenant_id = $1 AND kind = 'erasure' AND status IN ('requested', 'processing') ORDER BY id`, [tenantId()]);
+      const out = [];
+      for (const row of rows) out.push(await process(row.id, { actor }));
+      return out;
+    },
 
     async list({ cursor, limit, status }) {
       const after = cursor ? readCursor(cursor, (k) => k.length === 1 && Number.isSafeInteger(k[0]) && k[0] > 0)[0] : null;

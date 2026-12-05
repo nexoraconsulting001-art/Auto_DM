@@ -1,7 +1,7 @@
 import { reportError } from '../../platform/log.js';
 import { withTenant } from '../../tenancy.js';
 import { consentApi, createPrivacy } from './api.js';
-import { createDataRequests, waitingErasures } from './erasure.js';
+import { createDataRequests, ERASURE_RETRY_EVENTS, waitingErasures } from './erasure.js';
 import { createConsentStore } from './provider.js';
 import { bannerMiddleware, consentRoutes, unsubscribeUrl } from './routes.js';
 
@@ -53,6 +53,9 @@ export const consent = {
   setup(ctx) {
     // Registered once per platform: the app and the worker each have their own.
     if (!ctx.platform.consent.built) ctx.platform.consent.use(consentServices(ctx).store.provider);
+    // An erasure that waited for an open order or return (9.18) is worked again as soon as one of them closes, in that
+    // business: the shopper is told it happens once their orders are complete, not at the next sweep.
+    ctx.orderEvents?.on(ERASURE_RETRY_EVENTS, 'consent.erasure-retry', () => consentServices(ctx).requests.processWaiting());
   },
 
   beforeTenant(app, ctx) {
