@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { MIGRATIONS_DIR, runMigrations } from '../src/db/index.js';
+import { APP_ROLE, MIGRATIONS_DIR, assertRestrictedLogin, ensureAppLogin, parseInt8, runMigrations } from '../src/db/index.js';
 import { migrationFiles } from '../src/db/migration-files.js';
 import { bindTenant, createRepos } from '../src/repos/index.js';
-import { NoTenantError, createTenantResolver } from '../src/tenancy.js';
+import { NoTenantError, createTenantResolver, normalizeHost, tenantId, withTenant } from '../src/tenancy.js';
 import { OWNER, REEL_ID, login, openTestDb, seedReel, setup, startApp } from './helpers.js';
 import { withConsoleApi } from './p0/console-port/support/console-api.js';
 
@@ -131,6 +131,106 @@ test('the business is found from the web address', async () => {
   const withDefault = createTenantResolver({ tenants: platform.tenants, platformDomain: 'bhava.test', defaultTenant: 'default' });
   assert.equal((await withDefault.resolve('example.org')).id, tenant.id);
   await assert.rejects(() => platform.tenants.addDomain(tenant.id, 'shop.leafandclay.example'), /another business/);
+});
+
+test('a business id is a positive whole number; anything else is refused before any work runs', () => {
+  for (const bad of [0, -1, 1.5, NaN, 'abc', '', { id: 0 }, { id: -3 }, { id: 2.5 }, { id: '4' }, {}]) {
+    assert.throws(() => withTenant(bad, () => assert.fail('ran without a valid business')), /Invalid business id/, JSON.stringify(bad));
+  }
+  assert.equal(withTenant(7, () => tenantId()), 7);
+  assert.equal(withTenant('8', () => tenantId()), 8);
+  assert.equal(withTenant({ id: 9, slug: 'nine' }, () => tenantId()), 9);
+});
+
+test('a web address is compared in one form: no case, port, surrounding spaces or closing dot; none is empty', () => {
+  assert.equal(normalizeHost(' Shop.LeafAndClay.Example.:8443 '), 'shop.leafandclay.example');
+  assert.equal(normalizeHost('leaf.bhava.test.'), 'leaf.bhava.test');
+  for (const none of [undefined, null, '']) assert.equal(normalizeHost(none), '');
+});
+
+test('an address is a business’s only under the platform’s own domain; an unknown name falls back without owning; a change is seen when the cache is old or cleared', async (t) => {
+  let clock = 1_000_000;
+  t.mock.method(Date, 'now', () => clock);
+  const businesses = { acme: { id: 11, slug: 'acme' }, default: { id: 1, slug: 'default' } };
+  const domains = new Map([['shop.acme.example', businesses.acme]]);
+  const tenants = { getByDomain: async (host) => domains.get(host) ?? null, getBySlug: async (slug) => businesses[slug] ?? null };
+
+  const strict = createTenantResolver({ tenants, platformDomain: 'bhava.test', ttlMs: 1000 });
+  assert.equal((await strict.resolve('acme.bhava.test'))?.id, 11);
+  // Look-alikes: as long as the platform's own domain, but not under it.
+  for (const lookalike of ['acme.bhava-test', 'acmexbhava.test']) {
+    assert.equal(await strict.resolve(lookalike), null, lookalike);
+    assert.equal(await strict.owner(lookalike), null, lookalike);
+  }
+
+  const withDefault = createTenantResolver({ tenants, platformDomain: 'bhava.test', defaultTenant: 'default', ttlMs: 1000 });
+  assert.equal((await withDefault.resolve('nobody.bhava.test'))?.id, 1, 'an unknown name under the platform does not fall back to the default business');
+  assert.equal(await withDefault.owner('nobody.bhava.test'), null, 'a fallback is not ownership');
+  assert.equal((await withDefault.owner('acme.bhava.test'))?.id, 11);
+
+  // A domain moved to another business: the old answer is kept for ttlMs, then read again; clear() reads it again at once.
+  assert.equal((await strict.resolve('shop.acme.example'))?.id, 11);
+  domains.set('shop.acme.example', businesses.default);
+  clock += 999;
+  assert.equal((await strict.resolve('shop.acme.example'))?.id, 11, 'read again before its time');
+  clock += 1;
+  assert.equal((await strict.resolve('shop.acme.example'))?.id, 1, 'kept after its time');
+  domains.set('shop.acme.example', businesses.acme);
+  strict.clear();
+  assert.equal((await strict.resolve('shop.acme.example'))?.id, 11, 'kept after clear()');
+});
+
+test('the app login is refused for every way around the fence, and made with none of them', async () => {
+  const clean = { name: 'bhava_app_qa', rolsuper: false, rolbypassrls: false, rolcreaterole: false, rolcreatedb: false, rolreplication: false, is_app: true, owns: false, other_roles: false };
+  const loginAs = (row) => ({ query: async () => (row ? [row] : []) });
+  const refusal = (words) => `DATABASE_URL must log in as the restricted app role, but its login ${words}. Put the owner's connection in DATABASE_OWNER_URL.`;
+  assert.equal(await assertRestrictedLogin(loginAs(clean)), 'bhava_app_qa');
+  await assert.rejects(assertRestrictedLogin(loginAs(null)), { message: `The role ${APP_ROLE} does not exist yet: run the migrations on the owner connection first.` });
+  for (const [flag, value, words] of [
+    ['rolsuper', true, 'is a superuser'],
+    ['rolbypassrls', true, 'can bypass row-level security'],
+    ['rolcreaterole', true, 'can create roles'],
+    ['rolcreatedb', true, 'can create databases'],
+    ['rolreplication', true, 'can replicate'],
+    ['is_app', false, `is not ${APP_ROLE} or a member of it`],
+    ['owns', true, 'owns tables, functions, a schema or a database'],
+    ['other_roles', true, `belongs to a role other than ${APP_ROLE}`],
+  ]) await assert.rejects(assertRestrictedLogin(loginAs({ ...clean, [flag]: value })), { message: refusal(words) }, flag);
+  await assert.rejects(assertRestrictedLogin(loginAs({ ...clean, rolsuper: true, owns: true })), { message: refusal('is a superuser, owns tables, functions, a schema or a database') });
+
+  // Making the login, on the owner connection: the role, then the login with no privilege, then (another name) its membership.
+  const ownerDb = (exists) => {
+    const done = [];
+    return {
+      done,
+      exec: async (sql) => { done.push(sql); },
+      query: async (sql, params) => {
+        done.push({ sql, params });
+        return [{ exists, change: `ROLE ${params[0]}`, member: `GRANT ${APP_ROLE} TO ${params[0]}` }];
+      },
+    };
+  };
+  const fresh = ownerDb(false);
+  await ensureAppLogin(fresh, 'postgres://app_qa:p%40ss@db.example:5432/bhava');
+  assert.equal(fresh.done.length, 4);
+  assert.match(fresh.done[0], new RegExp(`CREATE ROLE ${APP_ROLE} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`));
+  assert.deepEqual(fresh.done[1].params, ['app_qa', 'p@ss']);
+  assert.match(fresh.done[1].sql, /ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION PASSWORD %L/);
+  assert.deepEqual(fresh.done.slice(2), ['CREATE ROLE app_qa', `GRANT ${APP_ROLE} TO app_qa`]);
+  const again = ownerDb(true);
+  await ensureAppLogin(again, `postgres://${APP_ROLE}:pw@db.example/bhava`);
+  assert.deepEqual(again.done.slice(2), [`ALTER ROLE ${APP_ROLE}`], 'the app role itself is altered, and is no member of itself');
+  for (const url of ['postgres://db.example/bhava', 'postgres://app_qa@db.example/bhava', 'postgres://:pw@db.example/bhava']) {
+    const none = ownerDb(false);
+    await assert.rejects(ensureAppLogin(none, url), { message: 'The app connection needs a user and a password.' }, url);
+    assert.deepEqual(none.done, [], url);
+  }
+});
+
+test('bigint comes back as a number when it fits exactly, and as a BigInt when it does not (money in paise, counts)', () => {
+  assert.equal(parseInt8('42'), 42);
+  assert.equal(parseInt8('-9007199254740991'), -9007199254740991);
+  assert.equal(parseInt8('9007199254740993'), 9007199254740993n);
 });
 
 test('each site shows only its own business, and a login works only on its own site', async () => {
