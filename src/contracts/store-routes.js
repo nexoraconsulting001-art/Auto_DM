@@ -459,14 +459,16 @@ export const APP_ROUTES = Object.freeze({
   appMe: app('GET', '/api/store/app/me', 'app-api', 'app', { response: AppMe }),
   /** The Phase 4 erasure flow (src/modules/consent/erasure.js), exactly as POST /api/store/data-requests runs it. */
   appAccountDelete: app('POST', '/api/store/app/account/delete', 'app-api', 'shopper', { body: AppDeleteBody, response: AppDeletion }),
-  appHome: app('GET', '/api/store/app/home', 'app-api', 'app', { response: AppHome }),
-  appCatalog: app('GET', '/api/store/app/catalog', 'app-api', 'app', { query: AppCatalogQuery, response: pageOf(AppProductCard) }),
-  appProduct: app('GET', '/api/store/app/products/:slug', 'app-api', 'app', { response: AppProduct }),
-  appCategories: app('GET', '/api/store/app/categories', 'app-api', 'app', { response: z.object({ items: z.array(AppCategoryCard) }) }),
+  /** Browsing (home, catalog, product, categories, a category, reels, landing) needs no session (PRD 10.7): read-only, today's
+   * live catalog of the host's business only. The gate's business, app and minimum-version checks still apply. */
+  appHome: app('GET', '/api/store/app/home', 'app-api', 'none', { response: AppHome }),
+  appCatalog: app('GET', '/api/store/app/catalog', 'app-api', 'none', { query: AppCatalogQuery, response: pageOf(AppProductCard) }),
+  appProduct: app('GET', '/api/store/app/products/:slug', 'app-api', 'none', { response: AppProduct }),
+  appCategories: app('GET', '/api/store/app/categories', 'app-api', 'none', { response: z.object({ items: z.array(AppCategoryCard) }) }),
   /** Pinned reels first, then the set order, hidden windows left out: the query the /c/:slug and /reels pages use (P-65). */
-  appCategory: app('GET', '/api/store/app/categories/:slug', 'app-api', 'app', { query: AppPageQuery, response: AppCategory }),
-  appReels: app('GET', '/api/store/app/reels', 'app-api', 'app', { query: AppReelsQuery, response: AppReels }),
-  appLanding: app('GET', '/api/store/app/landing/:slug', 'app-api', 'app', { response: AppLanding }),
+  appCategory: app('GET', '/api/store/app/categories/:slug', 'app-api', 'none', { query: AppPageQuery, response: AppCategory }),
+  appReels: app('GET', '/api/store/app/reels', 'app-api', 'none', { query: AppReelsQuery, response: AppReels }),
+  appLanding: app('GET', '/api/store/app/landing/:slug', 'app-api', 'none', { response: AppLanding }),
   appOrders: app('GET', '/api/store/app/orders', 'app-api', 'shopper', { query: AppPageQuery, response: pageOf(AppOrderSummary) }),
   appOrder: app('GET', '/api/store/app/orders/:orderNumber', 'app-api', 'shopper', { response: AppOrder }),
   appOrderByToken: app('GET', '/api/store/app/order/:token', 'app-api', 'app', { response: AppOrderState }),
