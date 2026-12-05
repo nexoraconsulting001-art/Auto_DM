@@ -163,10 +163,10 @@ export function createAppBuilds(ctx, seams = {}) {
     }
   }
 
-  const fail = (id, { step = 'build', field = '', message = '' }) => db.tx((t) => markStatus(t, id, 'failed', {
+  const fail = async (id, { step = 'build', field = '', message = '' }) => ended(await db.tx((t) => markStatus(t, id, 'failed', {
     set: { failedStep: BUILD_STEPS.includes(step) ? step : 'build', failedField: field ?? '', failedMessage: message || 'The build stopped.' },
     ifAllowed: true,
-  }));
+  })));
 
   // ---- reading ----
 
@@ -303,23 +303,69 @@ export function createAppBuilds(ctx, seams = {}) {
 
   // ---- a native change: every brand ----
 
+  /**
+   * Each batch's builds in one statement: the counts the report shows, how many are still running, and when the last one ended.
+   * A build that ended never runs again (app_build moves only forward), so a later read can only find fewer running.
+   */
   async function batchCounts(ids) {
     if (!ids.length) return new Map();
     const rows = await platformDb().query(
       `SELECT batch_id, count(*)::int AS total, count(*) FILTER (WHERE status = 'built')::int AS built, count(*) FILTER (WHERE status = 'failed')::int AS failed,
-              count(*) FILTER (WHERE status = 'submitted')::int AS submitted
+              count(*) FILTER (WHERE status = 'submitted')::int AS submitted, count(*) FILTER (WHERE status IN ('queued', 'building'))::int AS running,
+              max(finished_at) AS last_finished_at
        FROM app_builds WHERE batch_id = ANY($1::bigint[]) GROUP BY batch_id`,
       [ids.map(Number)],
     );
-    return new Map(rows.map((r) => [Number(r.batch_id), { total: Number(r.total), built: Number(r.built), failed: Number(r.failed), submitted: Number(r.submitted) }]));
+    return new Map(rows.map((r) => [Number(r.batch_id), {
+      counts: { total: Number(r.total), built: Number(r.built), failed: Number(r.failed), submitted: Number(r.submitted) },
+      running: Number(r.running), lastFinishedAt: r.last_finished_at ?? null,
+    }]));
   }
 
-  function batchOut(b, counts) {
+  /** The same tally from build rows already read (one batch's report), so its status and its builds come from one read. */
+  function tallyOf(rows) {
+    const count = (status) => rows.filter((r) => r.status === status).length;
+    const ended = rows.map((r) => r.finished_at).filter(Boolean).map((v) => new Date(v)).sort((a, b) => a - b);
+    return {
+      counts: { total: rows.length, built: count('built'), failed: count('failed'), submitted: count('submitted') },
+      running: rows.filter((r) => RUNNING.includes(r.status)).length, lastFinishedAt: ended.at(-1) ?? null,
+    };
+  }
+
+  /**
+   * A batch is finished once it has builds and none is still running: the rule closeBatch and the poll write. The status is read
+   * from the builds the answer reports, so a report never shows every build ended and its batch still open in the moment between
+   * the last build's commit and the batch row's close (P-35, R21-P35).
+   */
+  function batchOut(b, tally) {
+    const { counts, running, lastFinishedAt } = tally ?? { counts: { total: 0, built: 0, failed: 0, submitted: 0 }, running: 0, lastFinishedAt: null };
+    const finished = b.status === 'finished' || (counts.total > 0 && running === 0);
     return {
       id: Number(b.id), reason: b.reason, tenantId: b.tenant_id === null || b.tenant_id === undefined ? null : Number(b.tenant_id), appVersion: b.app_version,
-      runtimeVersion: b.runtime_version, note: b.note ?? '', status: b.status, createdAt: iso(b.created_at), finishedAt: iso(b.finished_at),
-      counts: counts ?? { total: 0, built: 0, failed: 0, submitted: 0 },
+      runtimeVersion: b.runtime_version, note: b.note ?? '', status: finished ? 'finished' : 'open', createdAt: iso(b.created_at),
+      finishedAt: iso(b.finished_at ?? (finished ? lastFinishedAt : null)),
+      counts,
     };
+  }
+
+  /**
+   * Closes one batch when its last build has ended. Called after the commit that ended a build: each such commit runs it after its
+   * own, so whichever build ends last sees every other one ended. The poll's close stays for a process stopped in between.
+   */
+  async function closeBatch(batchId) {
+    if (batchId === null || batchId === undefined) return;
+    await platformDb().query(
+      `UPDATE app_build_batches b SET status = 'finished', finished_at = now()
+       WHERE b.id = $1 AND b.status = 'open' AND EXISTS (SELECT 1 FROM app_builds x WHERE x.batch_id = b.id)
+         AND NOT EXISTS (SELECT 1 FROM app_builds x WHERE x.batch_id = b.id AND x.status IN ('queued', 'building'))`,
+      [Number(batchId)],
+    );
+  }
+
+  /** After a build's move commits: one that ended (built or failed) may have been its batch's last. */
+  async function ended(row) {
+    if (row && (row.status === 'built' || row.status === 'failed')) await closeBatch(row.batch_id);
+    return row;
   }
 
   async function batchSummary(b) {
@@ -413,7 +459,7 @@ export function createAppBuilds(ctx, seams = {}) {
       'SELECT x.*, t.name AS tenant_name FROM app_builds x JOIN tenants t ON t.id = x.tenant_id WHERE x.batch_id = $1 ORDER BY x.tenant_id, x.platform, x.id',
       [Number(id)],
     );
-    return { ...(await batchSummary(b)), builds: rows.map((r) => ({ ...buildOut(r), tenantId: Number(r.tenant_id), tenantName: String(r.tenant_name ?? '') })) };
+    return { ...batchOut(b, tallyOf(rows)), builds: rows.map((r) => ({ ...buildOut(r), tenantId: Number(r.tenant_id), tenantName: String(r.tenant_name ?? '') })) };
   }
 
   // ---- running a build ----
@@ -460,10 +506,10 @@ export function createAppBuilds(ctx, seams = {}) {
     }
     if (result.status === 'built') {
       const artifactKey = await keepFile(build, result.artifact).catch(() => '');
-      await db.tx(async (t) => {
+      await ended(await db.tx(async (t) => {
         await markStatus(t, id, 'building', { set: { configHash }, ifAllowed: true });
-        await markStatus(t, id, 'built', { set: { artifactKey }, ifAllowed: true });
-      });
+        return markStatus(t, id, 'built', { set: { artifactKey }, ifAllowed: true });
+      }));
       await keepStoreImages(build, store);
       await submitBuilt(id);
       return { status: 'built' };
@@ -542,7 +588,7 @@ export function createAppBuilds(ctx, seams = {}) {
       } catch (err) {
         log.warn('app_builds.artifact_failed', { buildId: Number(build.id), kind: err?.kind ?? 'error' });
       }
-      await db.tx((t) => markStatus(t, build.id, 'built', { set: { fingerprint: remote.fingerprint ?? '', artifactKey }, ifAllowed: true }));
+      await ended(await db.tx((t) => markStatus(t, build.id, 'built', { set: { fingerprint: remote.fingerprint ?? '', artifactKey }, ifAllowed: true })));
       await submitBuilt(build.id);
     } else if (remote.status === 'failed') {
       await fail(build.id, { step: 'build', message: clip(remote.error?.message) || 'The build failed on the build service.' });
