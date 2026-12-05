@@ -247,8 +247,11 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
   // calls a job waiting that the engine could send).
   // run_at and refilled_at are written on the engine's clock, so the engine's now (config.complianceNow when set), not the
   // database's, says whether they are due.
-  const budgetSpent = (engineNow) => `(o.kind = 'private_reply' AND EXISTS (SELECT 1 FROM send_budgets b WHERE b.tenant_id = o.tenant_id AND b.channel = o.channel
-    AND b.account_id = COALESCE(o.ig_user_id, o.fb_page_id, o.wa_phone_number_id) AND b.budget = 'private_reply'
+  // The due jobs are counted per stream (business, channel, account, kind) and each stream's bucket is read once: all of a
+  // stream's jobs share one bucket, so the count is the same as weighing each job, without a bucket lookup per queued job
+  // (33-40 ms a count with 3,000 queued, on the database the product is waiting for: R12-C09-E2).
+  const budgetSpent = (engineNow) => `(q.kind = 'private_reply' AND EXISTS (SELECT 1 FROM send_budgets b WHERE b.tenant_id = q.tenant_id AND b.channel = q.channel
+    AND b.account_id = q.account_id AND b.budget = 'private_reply'
     AND b.tokens + GREATEST(EXTRACT(EPOCH FROM (${engineNow} - b.refilled_at)), 0) * ${(COMPLIANCE_LIMITS.privateRepliesPerHour - Math.floor(COMPLIANCE_LIMITS.privateRepliesPerHour / 60)) / 3600} < 1))`;
 
   async function pendingCount(tenantId) {
@@ -264,7 +267,11 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
     const deferred = clock ? `AND NOT (status = 'stored' AND COALESCE(lease_until > ${engineNow}, false))` : '';
     const [{ n }] = await rawDb.platform.query(
       `SELECT (SELECT count(*) FROM inbound_events WHERE status IN ('stored', 'processing') ${deferred} ${own})
-            + (SELECT count(*) FROM outbound_jobs o WHERE (status = 'sending' OR (status = 'queued' AND run_at <= ${engineNow} AND NOT ${budgetSpent(engineNow)})) ${own})
+            + (SELECT count(*) FROM outbound_jobs WHERE status = 'sending' ${own})
+            + (SELECT coalesce(sum(q.n), 0) FROM (
+                 SELECT tenant_id, channel, COALESCE(ig_user_id, fb_page_id, wa_phone_number_id) AS account_id, kind, count(*) AS n FROM outbound_jobs
+                 WHERE status = 'queued' AND run_at <= ${engineNow} ${own} GROUP BY 1, 2, 3, 4
+               ) q WHERE NOT ${budgetSpent(engineNow)})
             + (SELECT count(*) FROM jobs WHERE (status = 'running' OR (status = 'queued' AND run_at <= now())) ${tenantId ? 'AND (tenant_id = $1 OR tenant_id IS NULL)' : ''}) AS n`,
       params,
     );

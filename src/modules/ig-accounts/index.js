@@ -152,6 +152,15 @@ export function igAccountsRepo(db, { secrets }) {
       return row ? toAccount(row) : null;
     },
 
+    /**
+     * get() and the row's connection state from the same read, for the compliance gate: { account, status, tokenVersion,
+     * tokenUpdatedAt }, or null when this business has no such account (the gate read the row twice per send for these).
+     */
+    async forSending(igUserId) {
+      const [row] = await db.query('SELECT * FROM ig_accounts WHERE tenant_id = $1 AND ig_user_id = $2', [tenantId(), String(igUserId)]);
+      return row ? { account: toAccount(row), status: row.status, tokenVersion: row.token_version, tokenUpdatedAt: row.token_updated_at } : null;
+    },
+
     /** The account this business sends from: the one with the newest token, or null when none is connected. */
     async current() {
       const [row] = await db.query(

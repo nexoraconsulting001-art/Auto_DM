@@ -246,6 +246,17 @@ export function createGate({ db, repos, config, now, limits, channels }) {
     // A channel nobody registered has no account here, so nothing goes out on it.
     if (!META_CHANNELS.includes(action.channel)) return null;
     const facebook = action.channel === 'facebook';
+    const repo = facebook ? repos.fbPages : repos.igAccounts;
+    if (!known && repo?.forSending) {
+      // The account and its status from one read of its row (it was read twice per send). A read that fails is retried below
+      // the old way, where an unreadable account has no token and its status is read on its own.
+      const found = await sliceCached(`account-for-sending:${action.channel}:${action.accountId}`, () => repo.forSending(action.accountId)).catch((err) => {
+        reportError(err, { msg: 'compliance.account_unreadable', account: action.accountId });
+        return undefined;
+      });
+      if (found === null) return null; // not this business's account
+      if (found) return { ...found.account, status: found.status, tokenVersion: found.tokenVersion, tokenUpdatedAt: found.tokenUpdatedAt };
+    }
     let account = known ?? null;
     if (!account) {
       try {
@@ -264,41 +275,52 @@ export function createGate({ db, repos, config, now, limits, channels }) {
     return { ...(account ?? { token: '' }), status: row.status, tokenVersion: row.token_version, tokenUpdatedAt: row.token_updated_at };
   }
 
-  async function personState(channel, subject) {
-    if (!subject) return { optedOut: false, thread: null };
-    const [row] = await db.query(
-      `SELECT (SELECT 1 FROM opt_outs o WHERE o.tenant_id = $1 AND o.channel = $2 AND o.subject_hash = $3) IS NOT NULL AS opted_out,
-              t.last_user_message_at, t.automation_paused_until, t.pause_reason, t.id AS thread_id
-       FROM (SELECT 1) x LEFT JOIN inbox_threads t ON t.tenant_id = $1 AND t.channel = $2 AND t.subject_hash = $3`,
-      [tenantId(), channel, subject],
-    );
-    return {
-      optedOut: Boolean(row?.opted_out),
-      thread: row?.thread_id ? { id: row.thread_id, lastUserMessageAt: row.last_user_message_at, pausedUntil: row.automation_paused_until, pauseReason: row.pause_reason } : null,
-    };
-  }
+  const RATE_COLUMNS = ['messaging_paused_until', 'backoff_minutes', 'other_paused_until', 'usage_percent', 'usage_at', 'slow_mode_started_at', 'slow_mode_until', 'slow_mode_trigger', 'slow_mode_override_at', 'slow_mode_holds'];
+  const AUTOMATION_COLUMNS = ['state', 'ends_at', 'dry_run', 'public_reply_enabled', 'keywords', 'match_mode', 'created_at'];
+
+  const rateOf = (row) => ({
+    messagingPausedUntil: row.messaging_paused_until,
+    backoffMinutes: row.backoff_minutes,
+    otherPausedUntil: row.other_paused_until,
+    usagePercent: row.usage_percent,
+    usageAt: row.usage_at,
+    startedAt: row.slow_mode_started_at,
+    slowModeUntil: row.slow_mode_until,
+    slowModeTrigger: row.slow_mode_trigger,
+    overrideAt: row.slow_mode_override_at,
+    slowModeHolds: row.slow_mode_holds ?? {},
+  });
 
   async function rateState(channel, accountId) {
     const [row] = await db.query('SELECT * FROM account_rate_state WHERE tenant_id = $1 AND channel = $2 AND account_id = $3', [tenantId(), channel, accountId]);
-    if (!row) return null;
-    return {
-      messagingPausedUntil: row.messaging_paused_until,
-      backoffMinutes: row.backoff_minutes,
-      otherPausedUntil: row.other_paused_until,
-      usagePercent: row.usage_percent,
-      usageAt: row.usage_at,
-      startedAt: row.slow_mode_started_at,
-      slowModeUntil: row.slow_mode_until,
-      slowModeTrigger: row.slow_mode_trigger,
-      overrideAt: row.slow_mode_override_at,
-      slowModeHolds: row.slow_mode_holds ?? {},
-    };
+    return row ? rateOf(row) : null;
   }
 
-  async function automationState(id) {
-    if (!id) return null;
-    const [row] = await db.query('SELECT state, ends_at, dry_run, public_reply_enabled, keywords, match_mode, created_at FROM automations WHERE tenant_id = $1 AND id = $2', [tenantId(), id]);
-    return row ?? { state: 'missing' };
+  /**
+   * The person (opt-out and thread), the account's rate state and the automation, as they are now: one statement where it was
+   * three (each a transaction of its own, so three round trips and three business fences per send and per comment). Each part
+   * reads the same rows as on its own: an empty subject has no person, no automation id no automation, and an id with no row
+   * the 'missing' automation.
+   */
+  async function snapshot(channel, subject, accountId, automationId) {
+    const [row] = await db.query(
+      `SELECT ($3::text <> '' AND (SELECT 1 FROM opt_outs o WHERE o.tenant_id = $1 AND o.channel = $2 AND o.subject_hash = $3) IS NOT NULL) AS opted_out,
+              t.last_user_message_at, t.automation_paused_until, t.pause_reason, t.id AS thread_id,
+              r.account_id IS NOT NULL AS has_rate, ${RATE_COLUMNS.map((c) => `r.${c} AS r_${c}`).join(', ')},
+              a.id IS NOT NULL AS has_automation, ${AUTOMATION_COLUMNS.map((c) => `a.${c} AS a_${c}`).join(', ')}
+       FROM (SELECT 1) x
+       LEFT JOIN inbox_threads t ON $3::text <> '' AND t.tenant_id = $1 AND t.channel = $2 AND t.subject_hash = $3
+       LEFT JOIN account_rate_state r ON r.tenant_id = $1 AND r.channel = $2 AND r.account_id = $4
+       LEFT JOIN automations a ON a.tenant_id = $1 AND a.id = $5::integer`,
+      [tenantId(), channel, subject || '', accountId, automationId || null],
+    );
+    const part = (prefix, columns) => Object.fromEntries(columns.map((c) => [c, row[`${prefix}${c}`]]));
+    return {
+      optedOut: Boolean(row?.opted_out),
+      thread: row?.thread_id ? { id: row.thread_id, lastUserMessageAt: row.last_user_message_at, pausedUntil: row.automation_paused_until, pauseReason: row.pause_reason } : null,
+      rate: row?.has_rate ? rateOf(part('r_', RATE_COLUMNS)) : null,
+      automation: !automationId ? null : row?.has_automation ? part('a_', AUTOMATION_COLUMNS) : { state: 'missing' },
+    };
   }
 
   async function lastDmAt(channel, subject, automationId) {
@@ -341,12 +363,8 @@ export function createGate({ db, repos, config, now, limits, channels }) {
     const at = +now();
     const sw = await switches(action.channel);
     const breakerBlocks = sw.breaker.state !== 'closed';
-    const [account, person, rate, automation] = [
-      await findAccount(action, known),
-      await personState(action.channel, subject),
-      await rateState(action.channel, action.accountId),
-      await automationState(action.automationId),
-    ];
+    const account = await findAccount(action, known);
+    const { rate, automation, ...person } = await snapshot(action.channel, subject, action.accountId, action.automationId);
     const state = { ...sw, breakerBlocks, account, ...person, rate, automation, ownDomain: config.platformDomain ?? '' };
     const registered = channels?.get(action.channel);
     if (registered) {
