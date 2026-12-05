@@ -100,18 +100,22 @@ export function createRecheck({ db, repos, platform, config = {} }, reader) {
     return outcome;
   }
 
-  /** Takes up to `limit` due products, a fair share from each business, and holds them so no other worker takes them. */
+  /**
+   * Takes up to `limit` due products, a fair share from each business, and holds them so no other worker takes them.
+   * The limit is applied while locking, in turn order over everything due: a worker claiming at the same moment as another
+   * skips the rows the other holds and takes the next ones in turn. (Limiting before locking gave both the same first
+   * `limit`, and the second then skipped them all and took none: K-26 on Postgres, R20-K26.)
+   */
   async function claim(limit) {
     const rows = await db.platform.query(
       `WITH due AS (
          SELECT p.id, row_number() OVER (PARTITION BY p.tenant_id ORDER BY p.next_check_at, p.id) AS turn
          FROM products p JOIN tenants t ON t.id = p.tenant_id
          WHERE p.next_check_at <= now() AND t.status NOT IN ('closed', 'killed', 'suspended')
-       ), picked AS (
-         SELECT id FROM due ORDER BY turn, id LIMIT $1
        )
        UPDATE products p SET next_check_at = now() + make_interval(mins => $2)
-       WHERE p.id IN (SELECT q.id FROM products q WHERE q.id IN (SELECT id FROM picked) AND q.next_check_at <= now() FOR UPDATE SKIP LOCKED)
+       WHERE p.id IN (SELECT q.id FROM products q JOIN due d ON d.id = q.id WHERE q.next_check_at <= now()
+                      ORDER BY d.turn, q.id LIMIT $1 FOR UPDATE OF q SKIP LOCKED)
        RETURNING p.id, p.tenant_id`,
       [limit, CLAIM_MINUTES],
     );
