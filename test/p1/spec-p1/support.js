@@ -299,7 +299,16 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
       await tick({ only });
       const idleBy = Math.min(end, Date.now() + roundMs);
       let idle = false;
-      while (Date.now() < idleBy && !(idle = !(await pendingCount(tenantId)))) await pause(15);
+      // The poll shares the database with the product (one connection on the built-in database), and with thousands of queued
+      // jobs one count takes tens of milliseconds: it waits at least three times as long as the count took, so it never holds
+      // more than a quarter of the database's time and never slows the work it is waiting for (R12-C09-E2). A cheap count
+      // still polls every 15 ms.
+      for (;;) {
+        if (Date.now() >= idleBy) break;
+        const asked = Date.now();
+        if ((idle = !(await pendingCount(tenantId)))) break;
+        await pause(Math.max(15, 3 * (Date.now() - asked)));
+      }
       await pause(10);
       const now = await signature(tenantId);
       same = now === last ? same + 1 : 0;
@@ -405,8 +414,11 @@ export const tokenOfCall = (call) => call.headers?.authorization?.replace(/^Bear
 
 // ---- a business in that world ----
 
-/** Sets up a business with Instagram connected and every release gate passed, unless told otherwise. */
-export async function addShop(world, { plan = 't3', slug, igUserId = numericId(17_841_400_000_000_000n), name, scopes = [...DEFAULT_SCOPES], appRole = true, gates = true, subscribe = true, igConnected = true } = {}) {
+/**
+ * Sets up a business with Instagram connected and every release gate passed, unless told otherwise. `impressions` is the
+ * account's daily impressions at Meta (the simulator's default is 1): its Business Use Case read budget is 4,800 x impressions.
+ */
+export async function addShop(world, { plan = 't3', slug, igUserId = numericId(17_841_400_000_000_000n), name, scopes = [...DEFAULT_SCOPES], appRole = true, gates = true, subscribe = true, igConnected = true, impressions } = {}) {
   const n = unique();
   const business = await addBusiness(world, { slug: slug ?? `shop-${n}`, name: name ?? `Shop ${n}`, plan });
   const tenantId = business.tenant.id;
@@ -422,7 +434,7 @@ export async function addShop(world, { plan = 't3', slug, igUserId = numericId(1
 
   let igToken = null;
   if (igConnected) {
-    ({ token: igToken } = await world.meta.post('/accounts', { igUserId, username: `${business.slug}_ig`, subscribedFields: subscribe ? ALL_FIELDS : [], appRole, scopes }));
+    ({ token: igToken } = await world.meta.post('/accounts', { igUserId, username: `${business.slug}_ig`, subscribedFields: subscribe ? ALL_FIELDS : [], appRole, scopes, ...(impressions === undefined ? {} : { impressions }) }));
     await world.platform.tenants.linkIgAccount(tenantId, igUserId, `${business.slug}_ig`);
     await business.repos.igAccounts.setToken(igUserId, igToken);
     await world.rawDb.platform.query(

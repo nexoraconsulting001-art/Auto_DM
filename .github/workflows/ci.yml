@@ -4,6 +4,13 @@ on:
   push:
     branches: ['bhava/**', main]
   pull_request:
+  # A quick targeted run on a branch: Actions > CI > Run workflow, with test files or folders. Pushes are unchanged.
+  workflow_dispatch:
+    inputs:
+      files:
+        description: 'Test files or folders to run, separated by spaces (for example: test/p6/spec-p6 test/p1/spec-p1/budgets.test.js e2e/p1)'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -14,8 +21,13 @@ permissions:
 # The heavy test jobs run as shards: tools/ci-shard.mjs splits the test files of `npm run test:ci` (and Playwright's
 # files) into whole-file shards, every file in exactly one. The first job checks that split and hands each job its
 # list of shards, so a shard can never be left out of a matrix. Each shard runs test:ci's own node flags on its files.
+#
+# A manual run (workflow_dispatch) passes its `files` input as CI_FILES: the plan still checks the whole split, then the
+# test jobs run only the chosen files, on the same three setups. A job with none of them is skipped; the image build is
+# not part of a targeted run. tools/ci-shard.mjs reads CI_FILES; the input never reaches a shell command.
 env:
   SERVER_INSTALL: npm ci --workspace @bhava/console --workspace @bhava/api-client --include-workspace-root
+  CI_FILES: ${{ github.event_name == 'workflow_dispatch' && inputs.files || '' }}
 
 jobs:
   shards:
@@ -36,6 +48,7 @@ jobs:
   test:
     name: Tests (built-in database) [${{ matrix.shard }}/${{ matrix.of }}]
     needs: shards
+    if: needs.shards.outputs.node != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -69,6 +82,7 @@ jobs:
   postgres:
     name: ${{ matrix.suite == 'e2e' && 'Browser tests (real Postgres)' || 'Tests (real Postgres)' }} [${{ matrix.shard }}/${{ matrix.of }}]
     needs: shards
+    if: needs.shards.outputs.postgres != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -130,6 +144,7 @@ jobs:
   production-profile:
     name: All tests on production drivers [${{ matrix.shard }}/${{ matrix.of }}]
     needs: shards
+    if: needs.shards.outputs.node != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -199,6 +214,7 @@ jobs:
 
   docker:
     name: Docker image builds
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

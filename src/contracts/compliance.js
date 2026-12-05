@@ -70,7 +70,8 @@ export const SLOW_MODE_TRIGGERS = Object.freeze(['reach_drop', 'buc_80002', 'ins
 
 /**
  * Calls to Meta that aren't messages, highest priority first (PRD 4.3). callAllowed() decides whether one may run. `person` is the
- * name or username of someone who wrote ({first_name} in a DM, the inbox): it spends the same Business Use Case budget as any read.
+ * name or username of someone who wrote ({first_name} in a DM, the inbox): it spends the same Business Use Case budget as any read,
+ * and as the lowest-priority read it stops at 75% usage, with insights (the DM goes without the name).
  */
 export const CALL_CLASSES = Object.freeze(['token_refresh', 'subscribed_apps', 'comment_timestamp', 'public_reply', 'story_insights', 'insights', 'media_list', 'person']);
 

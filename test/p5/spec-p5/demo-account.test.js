@@ -117,9 +117,10 @@ test('P-26: Delete my account needs a fresh re-auth and "DELETE", is audited, te
   const ops = await world.sql(`SELECT * FROM alerts WHERE created_at >= now() - interval '5 minutes' AND audience <> 'owner' AND (kind ~* 'delet' OR message ~* 'delet')`);
   assert.ok(ops.length >= 1, 'Ops were not told about the deletion request');
   assert.ok(!logs.text().includes(local10(ownerPhone(shop))), 'The phone number is in the logs');
-  // The owner is told too, on the security channels, and a second request opens no second one.
+  // The owner is told too, on the security channels, and a second request opens no second one. The first request ended every
+  // session of the person at once (by design, decision R14-E), so asking again with the same session is not signed in.
   const again = noCrash(await s.send('POST', '/auth/delete-account', { confirm: 'DELETE' }), 'Asking twice');
-  assert.ok([202, 409].includes(again.status));
+  assert.equal(again.status, 401, `Asking again with the session the request ended: ${again.status} ${again.text.slice(0, 200)}`);
   assert.equal((await world.sql(`SELECT count(*)::int AS n FROM account_deletion_requests WHERE person_id = $1 AND status = 'requested'`, [row.person_id]))[0].n, 1);
   const notice = await world.waitFor(async () => (await shop.sql(`SELECT * FROM notification_events WHERE tenant_id = $1 AND kind = 'account.deletion_requested'`, [shop.tenantId]))[0], 10_000);
   assert.ok(notice, 'The owner was not notified of the deletion request');

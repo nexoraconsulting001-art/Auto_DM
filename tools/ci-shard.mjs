@@ -8,10 +8,19 @@
  *   node tools/ci-shard.mjs plan                    the coverage guard: checks every split, prints the counts and, in
  *                                                   GitHub Actions, writes the matrices the sharded jobs run
  *
+ * CI_FILES (ci.yml's `files` input of a manual run, workflow_dispatch): test files or folders, separated by spaces or
+ * commas, for a quick targeted run on a branch. `plan` still checks the whole split, then writes matrices for the chosen
+ * files only (as many shards as files, up to SHARDS); `files` and `run` split the chosen files the same way. A path that
+ * names no file of a suite fails the plan. Unset or empty (every push) is the whole suite, exactly as before.
+ *
  * Suites
- *   node  node:test files, from the glob at the end of `npm run test:ci`. A shard runs exactly that command's node
- *         flags (net-guard, --test-force-exit, --test-concurrency, the spec and ci-annotate reporters) on its files,
- *         plus tools/ci-timing.mjs, which only prints each file's time so the split can be balanced.
+ *   node  node:test files, from the glob at the end of `npm run test:ci`, less the nodeapps files. A shard runs exactly
+ *         that command's node flags (net-guard, --test-force-exit, --test-concurrency, the spec and ci-annotate
+ *         reporters) on its files, plus tools/ci-timing.mjs, which only prints each file's time so the split can be
+ *         balanced.
+ *   nodeapps  the node:test files of the same glob that import the owner app's sources, which import the app packages
+ *         (@bhava/app-core). ci.yml installs no app packages, so apps.yml's app-tests job (full install) runs them,
+ *         as one shard (`run nodeapps 1/1`) with the same flags. node + nodeapps is exactly test:ci's glob (plan checks).
  *   e2e   Playwright files, as playwright.config.mjs finds them (testDir e2e, *.spec.js or *.test.js), run the way the
  *         gate runs them, with net-guard in NODE_OPTIONS.
  *   app   jest files of the apps and packages (`npm run test:apps`). Not sharded: apps.yml runs them in one job of a
@@ -55,10 +64,31 @@ export function testCiCommand() {
 }
 
 /** The node:test files of test:ci's glob ("test/**\/*.test.js": every *.test.js anywhere under test/). */
-function nodeFiles() {
+function globFiles() {
   const { glob } = testCiCommand();
   const [, dir, suffix] = /^(.*)\/\*\*\/\*(.*)$/.exec(glob);
   return walk(dir).filter((f) => f.endsWith(suffix)).sort(byName);
+}
+
+/**
+ * test:ci's files that need the app packages: they import apps/owner sources, which import @bhava/app-core. They run in
+ * apps.yml's app-tests job (suite nodeapps); the server's shards leave them out. A file listed here that is not in the glob
+ * fails the plan, so the list cannot go stale unseen.
+ */
+export const APP_PACKAGE_FILES = Object.freeze([
+  'test/p5/app-automation/areas.test.js',
+  'test/p5/app-insights-catalog/app-rules.test.js',
+]);
+
+/** The server's node:test files: the glob less APP_PACKAGE_FILES. */
+function nodeFiles() {
+  return globFiles().filter((f) => !APP_PACKAGE_FILES.includes(f));
+}
+
+/** The node:test files apps.yml runs: APP_PACKAGE_FILES that are in the glob. */
+function nodeAppFiles() {
+  const all = globFiles();
+  return APP_PACKAGE_FILES.filter((f) => all.includes(f)).sort(byName);
 }
 
 /** Playwright's files: testDir and testMatch from playwright.config.mjs. */
@@ -76,7 +106,7 @@ async function appFiles() {
   return appTestFiles(root);
 }
 
-const SUITES = { node: nodeFiles, e2e: e2eFiles };
+const SUITES = { node: nodeFiles, nodeapps: nodeAppFiles, e2e: e2eFiles };
 
 function readTimings() {
   try {
@@ -126,6 +156,26 @@ function suiteFiles(suite) {
   return SUITES[suite]();
 }
 
+/** CI_FILES as a list of repository paths ('' = none): spaces or commas between them, ./ and a trailing / dropped. */
+export function chosenPaths(text = process.env.CI_FILES ?? '') {
+  return String(text).split(/[\s,]+/).filter(Boolean).map((p) => p.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, ''));
+}
+
+/** A path CI_FILES may hold: letters, digits, . _ - and /, under test/ or e2e/, never a .. step. */
+const SAFE_PATH = /^(test|e2e)(\/[\w.-]+)*$/;
+const under = (file, p) => file === p || file.startsWith(`${p}/`);
+
+/** The files of a suite a run works on: those CI_FILES names (a file, or every file under a folder), else all of them. */
+function chosenFiles(suite) {
+  const files = suiteFiles(suite);
+  const paths = chosenPaths().filter((p) => SAFE_PATH.test(p) && !p.split('/').includes('..'));
+  if (!chosenPaths().length) return files;
+  return files.filter((f) => paths.some((p) => under(f, p)));
+}
+
+/** Shards of a suite for this run: SHARDS, or for a targeted run one per chosen file up to SHARDS (0 when none is chosen). */
+const shardCount = (suite) => (chosenPaths().length ? Math.min(SHARDS[suite], chosenFiles(suite).length) : SHARDS[suite]);
+
 /** A Playwright filter that matches this file and no other (Playwright reads its arguments as regular expressions). */
 const e2eFilter = (file) => `${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
 
@@ -138,13 +188,6 @@ async function plan() {
     counts[suite] = files.length;
     if (!files.length) problems.push(`${suite}: no test files found`);
     if (new Set(files).size !== files.length) problems.push(`${suite}: a file is listed twice`);
-    // Node's own glob, when this Node has it, must find the same files test:ci would run.
-    if (suite === 'node' && typeof fs.globSync === 'function') {
-      const own = fs.globSync(testCiCommand().glob, { cwd: root }).map((f) => f.split(path.sep).join('/')).sort(byName);
-      const missing = own.filter((f) => !files.includes(f));
-      const extra = files.filter((f) => !own.includes(f));
-      if (missing.length || extra.length) problems.push(`node: this tool and Node's glob disagree: missing ${missing.join(', ') || 'none'}; extra ${extra.join(', ') || 'none'}`);
-    }
     const shards = split(files, n);
     const seen = new Map();
     for (const [i, shard] of shards.entries()) for (const f of shard.files) seen.set(f, [...(seen.get(f) ?? []), i + 1]);
@@ -166,15 +209,49 @@ async function plan() {
     console.log(`${suite}: ${files.length} files in ${n} shards (${total} assigned); files per shard ${shards.map((s) => s.files.length).join(' ')}`);
     for (const [i, s] of shards.entries()) console.log(`  shard ${i + 1}/${n}: ${s.files.length} files, weight ${Math.round(s.load)}`);
   }
+  // The node files of apps.yml: every listed file is in test:ci's glob and in no server shard.
+  const appNode = nodeAppFiles();
+  counts.nodeapps = appNode.length;
+  for (const f of APP_PACKAGE_FILES) if (!appNode.includes(f)) problems.push(`nodeapps: ${f} is listed in APP_PACKAGE_FILES but is not a test:ci file`);
+  const server = suiteFiles('node');
+  for (const f of appNode) if (server.includes(f)) problems.push(`nodeapps: ${f} is also in a server shard`);
+  console.log(`nodeapps (node:test files needing the app packages, run by apps.yml app-tests): ${appNode.length} files`);
+  // node + nodeapps must be test:ci's glob, and match Node's own glob when this Node has it.
+  const together = [...server, ...appNode].sort(byName);
+  const glob = globFiles();
+  if (together.length !== glob.length || together.some((f, i) => f !== glob[i])) problems.push('node: the server shards and nodeapps together are not the files of test:ci');
+  if (typeof fs.globSync === 'function') {
+    const own = fs.globSync(testCiCommand().glob, { cwd: root }).map((f) => f.split(path.sep).join('/')).sort(byName);
+    const missing = own.filter((f) => !together.includes(f));
+    const extra = together.filter((f) => !own.includes(f));
+    if (missing.length || extra.length) problems.push(`node: this tool and Node's glob disagree: missing ${missing.join(', ') || 'none'}; extra ${extra.join(', ') || 'none'}`);
+  }
   counts.app = (await appFiles()).length;
   console.log(`app (jest, run whole by apps.yml and brand-apps.yml, not sharded): ${counts.app} files`);
-  console.log(`Total test files: ${counts.node + counts.e2e + counts.app} (node ${counts.node}, e2e ${counts.e2e}, app ${counts.app})`);
+  console.log(`Total test files: ${counts.node + counts.nodeapps + counts.e2e + counts.app} (node ${counts.node}, nodeapps ${counts.nodeapps}, e2e ${counts.e2e}, app ${counts.app})`);
   if (!counts.app) problems.push('app: no jest files found');
+
+  // A targeted run (CI_FILES): every path must be safe and name at least one file the sharded jobs run.
+  const paths = chosenPaths();
+  if (paths.length) {
+    const sharded = Object.keys(SHARDS).flatMap((suite) => suiteFiles(suite));
+    for (const p of paths) {
+      if (!SAFE_PATH.test(p) || p.split('/').includes('..')) problems.push(`files: "${p}" is not a test file or folder under test/ or e2e/`);
+      else if (!sharded.some((f) => under(f, p))) {
+        const elsewhere = appNode.some((f) => under(f, p)) ? ' (it needs the app packages: apps.yml runs it)' : '';
+        problems.push(`files: "${p}" names no test file this workflow runs${elsewhere}`);
+      }
+    }
+    for (const suite of Object.keys(SHARDS)) {
+      console.log(`Targeted run, ${suite}: ${chosenFiles(suite).length} file(s) in ${shardCount(suite)} shard(s)`);
+      for (const f of chosenFiles(suite)) console.log(`  ${f}`);
+    }
+  }
 
   const matrix = (suite, n) => Array.from({ length: n }, (_, i) => ({ suite, shard: i + 1, of: n }));
   const outputs = {
-    node: matrix('node', SHARDS.node),
-    postgres: [...matrix('node', SHARDS.node), ...matrix('e2e', SHARDS.e2e)],
+    node: matrix('node', shardCount('node')),
+    postgres: [...matrix('node', shardCount('node')), ...matrix('e2e', shardCount('e2e'))],
   };
   if (process.env.GITHUB_OUTPUT) {
     fs.appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(outputs).map(([k, v]) => `${k}=${JSON.stringify(v)}\n`).join(''));
@@ -280,11 +357,11 @@ export async function runNode(files) {
 }
 
 async function run(suite, k, n) {
-  const files = split(suiteFiles(suite), n)[k - 1].files;
+  const files = split(chosenFiles(suite), n)[k - 1].files;
   console.log(`ci-shard: ${suite} shard ${k}/${n}: ${files.length} files`);
   for (const f of files) console.log(`  ${f}`);
   if (!files.length) throw new Error('This shard has no files');
-  if (suite === 'node') return runNode(files);
+  if (suite === 'node' || suite === 'nodeapps') return runNode(files);
   // As tools/gate.mjs runs Playwright: the config's settings, net-guard for the app servers the tests start.
   const guard = pathToFileURL(path.join(root, 'tools', 'net-guard.mjs')).href;
   const env = { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${guard}`.trim() };
@@ -305,7 +382,7 @@ async function main(argv) {
   if (command === 'files' || command === 'run') {
     const { k, n } = parseShard(shard);
     if (command === 'run') return await run(suite, k, n);
-    for (const f of split(suiteFiles(suite), n)[k - 1].files) console.log(f);
+    for (const f of split(chosenFiles(suite), n)[k - 1].files) console.log(f);
     return 0;
   }
   if (command === 'plan') {
