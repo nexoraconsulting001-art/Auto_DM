@@ -66,6 +66,17 @@
   font-size: var(--text-meta);
   line-height: 18px;
 }
+/* An invitation code, shown once: a 43-character word with no break, wider than a phone in any monospace font, so it
+   breaks anywhere. Unbroken, it made the whole page scroll sideways, and a phone's browser then lays out everything
+   fixed (the tab bar, a sheet and its Save button) against a viewport larger than the screen (R19-UI-1). */
+.acct-code {
+  display: block;
+  margin-top: var(--space-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
 
 /* ---- Rows: people, devices, businesses, notifications ---- */
 .acct-rows {

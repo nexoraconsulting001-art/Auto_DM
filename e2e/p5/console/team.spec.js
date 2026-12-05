@@ -94,6 +94,8 @@ test('a change to the team asks for a fresh WhatsApp code first, and closing tha
   const waiting = panel(page, 'Waiting to join');
   await expect(waiting.getByText('Phone number')).toBeVisible();
   await expect(waiting.getByText('Orders, Inbox')).toBeVisible();
+  // The long code fits the phone: a page that scrolls sideways moves everything fixed off where the screen shows it (R19-UI-1).
+  await expectHealthy(page);
   const [row] = await world.query('SELECT role, permissions FROM team_invites WHERE tenant_id = $1', [tenant.id]);
   expect(row).toEqual({ role: 'staff', permissions: ['orders', 'inbox'] });
 
