@@ -196,8 +196,9 @@ test('K-46: a window that ends before it starts, or is not a time, is refused; a
   const r = await reels(shop, ['A', 'E']);
   const sale = await categoryWith(shop, 'Sale', [r.A, r.E]);
   const outsider = await shop.page();
+  const sameMoment = iso(HOUR); // one clock read: two reads can straddle a millisecond and make a real 1 ms window
   for (const body of [
-    { pageId: r.E.id, startsAt: iso(HOUR), endsAt: iso(-HOUR) }, { pageId: r.E.id, startsAt: iso(HOUR), endsAt: iso(HOUR) }, { pageId: r.E.id, startsAt: 'tomorrow', endsAt: null },
+    { pageId: r.E.id, startsAt: iso(HOUR), endsAt: iso(-HOUR) }, { pageId: r.E.id, startsAt: sameMoment, endsAt: sameMoment }, { pageId: r.E.id, startsAt: 'tomorrow', endsAt: null },
     { pageId: r.E.id, startsAt: '2026-13-45T99:00:00Z', endsAt: null }, { pageId: r.E.id }, { pageId: outsider.id, startsAt: iso(-HOUR), endsAt: iso(HOUR) }, { pageId: r.E.id, startsAt: '10:00', endsAt: '18:00' },
   ]) {
     const res = await shop.send('PUT', `/categories/${sale.id}/reels/schedule`, body);
