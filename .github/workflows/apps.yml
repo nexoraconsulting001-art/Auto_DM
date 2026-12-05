@@ -48,6 +48,11 @@ jobs:
         run: test "$(find . -path '*/node_modules/react/package.json' -not -path './node_modules/react/package.json' | wc -l)" = 0
       - name: Tests of the apps and their packages (jest)
         run: npm run test:apps -- --ci
+      # node:test files of test:ci that import the owner app's sources (and so @bhava/app-core). ci.yml's server install has
+      # no app packages, so they run here with test:ci's own flags; tools/ci-shard.mjs leaves them out of the server shards,
+      # and its plan checks that the two lists together are every test:ci file.
+      - name: Server tests that use the owner app's sources (node:test, suite nodeapps)
+        run: npm run test:shard -- nodeapps 1/1
       - name: Every seller route and console page has an app screen, with no web-only flag (P-14, P-15, P-16)
         run: npm run parity
       - name: No business is named in the apps (P-03)
