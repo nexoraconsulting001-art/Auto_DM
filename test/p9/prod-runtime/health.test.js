@@ -162,6 +162,66 @@ test('SIGTERM on the web server: no new request starts, the one in flight finish
   assert.ok(!JSON.stringify(logs).includes('finished'));
 });
 
+test('SIGTERM on the web server: a load balancer that keeps polling /readyz on a keep-alive connection does not hold the drain open', async (t) => {
+  // R21-DRAIN-1: the R-06 balancer polls /readyz every 200 ms on a pooled keep-alive connection once a server answered 503.
+  // A probe in flight when the listener closed kept its connection, and each later probe reused it, so the connection was
+  // never idle when closeIdleConnections ran and server.close() never finished: the drain hit its deadline and exited 1.
+  const health = createHealth({ config: { shutdownSeconds: 3 } });
+  let releaseProbe;
+  let probeGate = new Promise((resolve) => (releaseProbe = resolve));
+  let probesHeld = 0;
+  const app = express();
+  app.use(health.middleware());
+  app.get('/readyz', async (_req, res) => {
+    probesHeld += 1;
+    await probeGate;
+    const r = await health.ready();
+    res.status(r.ok ? 200 : 503).json(r);
+  });
+  const server = app.listen(0);
+  t.after(() => server.closeAllConnections?.());
+  const { port } = server.address();
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+
+  let polling = true;
+  const answers = [];
+  const poller = (async () => {
+    while (polling) {
+      try {
+        answers.push((await request(port, '/readyz', agent)).status);
+      } catch (err) {
+        answers.push(err.code || 'error');
+      }
+      await pause(20);
+    }
+  })();
+  t.after(async () => {
+    polling = false;
+    releaseProbe();
+    await poller;
+  });
+  // A probe is in flight on the keep-alive connection when the drain starts.
+  await waitFor(() => probesHeld === 1);
+
+  health.onDrain('http', () => drainHttp(server, health));
+  const exits = [];
+  const steps = [];
+  const stop = drainOnSignals(health, { exit: (code) => exits.push(code), proc: { once: () => {} }, log: { info: (msg, data) => steps.push([msg, data]), warn: (msg, data) => steps.push([msg, data]) }, name: 'server' });
+  const at = Date.now();
+  const stopping = stop('SIGTERM');
+  await pause(50);
+  probeGate = Promise.resolve();
+  releaseProbe();
+  await stopping;
+  const ms = Date.now() - at;
+  assert.deepEqual(exits, [0], `the drain finished cleanly: ${JSON.stringify(steps)}`);
+  assert.ok(ms < 2000, `the drain ended in ${ms} ms, well inside its 3 s deadline`);
+  // The server can be done before the poller has read the answer it sent.
+  await waitFor(() => answers.length > 0);
+  assert.equal(answers[0], 503, 'the probe in flight answered, not ready');
+});
+
 test('SIGTERM on the worker: the job in progress finishes once; at the deadline held jobs are released by the queue’s rule and none runs twice', async (t) => {
   keepAlive(t);
   const db = await openTestDb();
