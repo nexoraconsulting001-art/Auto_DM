@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NoTenantError } from '../../../src/tenancy.js';
+import { NoTenantError, withTenant } from '../../../src/tenancy.js';
 import { bindTenant } from '../../../src/repos/index.js';
 import { setup } from '../../helpers.js';
 
@@ -111,4 +111,38 @@ test('entitlements need a current business', async () => {
   await assert.rejects(() => platform.entitlements.can('analytics'), NoTenantError);
   await assert.rejects(() => platform.entitlements.limit('analytics'), NoTenantError);
   await assert.rejects(() => platform.entitlements.setOverride('analytics'), NoTenantError);
+});
+
+test('a feature an app brings: on with the app, and a business\'s own row switching it off wins in the check and in the list alike (S-91, R22)', async () => {
+  const { db, platform } = await setup();
+  const tenant = await platform.tenants.create({ slug: 'biz-app-brings', name: 'App brings', plan: 't1' });
+  const e = bindTenant(platform, tenant).entitlements;
+  const listed = async (feature) => (await withTenant(tenant, () => e.all())).features[feature];
+  assert.equal(await e.can('loyalty'), false, 't1 has no loyalty of its own');
+  assert.equal(await listed('loyalty'), undefined);
+
+  await e.setOverride('app.ios');
+  assert.equal(await e.can('loyalty'), true, 'the iOS app brings loyalty');
+  assert.equal(await e.limit('loyalty'), Infinity);
+  assert.deepEqual(await listed('loyalty'), { on: true, limit: null });
+  assert.equal(await withTenant(tenant, () => db.requestTx(() => e.canHeld('loyalty'))), true, 'canHeld answers as can');
+  assert.equal(await withTenant(tenant, () => db.requestTx(() => e.canHeld('store.checkout'))), false);
+
+  await e.setOverride('loyalty', { enabled: false });
+  assert.equal(await e.can('loyalty'), false, 'the business\'s own row switching it off wins over the app');
+  assert.equal(await e.limit('loyalty'), 0);
+  assert.deepEqual(await listed('loyalty'), { on: false, limit: null }, 'and the feature list says the same as the check');
+
+  await e.setOverride('loyalty', { enabled: true, limit: 3 });
+  assert.equal(await e.limit('loyalty'), 3);
+  assert.deepEqual(await listed('loyalty'), { on: true, limit: 3 }, 'its own limit, not the app\'s');
+
+  await e.clearOverride('loyalty');
+  await e.clearOverride('app.ios');
+  assert.equal(await e.can('loyalty'), false);
+  assert.equal(await listed('loyalty'), undefined);
+  await e.setOverride('app.ios', { enabled: false });
+  assert.equal(await e.can('loyalty'), false, 'an app switched off brings nothing');
+  assert.equal(await listed('loyalty'), undefined);
+  await db.close();
 });

@@ -203,7 +203,9 @@ export const PARTS = [
     ],
     tests: [
       'test/p5/accounts/sign-in.test.js',
+      'test/p5/accounts/sign-in-rules.test.js',
       'test/p5/accounts/browser.test.js',
+      'test/p5/accounts/google-web-state.test.js',
       'test/p5/console-accounts/signin.test.js',
       'test/p5/contract/sign-in-adapters.test.js',
       'test/p4/spec-p4/signin.test.js',
@@ -224,6 +226,9 @@ export const PARTS = [
     mutate: ['src/modules/team/index.js', 'src/modules/team/invites.js', 'src/modules/accounts/people.js'],
     tests: [
       'test/p5/accounts/team.test.js',
+      'test/p5/accounts/people.test.js',
+      'test/p5/accounts/team-rules.test.js',
+      'test/p5/accounts/invite-rules.test.js',
       'test/p5/accounts/invite-accept.test.js',
       'test/p5/accounts/roles.test.js',
       'test/p5/spec-p5/roles.test.js',
