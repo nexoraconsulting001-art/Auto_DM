@@ -1233,12 +1233,15 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
   }
 
   /**
-   * Asks a worker to take a turn. With no delay this is a fresh row every time, because a key would merge this poke with one that has
-   * already run, and an event stored just after it would then wait for the next. A delayed wake-up is keyed by the second it is due.
+   * Asks a worker to take a turn. With no delay this is never keyed, because a key would merge this poke with one that has already
+   * run, and an event stored just after it would then wait for the next. It is not added while a turn is waiting that no worker has
+   * taken yet (unlessWaiting): that turn starts after this poke, so it sees what was stored before it, and a second one would only
+   * look again at nothing (each DM's own echo webhook poked a turn of its own: ~10 empty turns a minute in C-09, R20-C09). A turn
+   * already running may have read past it, so it doesn't count. A delayed wake-up is keyed by the second it is due.
    */
   async function enqueueTurn(delayMs = 0) {
     if (!platform?.queue) return;
-    const options = { retryInFlight: true, maxAttempts: 1, ...(delayMs ? { delayMs, dedupeKey: `wake:${Math.floor((+now() + delayMs) / 1000)}` } : {}) };
+    const options = { retryInFlight: true, maxAttempts: 1, ...(delayMs ? { delayMs, dedupeKey: `wake:${Math.floor((+now() + delayMs) / 1000)}` } : { unlessWaiting: true }) };
     await platform.queue.enqueue(DRAIN_QUEUE, {}, options);
   }
 

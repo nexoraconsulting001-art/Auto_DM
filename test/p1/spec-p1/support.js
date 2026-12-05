@@ -149,17 +149,29 @@ export function failingDb(db, pattern, state) {
  * advance(ms). For a simulation of hours, where travel() (a rewrite of every stored time, ~33 tables) once a simulated minute
  * costs more than the run may take, and where the real seconds each step takes must not count as engine time. Whatever reads
  * the database's now() or Date.now() directly keeps real time, so a world with this clock is for tests that drive the send engine.
+ * Meta (the simulator) runs on the same clock: it is frozen at the engine's start and moves only with advance(), which is
+ * awaited. Meta's own rules are timed on its clock (750 private replies per rolling hour, the read budget's day, the 7-day
+ * reply window); on real time they would see hours of the engine's sends inside the few real minutes the run takes, and
+ * refuse the 751st (R20-C09-3).
  */
-function manualClock() {
+function manualClock(meta) {
   let at = Date.now();
-  return { now: () => at, advance(ms) { at += ms; } };
+  return {
+    now: () => at,
+    start: () => meta.post('/clock', { now: at, freeze: true }),
+    async advance(ms) {
+      at += ms;
+      await meta.post('/clock', { advanceMs: ms });
+    },
+  };
 }
 
 export async function openWorld({ overrides = {}, worker = true, proxy = false, wrapDb, defaultTenant = '', poolSize, clock: manual = false } = {}) {
   installFakeInternet();
-  const clock = manual ? manualClock() : null;
   const meta = createMeta({ app: { id: IG_APP_ID, secret: APP_SECRET, verifyToken: VERIFY_TOKEN }, facebookApp: { id: FB_APP_ID, secret: FB_APP_SECRET } });
+  const clock = manual ? manualClock(meta) : null;
   await meta.start();
+  if (clock) await clock.start();
   const graph = proxy ? await startGraphProxy(meta.port) : null;
   const rawDb = await openTestDb({ poolSize });
   const db = wrapDb ? wrapDb(rawDb) : rawDb;
@@ -257,11 +269,15 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
   // The due jobs are counted per stream (business, channel, account, kind) and each stream's bucket is read once: all of a
   // stream's jobs share one bucket, so the count is the same as weighing each job, without a bucket lookup per queued job
   // (33-40 ms a count with 3,000 queued, on the database the product is waiting for: R12-C09-E2).
+  // settle() only asks whether anything is pending, so this is one yes/no: each part is an EXISTS, "or"-ed from the cheapest
+  // (a partial index each) to the stream count, and the database stops at the first part that holds (an uncorrelated EXISTS is
+  // run only when the "or" reaches it). The answer is the old count's "not zero" exactly, since every part is a count of rows
+  // and the sum is zero only when every part is; it no longer groups every queued job while a job is running (R20-C09).
   const budgetSpent = (engineNow) => `(q.kind = 'private_reply' AND EXISTS (SELECT 1 FROM send_budgets b WHERE b.tenant_id = q.tenant_id AND b.channel = q.channel
     AND b.account_id = q.account_id AND b.budget = 'private_reply'
     AND b.tokens + GREATEST(EXTRACT(EPOCH FROM (${engineNow} - b.refilled_at)), 0) * ${(COMPLIANCE_LIMITS.privateRepliesPerHour - Math.floor(COMPLIANCE_LIMITS.privateRepliesPerHour / 60)) / 3600} < 1))`;
 
-  async function pendingCount(tenantId) {
+  async function pending(tenantId) {
     const params = tenantId ? [tenantId] : [];
     const own = tenantId ? 'AND tenant_id = $1' : '';
     let engineNow = 'now()';
@@ -272,17 +288,17 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
     // An event the engine put off to a later time (an echo that came before its send was recorded, a retry) comes due by itself
     // on a live clock, so it is waited for. On the manual clock no wait can make it due, only advance(): until then it is not pending.
     const deferred = clock ? `AND NOT (status = 'stored' AND COALESCE(lease_until > ${engineNow}, false))` : '';
-    const [{ n }] = await rawDb.platform.query(
-      `SELECT (SELECT count(*) FROM inbound_events WHERE status IN ('stored', 'processing') ${deferred} ${own})
-            + (SELECT count(*) FROM outbound_jobs WHERE status = 'sending' ${own})
-            + (SELECT coalesce(sum(q.n), 0) FROM (
-                 SELECT tenant_id, channel, COALESCE(ig_user_id, fb_page_id, wa_phone_number_id) AS account_id, kind, count(*) AS n FROM outbound_jobs
+    const [{ busy }] = await rawDb.platform.query(
+      `SELECT EXISTS (SELECT 1 FROM outbound_jobs WHERE status = 'sending' ${own})
+            OR EXISTS (SELECT 1 FROM inbound_events WHERE status IN ('stored', 'processing') ${deferred} ${own})
+            OR EXISTS (SELECT 1 FROM jobs WHERE (status = 'running' OR (status = 'queued' AND run_at <= now())) ${tenantId ? 'AND (tenant_id = $1 OR tenant_id IS NULL)' : ''})
+            OR EXISTS (SELECT 1 FROM (
+                 SELECT tenant_id, channel, COALESCE(ig_user_id, fb_page_id, wa_phone_number_id) AS account_id, kind FROM outbound_jobs
                  WHERE status = 'queued' AND run_at <= ${engineNow} ${own} GROUP BY 1, 2, 3, 4
-               ) q WHERE NOT ${budgetSpent(engineNow)})
-            + (SELECT count(*) FROM jobs WHERE (status = 'running' OR (status = 'queued' AND run_at <= now())) ${tenantId ? 'AND (tenant_id = $1 OR tenant_id IS NULL)' : ''}) AS n`,
+               ) q WHERE NOT ${budgetSpent(engineNow)}) AS busy`,
       params,
     );
-    return Number(n);
+    return Boolean(busy);
   }
 
   async function signature(tenantId) {
@@ -320,7 +336,7 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
       for (;;) {
         if (Date.now() >= idleBy) break;
         const asked = Date.now();
-        if ((idle = !(await pendingCount(tenantId)))) break;
+        if ((idle = !(await pending(tenantId)))) break;
         await pause(Math.max(15, 3 * (Date.now() - asked)));
       }
       await pause(10);
