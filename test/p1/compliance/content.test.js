@@ -160,3 +160,27 @@ test('words are compared normalised', () => {
   assert.equal(normalizeWord('  Band   KARO '), 'band karo');
   assert.equal(normalizeWord('दाम'.normalize('NFD')), 'दाम'.normalize('NFC'));
 });
+
+test('PRD 4.8: every base complaint, abuse and fraud word is caught on its own inside a sentence', () => {
+  // The base list is the floor a business can't remove words from: each one must work by itself, not only alongside its neighbours.
+  const words = [
+    'complaint', 'complaints', 'complain', 'complained', 'worst', 'pathetic', 'horrible', 'terrible', 'disgusting', 'useless', 'rubbish', 'garbage', 'waste of money',
+    'idiot', 'stupid', 'fuck', 'fucking', 'shit', 'bastard', 'chutiya', 'bhosdike', 'madarchod', 'behenchod', 'harami', 'kamina', 'kutta',
+    'scam', 'scammer', 'scammers', 'scamming', 'fraud', 'fraudster', 'fraudsters', 'fraudulent', 'fake', 'cheat', 'cheated', 'cheating', 'cheater', 'cheaters',
+    'dhokha', 'dhoka', 'dhokebaaz', 'dhokhebaaz', 'dhokebaz', 'thagi', 'thag', 'farzi', 'nakli', 'chor', 'chori', 'loot', 'lootera', 'looters',
+    'refund', 'refunds', 'money back', 'paisa wapas', 'paise wapas', 'paisa vapas', 'paise vapas', 'not received', 'never received', 'didn\'t receive',
+    'did not receive', 'haven\'t received', 'have not received', 'not delivered', 'never delivered', 'never arrived', 'nahi mila', 'nahin mila', 'nhi mila',
+    'nahi aaya', 'nahin aaya', 'nhi aaya', 'nahi aya', 'ghatiya', 'bekar', 'bekaar', 'bakwas', 'bakwaas', 'shikayat',
+    'lawsuit', 'sue you', 'legal action', 'legal notice', 'lawyer', 'advocate', 'consumer court', 'consumer forum', 'police complaint', 'cyber cell', 'cyber crime', 'court case',
+    'शिकायत', 'धोखा', 'धोखाधड़ी', 'ठगी', 'ठग', 'फर्जी', 'फ़र्ज़ी', 'नकली', 'चोर', 'लूट', 'रिफंड', 'पैसे वापस', 'पैसा वापस', 'नहीं मिला', 'नहीं आया', 'घटिया', 'बेकार', 'बकवास', 'कानूनी नोटिस', 'वकील', 'पुलिस', 'कोर्ट',
+  ];
+  for (const word of words) assert.equal(hasNegativeIntent(`LINK bhejo ${word} yaar`), true, word);
+  assert.equal(BASE_WORDS.negative.every((w) => typeof w === 'string' && normalizeWord(w) !== ''), true, 'no blank word in the base list');
+});
+
+test('PRD 4.6, 6.4: every base opt-out and hand-off word works on its own', () => {
+  for (const word of ['stop', 'unsubscribe', 'band karo', 'mat bhejo', 'बंद करो']) assert.equal(isOptOut(word.toUpperCase()), true, word);
+  for (const word of ['human', 'agent', 'representative', 'real person', 'customer care', 'customer support', 'talk to someone', 'talk to owner', 'speak to someone', 'call me', 'insaan', 'owner se baat', 'baat karni hai', 'इंसान', 'मालिक से बात', 'बात करनी है']) {
+    assert.equal(wantsHuman(`please ${word} now`), true, word);
+  }
+});
