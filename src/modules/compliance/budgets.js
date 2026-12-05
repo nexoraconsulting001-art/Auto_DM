@@ -28,20 +28,26 @@ export function createBudgets({ db, now, random, limits }) {
   /** What the bucket holds at `at`: its tokens plus what the time since its last take refilled, never more than it holds. */
   const filledSql = (capacity, perSecond, at) => `LEAST(${capacity}::double precision, send_budgets.tokens + GREATEST(EXTRACT(EPOCH FROM (${at}::timestamptz - send_budgets.refilled_at)), 0) * ${perSecond}::double precision)`;
 
-  /** Takes one token, atomically. False when the bucket is empty: the job waits, unsent and unclaimed. */
-  async function take(channel, accountId, budget, multiplier = 1) {
+  /**
+   * Takes one token, atomically. Null when the bucket is empty: the job waits, unsent and unclaimed. Otherwise the bucket as
+   * this take left it, { tokens, refilledAt }, which tokenAt() reads.
+   */
+  async function takeToken(channel, accountId, budget, multiplier = 1) {
     const { capacity, perSecond } = bucket(budget, multiplier);
     const filled = filledSql('$5', '$6', '$7');
-    const rows = await db.query(
+    const [row] = await db.query(
       `INSERT INTO send_budgets AS send_budgets (tenant_id, channel, account_id, budget, tokens, refilled_at)
        VALUES ($1, $2, $3, $4, GREATEST($5::double precision - 1, 0), $7::timestamptz)
        ON CONFLICT (tenant_id, channel, account_id, budget) DO UPDATE SET tokens = GREATEST(${filled} - 1, 0), refilled_at = $7::timestamptz
        WHERE ${filled} >= 1
-       RETURNING tokens`,
+       RETURNING tokens, refilled_at`,
       [tenantId(), channel, accountId, budget, capacity, perSecond, now()],
     );
-    return rows.length > 0;
+    return row ? { tokens: Number(row.tokens), refilledAt: row.refilled_at } : null;
   }
+
+  /** Takes one token, atomically. False when the bucket is empty: the job waits, unsent and unclaimed. */
+  const take = async (channel, accountId, budget, multiplier = 1) => (await takeToken(channel, accountId, budget, multiplier)) !== null;
 
   /**
    * Whether the bucket could hold a token now, read only: the same sum take() makes, at the full rate (multiplier 1). A slowed
@@ -87,6 +93,7 @@ export function createBudgets({ db, now, random, limits }) {
 
   return {
     take,
+    takeToken,
     mayTake,
     tokenAt,
     /** For tests and the console's explanation. */

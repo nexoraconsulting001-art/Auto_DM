@@ -61,8 +61,8 @@ const ACCOUNT_WAITS = new Set(['rate.throttled', 'rate.usage_header']);
 
 const BUDGET_OF_KIND = Object.freeze({ private_reply: 'private_reply', dm: 'send_api' });
 const budgetFor = (kind) => BUDGET_OF_KIND[kind] ?? null;
-/** budgetFor() in SQL, for outbound_jobs o. */
-const BUDGET_OF_JOB = `CASE o.kind ${Object.entries(BUDGET_OF_KIND).map(([kind, budget]) => `WHEN '${kind}' THEN '${budget}'`).join(' ')} END`;
+/** budgetFor() in SQL, for a kind column. */
+const budgetOfKind = (column) => `CASE ${column} ${Object.entries(BUDGET_OF_KIND).map(([kind, budget]) => `WHEN '${kind}' THEN '${budget}'`).join(' ')} END`;
 
 /** Which caps a job claims, in the transaction that creates it (PRD 4.7). scope means once-only; limit and windowMs a rolling count. */
 function capsFor(action, { trigger, inReplyTo }, subject, limits) {
@@ -478,8 +478,11 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     }
   }
 
-  /** Writes what happened to the job, then the log row and the rest. Only the job write can fail the caller; everything after it is best effort. */
-  async function settle(job, action, result, { direct = false } = {}) {
+  /**
+   * Writes what happened to the job, then the log row and the rest. Only the job write can fail the caller; everything after it is best effort.
+   * `automation`: the job's automation as the gate read it for this send, so what follows a delivery does not read it again.
+   */
+  async function settle(job, action, result, { direct = false, automation } = {}) {
     const at = now();
     const outcome = direct && (result.outcome === 'queued' || result.outcome === 'held') ? 'failed' : result.outcome;
     const finalResult = { ...result, outcome };
@@ -503,11 +506,11 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     const changed = job.status === 'sending' || job.reason !== result.reason || (outcome !== 'queued' && outcome !== 'held');
     if (changed && !(outcome === 'queued' && !result.reason)) await writeLog(action, finalResult, { subject: job.subject_hash, jobId: job.id, errorClass: result.errorClass });
 
-    await sideEffects(job, action, finalResult).catch(swallow('compliance.side_effects_failed', { job: Number(job.id) }));
+    await sideEffects(job, action, finalResult, automation).catch(swallow('compliance.side_effects_failed', { job: Number(job.id) }));
     return finalResult;
   }
 
-  async function sideEffects(job, action, result) {
+  async function sideEffects(job, action, result, automation) {
     const { outcome, reason } = result;
     if (result.usage) await noteUsage(action, result.usage);
     if (result.blockPerson && job.subject_hash) await log.addOptOut(action.channel, job.subject_hash, 'send_error', now());
@@ -518,7 +521,7 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     }
     if (DELIVERED.has(outcome)) {
       logger.info('dm.sent', { job: Number(job.id), kind: job.kind, comment: job.comment_id || undefined, media: job.media_id || undefined });
-      await afterDelivered(job, action, result);
+      await afterDelivered(job, action, result, automation);
     }
     if (job.payload?.legacy && (DELIVERED.has(outcome) || outcome === 'unknown' || outcome === 'failed')) {
       await repos.activity.finish(job.comment_id, DELIVERED.has(outcome) ? 'sent' : 'error', reason).catch(swallow('compliance.activity_failed'));
@@ -533,7 +536,7 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     }
   }
 
-  async function afterDelivered(job, action, result) {
+  async function afterDelivered(job, action, result, automation) {
     const at = now();
     if (action.purpose === 'manual') {
       await db.query(
@@ -544,26 +547,30 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
       return;
     }
     if (action.kind !== 'public_reply' && job.subject_hash) {
+      // The thread's last bot message and the message itself, in one statement (they were two, one after the other).
       await db.query(
-        `UPDATE inbox_threads SET last_bot_message_at = $4::timestamptz, updated_at = $4::timestamptz WHERE tenant_id = $1 AND channel = $2 AND subject_hash = $3`,
-        [tenantId(), action.channel, job.subject_hash, at],
-      );
-      await db.query(
-        `INSERT INTO inbox_messages (tenant_id, thread_id, direction, author, kind, text, mid, job_id, created_at)
-         SELECT t.tenant_id, t.id, 'out', 'automation', 'text', $4::text, $5::text, $6::bigint, $7::timestamptz FROM inbox_threads t
-         WHERE t.tenant_id = $1 AND t.channel = $2 AND t.subject_hash = $3
+        `WITH t AS (
+           UPDATE inbox_threads SET last_bot_message_at = $7::timestamptz, updated_at = $7::timestamptz
+           WHERE tenant_id = $1 AND channel = $2 AND subject_hash = $3 RETURNING tenant_id, id
+         )
+         INSERT INTO inbox_messages (tenant_id, thread_id, direction, author, kind, text, mid, job_id, created_at)
+         SELECT t.tenant_id, t.id, 'out', 'automation', 'text', $4::text, $5::text, $6::bigint, $7::timestamptz FROM t
          ON CONFLICT (tenant_id, mid) WHERE mid IS NOT NULL DO NOTHING`,
         [tenantId(), action.channel, job.subject_hash, action.message.text, result.messageId, job.id, at],
       );
     }
-    if (job.kind === 'private_reply') await schedulePublicReply(job, action);
+    if (job.kind === 'private_reply') await schedulePublicReply(job, action, automation);
   }
 
   /** PRD 4.9: off by default, 5 to 10 variants, never the same one twice running on a media, 20 to 90 s after the DM is confirmed sent. */
-  async function schedulePublicReply(job, action) {
+  async function schedulePublicReply(job, action, automation) {
     let enabled = false;
     if (job.automation_id) {
-      const [row] = await db.query('SELECT public_reply_enabled FROM automations WHERE tenant_id = $1 AND id = $2', [tenantId(), job.automation_id]);
+      // The gate read this automation for this very send (gate.load reads public_reply_enabled with its state); read here only
+      // when the caller has no such read.
+      const [row] = automation && automation.state !== 'missing' && action.automationId !== undefined && Number(action.automationId) === Number(job.automation_id)
+        ? [automation]
+        : await db.query('SELECT public_reply_enabled FROM automations WHERE tenant_id = $1 AND id = $2', [tenantId(), job.automation_id]);
       enabled = Boolean(row?.public_reply_enabled);
     } else if (job.payload?.legacy) {
       enabled = Boolean(job.payload.publicReply);
@@ -669,7 +676,7 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     }
     const result = await attempt(job, action, state, { ...options, trigger });
     result.jobId = Number(job.id);
-    const told = await settle(job, action, result, { direct: true });
+    const told = await settle(job, action, result, { direct: true, automation: state.automation });
     await observe(action, result, { state }).catch(swallow('compliance.breaker_failed'));
     return told;
   }
@@ -783,7 +790,9 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
       return { sent: false };
     }
     const budget = budgetFor(action.kind);
-    if (budget && !(await budgets.take(action.channel, budgetKeyOf(action), budget, budgetMultiplier(state, +at, limits)))) {
+    // The bucket as this take left it goes back to runStream, which reads from it whether the next job could have a token.
+    const bucket = budget ? await budgets.takeToken(action.channel, budgetKeyOf(action), budget, budgetMultiplier(state, +at, limits)) : null;
+    if (budget && !bucket) {
       if (probe) await breaker.probeUnused(action.channel);
       await unlease(job);
       return { stop: true };
@@ -808,13 +817,13 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     }
     if (!claimed) {
       if (probe) await breaker.probeUnused(action.channel);
-      return { sent: false };
+      return { sent: false, bucket };
     }
     const result = await attempt(job, action, state, { fallbackText: job.payload?.fallbackText, trigger, legacy: Boolean(job.payload?.legacy) });
     result.jobId = Number(job.id);
-    await settle({ ...job, status: 'sending' }, action, result);
+    await settle({ ...job, status: 'sending' }, action, result, { automation: state.automation });
     await observe(action, result, { probe, state }).catch(swallow('compliance.breaker_failed'));
-    return { sent: true };
+    return { sent: true, bucket };
   }
 
   /**
@@ -826,13 +835,23 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
   async function runStream(stream, perStream) {
     let sent = 0;
     const budget = streamBucket(stream);
+    // The bucket as this turn's last take left it. Only a take changes a bucket (erasing the account removes it with its jobs),
+    // so what it holds now is at most that row plus the refill since: mayTake()'s own sum on that row. When it says "no",
+    // mayTake() would too, so it is not asked again within the turn (it was a statement per send). A "yes" is still only a
+    // maybe: take() decides, atomically, as for every job.
+    let taken = null;
     for (let i = 0; i < perStream; i++) {
       // An empty bucket ends the stream's turn before a job is claimed: nothing of the gate is skipped, since a job that is claimed
       // still goes through all of it and take() (C-09: a held backlog claimed, loaded and handed back a job every turn).
-      if (budget && !(await budgets.mayTake(stream.channel, stream.accountId, budget))) break;
+      if (budget) {
+        const at = +now();
+        const ready = taken ? budgets.tokenAt(budget, taken, at) <= at : await budgets.mayTake(stream.channel, stream.accountId, budget);
+        if (!ready) break;
+      }
       const job = await claimOne(stream);
       if (!job) break;
       const done = await outsideIntake(() => processJob(job));
+      if (done.bucket) taken = done.bucket;
       if (done.sent) sent++;
       if (done.stop) break;
     }
@@ -1190,13 +1209,17 @@ export function createCompliance({ db, repos, ig, meta, config = {}, platform })
     const at = +now();
     const [deferred] = await db.platform.query(`SELECT 1 FROM inbound_events WHERE status = 'stored' LIMIT 1`);
     if (deferred) return WAKE_FLOOR_MS;
+    // Each stream's first due time, then its bucket: one bucket lookup per stream (a bucket is one row per account and budget,
+    // so the streams and their buckets are as before). Joined before grouping, it was looked up once per queued job: 29 ms a
+    // wake with 3,000 queued (C-09), the engine's costliest statement there.
     const streams = await db.platform.query(
-      `SELECT o.channel, o.kind, min(GREATEST(o.run_at, COALESCE(o.lease_until, o.run_at))) AS next, b.tokens, b.refilled_at
-       FROM outbound_jobs o
-       LEFT JOIN send_budgets b ON b.tenant_id = o.tenant_id AND b.channel = o.channel AND b.account_id = ${JOB_ACCOUNT_ID}
-         AND b.budget = ${BUDGET_OF_JOB}
-       WHERE o.status = 'queued'
-       GROUP BY o.tenant_id, o.channel, ${JOB_ACCOUNT_ID}, o.kind, b.tokens, b.refilled_at`,
+      `SELECT s.channel, s.kind, s.next, b.tokens, b.refilled_at
+       FROM (
+         SELECT o.tenant_id, o.channel, ${JOB_ACCOUNT_ID} AS account_id, o.kind, min(GREATEST(o.run_at, COALESCE(o.lease_until, o.run_at))) AS next
+         FROM outbound_jobs o WHERE o.status = 'queued'
+         GROUP BY o.tenant_id, o.channel, ${JOB_ACCOUNT_ID}, o.kind
+       ) s
+       LEFT JOIN send_budgets b ON b.tenant_id = s.tenant_id AND b.channel = s.channel AND b.account_id = s.account_id AND b.budget = ${budgetOfKind('s.kind')}`,
     );
     let next = null;
     for (const stream of streams) {
