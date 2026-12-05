@@ -31,12 +31,53 @@ async function commentBurst(world, shop, mediaId, n) {
 // of views). Meta's read budget is 4,800 x impressions a day, so its reads stay far from the 75% and 90% lines; the
 // simulator's default of 1 impression (a budget of 4,800) is an account nobody sees (decision C-09, R12-C09-E1).
 const BUSY_ACCOUNT_IMPRESSIONS = 200_000;
+
+/**
+ * Diagnostic only (nothing here is checked): how far a run got and where its real time went, for a run that hits its time
+ * limit. One summary line always, when the test ends or the moment its time limit stops it; with C09_PROGRESS set, also a
+ * line every simulated minute (C09_PROGRESS=n: every n minutes). On stdout, which the test reporters print.
+ */
+function c09Progress(t, total) {
+  const started = Date.now();
+  const verbose = Boolean(process.env.C09_PROGRESS);
+  const every = Math.max(1, Math.floor(Number(process.env.C09_PROGRESS)) || 1);
+  const seconds = (ms) => (ms / 1000).toFixed(1);
+  const marks = new Map();
+  const state = { phase: 'setup', minute: 0, sent: 0 };
+  let done = false;
+  const describe = () => {
+    const wall = Date.now() - started;
+    const parts = [`phase ${state.phase}`, ...[...marks].map(([name, at]) => `${name} at ${seconds(at)} s`), `simulated minutes done ${state.minute}`, `sent ${state.sent} of ${total}`, `wall ${seconds(wall)} s`];
+    const intake = marks.get('intake done');
+    if (intake !== undefined && state.minute > 1) parts.push(`${seconds((wall - intake) / (state.minute - 1))} s per simulated minute after intake`);
+    return parts.join(', ');
+  };
+  const summary = (why) => {
+    if (done) return;
+    done = true;
+    console.log(`C-09 summary (${why}): ${describe()}`);
+  };
+  t.signal.addEventListener('abort', () => summary('stopped by its time limit'), { once: true });
+  return {
+    mark(name, phase) { marks.set(name, Date.now() - started); state.phase = phase; },
+    minute(minute, sent) {
+      state.minute = minute;
+      state.sent = sent;
+      if (verbose && minute % every === 0) console.log(`C-09 progress: ${describe()}`);
+    },
+    end: () => summary('ended'),
+  };
+}
+
 test('C-09: 3,000 keyword comments in an hour never exceed 600 sends per rolling hour, and all drain in about 5 hours', { timeout: 280_000 }, async (t) => {
+  const progress = c09Progress(t, 3000);
   const world = await openWorld({ clock: true });
   try {
     const shop = await addShop(world, { impressions: BUSY_ACCOUNT_IMPRESSIONS });
     const reel = await shop.automate();
+    progress.mark('world ready', 'comments');
     await commentBurst(world, shop, reel.mediaId, 3000);
+    progress.mark('comments stored', 'intake');
     await shop.settle({ ms: 60_000, roundMs: 2000, only: 'compliance' });
     const perMinute = [];
     let seen = 0;
@@ -45,6 +86,8 @@ test('C-09: 3,000 keyword comments in an hour never exceed 600 sends per rolling
       const now = (await shop.dms()).length;
       perMinute.push(now - seen);
       seen = now;
+      if (minute === 0) progress.mark('intake done', 'sending');
+      progress.minute(minute + 1, seen);
       world.clock.advance(MINUTE);
     }
     for (let start = 0; start < perMinute.length; start++) {
@@ -56,6 +99,7 @@ test('C-09: 3,000 keyword comments in an hour never exceed 600 sends per rolling
     assert.equal(new Set(dms.map((m) => m.commentId)).size, 3000, 'Nobody twice');
     assert.ok(perMinute.length >= 240, `Took ${perMinute.length} simulated minutes`);
   } finally {
+    progress.end();
     await world.close();
   }
 });
