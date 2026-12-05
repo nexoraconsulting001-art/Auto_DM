@@ -21,6 +21,10 @@ export default defineConfig({
   retries: 0,
   workers: 2,
   timeout: 60_000,
+  // A click or fill that can't act (the element is covered, hidden or disabled) fails after 15 s and names the
+  // element and what blocks it. Without it an action waits until the test's own 60 s run out, and the report then
+  // says only "Test timeout" with no step (R12-E2E-7, the team test on CI).
+  use: { actionTimeout: 15_000 },
   projects: [
     {
       name: 'phone',
