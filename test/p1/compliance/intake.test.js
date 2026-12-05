@@ -270,3 +270,38 @@ test('nothing but the id of an unknown account is logged', async () => {
     app.close();
   }
 });
+
+test('C-01: the handshake needs the subscribe mode, and with no verify token set nothing passes it', async () => {
+  const app = await appWithoutInline();
+  try {
+    const hit = (q) => fetch(`${app.base}/webhook?${q}`);
+    assert.equal((await hit('hub.mode=unsubscribe&hub.verify_token=vt&hub.challenge=1')).status, 403);
+    assert.equal((await hit('hub.verify_token=vt&hub.challenge=1')).status, 403);
+    assert.equal((await hit('hub.mode=subscribe&hub.verify_token=vt')).status, 403, 'no challenge to echo');
+  } finally {
+    app.close();
+  }
+  const open = await appWithoutInline({ verifyToken: '' });
+  try {
+    const hit = (q) => fetch(`${open.base}/webhook?${q}`);
+    assert.equal((await hit('hub.mode=subscribe&hub.verify_token=&hub.challenge=1')).status, 403);
+    assert.equal((await hit('hub.mode=subscribe&hub.verify_token=undefined&hub.challenge=1')).status, 403);
+  } finally {
+    open.close();
+  }
+});
+
+test('C-01: once the Facebook app is set up, the Instagram app\'s secret can\'t sign a Page delivery', async () => {
+  const app = await appWithoutInline({ fbAppSecret: 'fb-secret' });
+  try {
+    await app.db.platform.query(`INSERT INTO fb_pages (page_id, tenant_id, name, access_token_enc) VALUES ('PAGE-2', $1, 'P', 'x')`, [app.tenant.id]);
+    const raw = JSON.stringify({ object: 'page', entry: [{ id: 'PAGE-2', changes: [{ field: 'feed', value: { item: 'comment', verb: 'add', comment_id: 'fc2', post_id: 'P1', from: { id: 'p', name: 'Asha' }, message: 'LINK' } }] }] });
+    assert.equal((await post(app, null, { raw, signature: sign(raw) })).status, 401);
+    assert.deepEqual(await stored(app), []);
+    const ig = JSON.stringify({ object: 'instagram', entry: [commentEntry('c-either')] });
+    assert.equal((await post(app, null, { raw: ig, signature: sign(ig, 'fb-secret') })).status, 200, 'an Instagram delivery may come from either app');
+    assert.equal((await post(app, null, { raw: ig, signature: sign(ig) })).status, 200);
+  } finally {
+    app.close();
+  }
+});

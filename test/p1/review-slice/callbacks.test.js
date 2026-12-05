@@ -299,3 +299,33 @@ test('after a deauthorize Meta holds no subscription for the account', async (t)
   const res = await subscribedOnMeta(slice.sim, IG_A, token);
   assert.deepEqual(res, []);
 });
+
+test('C-07: a refusal says only "Invalid request"; a removal signed by the Facebook app is honoured too', async (t) => {
+  const slice = await startSlice(t, { overrides: { fbAppSecret: 'fb-secret' } });
+  await connected(slice);
+  const refused = await post(slice, '/meta/deauthorize', signed({ user_id: IG_A }, 'not-the-secret'));
+  assert.deepEqual([refused.status, await refused.json()], [400, { error: 'Invalid request' }]);
+  assert.equal((await accountRow(slice, IG_A)).status, 'active');
+  const ok = await post(slice, '/meta/deauthorize', signed({ user_id: IG_A }, 'fb-secret'));
+  assert.deepEqual([ok.status, await ok.json()], [200, { success: true }]);
+  assert.equal((await accountRow(slice, IG_A)).status, 'deauthorized');
+});
+
+test('C-06: a removal whose signing time is missing or not a real time still ends the connection', async (t) => {
+  for (const issuedAt of [0, -5]) {
+    const slice = await startSlice(t);
+    await connected(slice);
+    assert.equal((await post(slice, '/meta/deauthorize', signed({ user_id: IG_A, issued_at: issuedAt }))).status, 200);
+    const row = await accountRow(slice, IG_A);
+    assert.deepEqual([row.status, row.access_token_enc], ['deauthorized', ''], String(issuedAt));
+  }
+});
+
+test('C-49: a second, different deletion request for an account whose first is still open gets the same code', async (t) => {
+  const slice = await startSlice(t);
+  const first = await (await post(slice, '/meta/deletion', signed({ user_id: 'STRANGER-1', issued_at: 1000 }))).json();
+  await until(async () => (await slice.q(`SELECT status FROM data_deletion_requests WHERE confirmation_code = $1`, [first.confirmation_code]))[0]?.status === 'needs_review');
+  const second = await (await post(slice, '/meta/deletion', signed({ user_id: 'STRANGER-1', issued_at: 2000 }))).json();
+  assert.equal(second.confirmation_code, first.confirmation_code);
+  assert.equal((await slice.q(`SELECT count(*)::int AS n FROM data_deletion_requests WHERE account_id = 'STRANGER-1'`))[0].n, 1);
+});
