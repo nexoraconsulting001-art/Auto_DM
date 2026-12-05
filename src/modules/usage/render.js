@@ -83,7 +83,10 @@ export function statementPdf({ businessName, statement }) {
     const line = (label, paise, { bold = false } = {}) => {
       const y = doc.y;
       doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').text(pdfText(label), 48, y, { width: 300 });
+      const belowLabel = doc.y;
       doc.text(pdfText(typeof paise === 'string' ? paise : money(paise)), 360, y, { width: 187, align: 'right' });
+      // A label that wraps is taller than its amount: the next line starts below whichever of the two ends lower.
+      doc.y = Math.max(belowLabel, doc.y);
     };
     line(`Sales (${s.counts.orders} orders)`, s.salesPaise);
     line(`Refunds (${s.counts.refunds})`, -s.refundsPaise);

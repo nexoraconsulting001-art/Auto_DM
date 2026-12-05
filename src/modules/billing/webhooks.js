@@ -130,13 +130,14 @@ export function createBillingWebhooks(ctx, service) {
     return { id: Number(row.id), status, outcome, security };
   }
 
-  async function failed(row, err) {
+  /** A try that threw: counted, and failed for good after MAX_ATTEMPTS. `tenantId` is the business it was routed to, when known. */
+  async function failed(row, err, tenantId = null) {
     const why = `${err?.name ?? 'Error'}${err?.code ? `:${err.code}` : ''}${err?.kind ? `:${err.kind}` : ''}`.slice(0, 300);
     const [after] = await platformDb.query(
       `UPDATE provider_webhook_events SET attempts = attempts + 1, last_error = $2, status = CASE WHEN attempts + 1 >= $3 THEN 'failed' ELSE status END,
-         processed_at = CASE WHEN attempts + 1 >= $3 THEN now() ELSE NULL END
+         processed_at = CASE WHEN attempts + 1 >= $3 THEN now() ELSE NULL END, tenant_id = COALESCE($4, tenant_id)
        WHERE id = $1 AND status = 'received' RETURNING status, tenant_id`,
-      [row.id, why, MAX_ATTEMPTS],
+      [row.id, why, MAX_ATTEMPTS, tenantId],
     );
     reportError(err, { msg: 'billing.webhook_failed', event: Number(row.id) });
     countWebhookProcessed(metrics, 'razorpay_billing', after?.status === 'failed' ? 'failed' : 'retry');
@@ -193,8 +194,9 @@ export function createBillingWebhooks(ctx, service) {
 
   /** One claimed event (webhook-drain.js has it alone, and nothing of its subscription is ahead of it in another's hands). */
   async function processOne(row) {
+    let routed = null;
     try {
-      const routed = await route(row);
+      routed = await route(row);
       if (routed.ignore) {
         if (routed.ignore === 'unknown_bill' && row.payload?.payment?.status === 'captured') {
           await opsAlert(platformDb, { tenantId: null, kind: 'billing.unknown_bill_paid', message: `Razorpay took payment ${row.payload.payment.id ?? ''} for invoice ${row.payload.invoice?.id ?? ''}, which no Bhava bill names. Check it in Razorpay and refund it (event ${row.id}).`, target: `webhook:${row.id}`, dedupeKey: `billing-unknown-bill:${row.id}` });
@@ -212,7 +214,8 @@ export function createBillingWebhooks(ctx, service) {
       const outcome = await withTenant(routed.tenantId, routed.run);
       return await finish(row, { status: outcome === 'processed' ? 'processed' : 'ignored', outcome, tenantId: routed.tenantId });
     } catch (err) {
-      return failed(row, err);
+      // The business it was for, when routing got that far: its failure alert names it (R22-BILL-2).
+      return failed(row, err, routed?.security ? null : routed?.tenantId ?? null);
     }
   }
 
