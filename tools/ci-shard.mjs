@@ -8,6 +8,11 @@
  *   node tools/ci-shard.mjs plan                    the coverage guard: checks every split, prints the counts and, in
  *                                                   GitHub Actions, writes the matrices the sharded jobs run
  *
+ * CI_FILES (ci.yml's `files` input of a manual run, workflow_dispatch): test files or folders, separated by spaces or
+ * commas, for a quick targeted run on a branch. `plan` still checks the whole split, then writes matrices for the chosen
+ * files only (as many shards as files, up to SHARDS); `files` and `run` split the chosen files the same way. A path that
+ * names no file of a suite fails the plan. Unset or empty (every push) is the whole suite, exactly as before.
+ *
  * Suites
  *   node  node:test files, from the glob at the end of `npm run test:ci`, less the nodeapps files. A shard runs exactly
  *         that command's node flags (net-guard, --test-force-exit, --test-concurrency, the spec and ci-annotate
@@ -151,6 +156,26 @@ function suiteFiles(suite) {
   return SUITES[suite]();
 }
 
+/** CI_FILES as a list of repository paths ('' = none): spaces or commas between them, ./ and a trailing / dropped. */
+export function chosenPaths(text = process.env.CI_FILES ?? '') {
+  return String(text).split(/[\s,]+/).filter(Boolean).map((p) => p.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, ''));
+}
+
+/** A path CI_FILES may hold: letters, digits, . _ - and /, under test/ or e2e/, never a .. step. */
+const SAFE_PATH = /^(test|e2e)(\/[\w.-]+)*$/;
+const under = (file, p) => file === p || file.startsWith(`${p}/`);
+
+/** The files of a suite a run works on: those CI_FILES names (a file, or every file under a folder), else all of them. */
+function chosenFiles(suite) {
+  const files = suiteFiles(suite);
+  const paths = chosenPaths().filter((p) => SAFE_PATH.test(p) && !p.split('/').includes('..'));
+  if (!chosenPaths().length) return files;
+  return files.filter((f) => paths.some((p) => under(f, p)));
+}
+
+/** Shards of a suite for this run: SHARDS, or for a targeted run one per chosen file up to SHARDS (0 when none is chosen). */
+const shardCount = (suite) => (chosenPaths().length ? Math.min(SHARDS[suite], chosenFiles(suite).length) : SHARDS[suite]);
+
 /** A Playwright filter that matches this file and no other (Playwright reads its arguments as regular expressions). */
 const e2eFilter = (file) => `${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
 
@@ -206,10 +231,27 @@ async function plan() {
   console.log(`Total test files: ${counts.node + counts.nodeapps + counts.e2e + counts.app} (node ${counts.node}, nodeapps ${counts.nodeapps}, e2e ${counts.e2e}, app ${counts.app})`);
   if (!counts.app) problems.push('app: no jest files found');
 
+  // A targeted run (CI_FILES): every path must be safe and name at least one file the sharded jobs run.
+  const paths = chosenPaths();
+  if (paths.length) {
+    const sharded = Object.keys(SHARDS).flatMap((suite) => suiteFiles(suite));
+    for (const p of paths) {
+      if (!SAFE_PATH.test(p) || p.split('/').includes('..')) problems.push(`files: "${p}" is not a test file or folder under test/ or e2e/`);
+      else if (!sharded.some((f) => under(f, p))) {
+        const elsewhere = appNode.some((f) => under(f, p)) ? ' (it needs the app packages: apps.yml runs it)' : '';
+        problems.push(`files: "${p}" names no test file this workflow runs${elsewhere}`);
+      }
+    }
+    for (const suite of Object.keys(SHARDS)) {
+      console.log(`Targeted run, ${suite}: ${chosenFiles(suite).length} file(s) in ${shardCount(suite)} shard(s)`);
+      for (const f of chosenFiles(suite)) console.log(`  ${f}`);
+    }
+  }
+
   const matrix = (suite, n) => Array.from({ length: n }, (_, i) => ({ suite, shard: i + 1, of: n }));
   const outputs = {
-    node: matrix('node', SHARDS.node),
-    postgres: [...matrix('node', SHARDS.node), ...matrix('e2e', SHARDS.e2e)],
+    node: matrix('node', shardCount('node')),
+    postgres: [...matrix('node', shardCount('node')), ...matrix('e2e', shardCount('e2e'))],
   };
   if (process.env.GITHUB_OUTPUT) {
     fs.appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(outputs).map(([k, v]) => `${k}=${JSON.stringify(v)}\n`).join(''));
@@ -315,7 +357,7 @@ export async function runNode(files) {
 }
 
 async function run(suite, k, n) {
-  const files = split(suiteFiles(suite), n)[k - 1].files;
+  const files = split(chosenFiles(suite), n)[k - 1].files;
   console.log(`ci-shard: ${suite} shard ${k}/${n}: ${files.length} files`);
   for (const f of files) console.log(`  ${f}`);
   if (!files.length) throw new Error('This shard has no files');
@@ -340,7 +382,7 @@ async function main(argv) {
   if (command === 'files' || command === 'run') {
     const { k, n } = parseShard(shard);
     if (command === 'run') return await run(suite, k, n);
-    for (const f of split(suiteFiles(suite), n)[k - 1].files) console.log(f);
+    for (const f of split(chosenFiles(suite), n)[k - 1].files) console.log(f);
     return 0;
   }
   if (command === 'plan') {
