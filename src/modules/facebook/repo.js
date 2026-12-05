@@ -73,6 +73,15 @@ export function fbPagesRepo(db, { secrets }) {
       return row ? toAccount(row) : null;
     },
 
+    /**
+     * get() and the row's connection state from the same read, for the compliance gate: { account, status, tokenVersion,
+     * tokenUpdatedAt }, or null when this business has no such Page (the gate read the row twice per send for these).
+     */
+    async forSending(pageId) {
+      const [row] = await db.query('SELECT * FROM fb_pages WHERE tenant_id = $1 AND page_id = $2', [tenantId(), String(pageId)]);
+      return row ? { account: toAccount(row), status: row.status, tokenVersion: row.token_version, tokenUpdatedAt: row.token_updated_at } : null;
+    },
+
     /** The Page this business sends from: the one with the newest token, or null when none is working. */
     async current() {
       const [row] = await db.query(
