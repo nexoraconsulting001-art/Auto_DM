@@ -7,8 +7,13 @@ import { reportError } from './log.js';
  *   pg     the `jobs` table in Postgres (QA)
  *   redis  BullMQ on Redis (production)
  *
- *   enqueue(queue, payload, { tenantId, delayMs, dedupeKey, maxAttempts, retryInFlight }) -> id | null
+ *   enqueue(queue, payload, { tenantId, delayMs, dedupeKey, maxAttempts, retryInFlight, unlessWaiting }) -> id | null
  *       dedupeKey: a second job with the same key in the same queue is dropped (returns null).
+ *       unlessWaiting (pg; a job with no delay, called outside a request transaction): not added (returns null) while the queue
+ *       already has a job ready to run that no worker has taken yet. That job starts after this call, so it reads whatever the
+ *       caller committed before calling; one that a worker has taken may have read past it, so it does not count. Inside a
+ *       request transaction the caller's writes are not committed yet, so the job is always added (and runs after the commit,
+ *       as before). For a job that only says "look again" (the send engine's turn). The redis driver always adds.
  *       retryInFlight: false (default) means a job running when its worker died is marked
  *       'unknown' and never run again, because its side effect (a DM) may already have happened.
  *   work(queue, handler, { concurrency }) starts processing; handler(job) runs as job.tenantId's business.
@@ -44,6 +49,17 @@ export function createQueue(config = {}, { db, bullmq, redis } = {}) {
 export const backoffMs = (attempt) => Math.min(60 * 60_000, 1000 * 2 ** Math.max(0, attempt - 1)); // 1s, 2s, 4s … max 1h
 
 const workerId = () => `${os.hostname()}:${process.pid}`;
+
+/**
+ * True only when this call is known to be outside a request transaction: there db.afterCommit runs a hook at once, while inside
+ * one it keeps the hook for the commit (what the caller wrote is not committed yet). A handle without afterCommit counts as inside.
+ */
+function outsideRequestTx(db) {
+  if (typeof db.afterCommit !== 'function') return false;
+  let atOnce = false;
+  db.afterCommit(() => { atOnce = true; });
+  return atOnce;
+}
 
 /** One report for a job that threw, in both drivers (the log scrubs the message): final is true when no retry follows. */
 function reportJobFailure(err, { queue, attempt, maxAttempts, final }) {
@@ -204,17 +220,26 @@ function pgQueue(db, config) {
   return {
     driver: 'pg',
     recoverStale,
-    async enqueue(queue, payload = {}, { tenantId = null, delayMs = 0, dedupeKey = null, maxAttempts = 5, retryInFlight = false } = {}) {
+    async enqueue(queue, payload = {}, { tenantId = null, delayMs = 0, dedupeKey = null, maxAttempts = 5, retryInFlight = false, unlessWaiting = false } = {}) {
+      // One statement either way: with unlessWaiting the "already waiting" check is the insert's own condition (jobs_ready_idx).
+      const coalesce = unlessWaiting && !(delayMs > 0) && outsideRequestTx(db);
       const [row] = await db.query(
-        `INSERT INTO jobs (queue, tenant_id, payload, run_at, dedupe_key, max_attempts, retry_in_flight)
-         VALUES ($1, $2, $3, now() + make_interval(secs => $4::float / 1000), $5, $6, $7)
-         ON CONFLICT (queue, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
-         RETURNING id`,
+        coalesce
+          ? `INSERT INTO jobs (queue, tenant_id, payload, run_at, dedupe_key, max_attempts, retry_in_flight)
+             SELECT $1::text, $2::integer, $3::jsonb, now() + make_interval(secs => $4::float / 1000), $5::text, $6::integer, $7::boolean
+             WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE queue = $1::text AND status = 'queued' AND run_at <= now())
+             ON CONFLICT (queue, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+             RETURNING id`
+          : `INSERT INTO jobs (queue, tenant_id, payload, run_at, dedupe_key, max_attempts, retry_in_flight)
+             VALUES ($1, $2, $3, now() + make_interval(secs => $4::float / 1000), $5, $6, $7)
+             ON CONFLICT (queue, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
+             RETURNING id`,
         [queue, tenantId, JSON.stringify(payload), delayMs, dedupeKey, maxAttempts, retryInFlight],
       );
       // A loop of this process waiting on the queue starts now; other processes' loops find it at their next probe. Inside a
-      // request transaction (db.requestTx) the job is in that transaction, so the loop is woken once it has committed.
-      if (row && !(delayMs > 0)) (db.afterCommit ?? ((wakeNow) => wakeNow()))(() => wake(queue));
+      // request transaction (db.requestTx) the job is in that transaction, so the loop is woken once it has committed. One not
+      // added because a job is waiting wakes them too: that job may be another process's, which they would find only at a probe.
+      if ((row || coalesce) && !(delayMs > 0)) (db.afterCommit ?? ((wakeNow) => wakeNow()))(() => wake(queue));
       return row ? String(row.id) : null;
     },
     /** Runs ready jobs once (also used by tests), after sweeping stale running jobs. Returns how many ran. */

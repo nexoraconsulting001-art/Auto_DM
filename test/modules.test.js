@@ -155,6 +155,32 @@ test(`queue (${drivers.queueDriver}): a failing job is retried, then marked fail
   }
 });
 
+test('queue (pg): unlessWaiting adds no job while one is waiting untaken, and always adds inside a request transaction (R20-C09)', async () => {
+  const { db, a } = await businesses();
+  const queue = createQueue({ queueDriver: 'pg', queuePollMs: 60_000 }, { db });
+  const name = `t-${crypto.randomUUID()}`;
+  const rows = async () => (await db.platform.query('SELECT status FROM jobs WHERE queue = $1 ORDER BY id', [name])).map((r) => r.status);
+  const take = () => db.platform.query(`UPDATE jobs SET status = 'running', attempts = 1, lease_until = now() + interval '1 minute' WHERE queue = $1 AND status = 'queued'`, [name]);
+  try {
+    assert.notEqual(await queue.enqueue(name, {}, { unlessWaiting: true }), null, 'none waiting: added');
+    assert.equal(await queue.enqueue(name, {}, { unlessWaiting: true }), null, 'one waiting untaken: not added');
+    assert.notEqual(await queue.enqueue(name, {}), null, 'without the option: always added');
+    assert.notEqual(await queue.enqueue(`${name}-other`, {}, { unlessWaiting: true }), null, 'another queue is its own');
+    await take();
+    assert.notEqual(await queue.enqueue(name, {}, { unlessWaiting: true }), null, 'a job a worker has taken may have read past it: added');
+    await take();
+    assert.notEqual(await queue.enqueue(name, {}, { delayMs: 60_000 }), null);
+    assert.notEqual(await queue.enqueue(name, {}, { unlessWaiting: true }), null, 'a job not due yet is not waiting to run now: added');
+    assert.notEqual(await queue.enqueue(name, {}, { unlessWaiting: true, delayMs: 60_000 }), null, 'a delayed job is always added');
+    assert.equal((await rows()).filter((s) => s === 'queued').length, 3);
+    // Inside a request transaction the caller's writes are not committed yet, so a job already waiting could run before them.
+    await withTenant(a, () => db.requestTx(() => queue.enqueue(name, {}, { unlessWaiting: true })));
+    assert.equal((await rows()).filter((s) => s === 'queued').length, 4, 'inside a request transaction: added');
+  } finally {
+    await queue.close();
+  }
+});
+
 test('queue (pg): a job running when its worker died becomes unknown unless safe to repeat (R-02)', async () => {
   const db = await openTestDb();
   const queue = createQueue({ queueDriver: 'pg' }, { db });
