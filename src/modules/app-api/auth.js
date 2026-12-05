@@ -193,13 +193,17 @@ export function mountAuthRoutes(app, ctx) {
     const made = await requestsOf().create({ shopperId, kind: 'erasure', source: 'account', actor: `shopper:${shopperId}` });
     if (!made) throw new ApiError('not_found', 'We couldn’t find your account.');
     const done = made.request.status === 'completed';
-    if (done) await sessions.revokeForShopper(shopperId, 'account_deleted');
+    // Asking to delete the account signs the shopper out at once, everywhere, even while the erasure waits on open orders
+    // (P-30, Apple 5.1.1(v)): every app session of this shopper here and every web sign-in. The open orders are still followed by
+    // their order links, as a guest's are; the erasure finishes when they are complete.
+    await sessions.revokeForShopper(shopperId, 'account_deleted');
+    await services().service.sessions.revokeAll(shopperId);
     return {
       body: {
         status: done ? 'completed' : 'waiting',
-        signedOut: done,
+        signedOut: true,
         message: done ? 'Your account and personal details were deleted. Tax records of your orders are kept with your details removed.'
-          : 'We’ll delete your details as soon as your open orders are complete. Until then, they are only used for those orders.',
+          : 'You’re signed out. We’ll delete your details as soon as your open orders are complete. Until then, they are only used for those orders.',
       },
     };
   }));
