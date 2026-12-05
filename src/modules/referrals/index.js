@@ -5,13 +5,14 @@ import { tenantId } from '../../tenancy.js';
 import { referralCodesRepo } from './repo.js';
 import { referralLinkHook } from './service.js';
 
-export { notePaymentMethod, normalizeReferralCode, platformLinkIn, recordReferral, referralLinkHook } from './service.js';
+export { notePaymentMethod, normalizeReferralCode, paymentMarkKey, platformLinkIn, recordReferral, referralLinkHook } from './service.js';
 
 /**
  * Referrals between sellers (PRD 5.20). Track signup-plans. Not the shoppers' referral rewards of 9.21, which are the
  * loyalty module's.
  *
- * Owns seller_referral_codes and seller_referrals (701), and seller_payment_marks with the triggers of migration 741.
+ * Owns seller_referral_codes and seller_referrals (701), and seller_payment_marks with the triggers of migration 741, and
+ * payment_mark_keys (1046): the key payment-method marks are made with, stored encrypted (paymentMarkKey, service.js).
  *
  * - Each account's code, made on first read (repos.referralCodes.code(), repo.js), and its link to the sign-up page
  *   (referralLink in the billing contract): answered by referrals.get for the console and the owner app, and behind the
@@ -31,7 +32,7 @@ const API = BILLING_ROUTE_OWNERS.referrals;
 
 export const referrals = {
   name: 'referrals',
-  owns: { migrations: ['741_signup_referrals.sql'], tables: ['seller_referral_codes', 'seller_referrals', 'seller_payment_marks'], api: API, store: [], platform: [], jobs: [] },
+  owns: { migrations: ['741_signup_referrals.sql', '1046_payment_mark_key.sql'], tables: ['seller_referral_codes', 'seller_referrals', 'seller_payment_marks', 'payment_mark_keys'], api: API, store: [], platform: [], jobs: [] },
   repos: (db) => ({ referralCodes: referralCodesRepo(db) }),
   api: (ctx) => ({
     async 'referrals.get'() {
