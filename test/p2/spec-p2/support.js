@@ -371,11 +371,30 @@ export async function openP2World({ overrides = {}, defaultTenant = '' } = {}) {
     // connections run beside this one, an old row moved back onto its day collided with it ("duplicate key value violates unique
     // constraint"). On PGlite one connection serialises them, so it never showed there. The worker starts no job until the move
     // is done, and the move waits for the jobs already running.
+    // Writers that are not jobs are waited for too: work the web process does after answering (the deletion callback erases an
+    // account in one transaction over ~14 of these tables, in its own order). A move that rewrote table after table while such
+    // a writer took the same tables in another order deadlocked on Postgres (R19-UI-2, in the p1 world). So, holding nothing,
+    // the move first waits table by table for the writers in flight to commit (a lock that waits for every open writer of that
+    // table, released at once: with no lock held while waiting, no cycle can form), and its transaction then takes every table
+    // up front, in one fixed order, before it changes a row. PGlite has one connection: there is nothing beside it to wait for.
     const wasOpen = gate.open;
     gate.open = false;
     while (gate.running) await new Promise((resolve) => gate.idle.push(resolve));
     try {
-      await shiftStoredTimes(interval, days);
+      const columns = await rawDb.platform.query(
+        `SELECT table_name, column_name, data_type FROM information_schema.columns
+         WHERE table_schema = 'public' AND data_type IN ('timestamp with time zone', 'date') AND table_name = ANY($1)
+         ORDER BY table_name, column_name`,
+        [CLOCK_TABLES],
+      );
+      const byTable = new Map();
+      for (const c of columns) byTable.set(c.table_name, [...(byTable.get(c.table_name) ?? []), c]);
+      // Every table the move writes: the shifted columns' and the two whose JSON it moves.
+      const tables = [...new Set([...byTable.keys(), 'traffic_events', 'reach_guard_trips'])].sort();
+      if (rawDb.kind === 'postgres') {
+        for (const table of tables) await rawDb.platform.tx((t) => t.exec(lockTables([table])));
+      }
+      await shiftStoredTimes(interval, days, byTable, tables);
     } finally {
       if (wasOpen) {
         gate.open = true;
@@ -385,15 +404,11 @@ export async function openP2World({ overrides = {}, defaultTenant = '' } = {}) {
     if (sim) await meta.post('/clock', { advanceMs: ms });
   }
 
-  async function shiftStoredTimes(interval, days) {
+  const lockTables = (list) => `LOCK TABLE ${list.map((table) => `"${table}"`).join(', ')} IN SHARE ROW EXCLUSIVE MODE`;
+
+  async function shiftStoredTimes(interval, days, byTable, tables) {
     await rawDb.platform.tx(async (t) => {
-      const columns = await t.query(
-        `SELECT table_name, column_name, data_type FROM information_schema.columns
-         WHERE table_schema = 'public' AND data_type IN ('timestamp with time zone', 'date') AND table_name = ANY($1)`,
-        [CLOCK_TABLES],
-      );
-      const byTable = new Map();
-      for (const c of columns) byTable.set(c.table_name, [...(byTable.get(c.table_name) ?? []), c]);
+      await t.exec(lockTables(tables));
       for (const [table, list] of byTable) {
         const stampColumns = list.filter((c) => c.data_type !== 'date').map((c) => c.column_name);
         const stamps = stampColumns.map((c) => `"${c}" = "${c}" - interval '${interval}' - interval '100000 days'`);
