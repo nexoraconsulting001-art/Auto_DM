@@ -298,7 +298,16 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
       await tick({ only });
       const idleBy = Math.min(end, Date.now() + roundMs);
       let idle = false;
-      while (Date.now() < idleBy && !(idle = !(await pendingCount(tenantId)))) await pause(15);
+      // The poll shares the database with the product (one connection on the built-in database), and with thousands of queued
+      // jobs one count takes tens of milliseconds: it waits at least three times as long as the count took, so it never holds
+      // more than a quarter of the database's time and never slows the work it is waiting for (R12-C09-E2). A cheap count
+      // still polls every 15 ms.
+      for (;;) {
+        if (Date.now() >= idleBy) break;
+        const asked = Date.now();
+        if ((idle = !(await pendingCount(tenantId)))) break;
+        await pause(Math.max(15, 3 * (Date.now() - asked)));
+      }
       await pause(10);
       const now = await signature(tenantId);
       same = now === last ? same + 1 : 0;
