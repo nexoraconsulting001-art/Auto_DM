@@ -2,8 +2,8 @@
 // a spreadsheet that can't run a cell as a formula, and the PDF's lines as a reader sees them. Pure: no database, no clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import zlib from 'node:zlib';
 import { csvCell, statementCsv, statementPdf } from '../../../src/modules/usage/render.js';
+import { pdfRows } from '../billing/pdf-rows.js';
 
 const at = (day) => new Date(`2026-10-${String(day).padStart(2, '0')}T10:00:00.000Z`);
 const iso = (day) => at(day).toISOString();
@@ -99,38 +99,9 @@ test('the CSV without earlier reversals or payouts: no reversal rows; shipping t
   assert.equal(empty.includes('Paid out in all'), false, 'an empty list of reversals is no reversals');
 });
 
-/** The PDF's text as rows, top to bottom: each row's pieces left to right, a bold piece marked with "*". */
-function pdfRows(buffer) {
-  const raw = buffer.toString('latin1');
-  const fonts = new Map([...raw.matchAll(/\/(F\d+) (\d+) 0 R/g)].map((m) => [m[1], m[2]]));
-  const boldObj = (raw.match(/\n(\d+) 0 obj\n<<[^>]*\/BaseFont \/Helvetica-Bold/) ?? [])[1];
-  const rows = [];
-  let page = 0;
-  for (const m of raw.matchAll(/stream\r?\n/g)) {
-    const start = m.index + m[0].length;
-    let text;
-    try {
-      text = zlib.inflateSync(Buffer.from(raw.slice(start, raw.indexOf('endstream', start)), 'latin1')).toString('latin1');
-    } catch {
-      continue;
-    }
-    page += 1;
-    for (const bt of text.matchAll(/BT([\s\S]*?)ET/g)) {
-      const [, x, y] = /1 0 0 1 ([\d.]+) ([\d.]+) Tm/.exec(bt[1]);
-      const font = /\/(F\d+) [\d.]+ Tf/.exec(bt[1])[1];
-      const words = [...bt[1].matchAll(/<([0-9a-f]*)>/g)].map((h) => Buffer.from(h[1], 'hex').toString('latin1')).join('');
-      const key = `${page}:${Number(y).toFixed(1)}`;
-      let row = rows.find((r) => r.key === key);
-      if (!row) rows.push((row = { key, pieces: [] }));
-      row.pieces.push({ x: Number(x), text: `${fonts.get(font) === boldObj ? '*' : ''}${words}` });
-    }
-  }
-  const meta = [...raw.matchAll(/\n\d+ 0 obj\n\(([^)]*)\)\nendobj/g)].map((m) => m[1]);
-  return { rows: rows.map((r) => r.pieces.sort((a, b) => a.x - b.x).map((p) => p.text).join(' | ')), meta, pages: page };
-}
-
 test('the PDF: every total with its sign, the balance owed each way, payouts and reversals, each difference; a wrapped label never runs into the next line', async () => {
-  const { rows, meta } = pdfRows(await statementPdf({ businessName: 'Leafy Corner', statement: statement() }));
+  const { rows, meta, pieces } = pdfRows(await statementPdf({ businessName: 'Leafy Corner', statement: statement() }));
+  assert.deepEqual(['Bhava', 'Settlement statement', 'Sales (3 orders)'].map((t) => pieces.find((p) => p.text === t)?.color), ['#3B2FC9', '#16152B', '#16152B'], 'the brand colours');
   assert.ok(meta.includes('Settlement statement 2026-10'), `title: ${meta}`);
   assert.equal(meta.filter((v) => v === 'Bhava').length, 3, 'author, creator and producer');
   assert.deepEqual(rows, [
