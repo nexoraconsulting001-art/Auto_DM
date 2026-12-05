@@ -33,6 +33,10 @@ import { secretBinding } from '../../contracts/secrets.js';
  *     withdrawal of consent holds from the very next push.
  *   - Words: every push passes shopperPushProblem on its final title, body and data; data is { link, kind } only.
  *   - Offers and new-reel pushes wait out quiet hours (21:00 to 09:00 IST); order updates never wait.
+ *   - Catch-up (P-46): an order update that happened before the install could get it (no token yet, or Order updates still
+ *     off, as at the first-order prompt after paying) is delivered once it can: when the install registers a token, turns
+ *     Order updates on, or follows an order. Only the latest update of each of the install's own orders (the shopper's, or the
+ *     ones it follows) from the last CATCH_UP_MS, at most CATCH_UP_ORDERS orders; the same (device, event) key makes it once.
  *   - A brand with no credentials sends nothing; only the seller is told (the campaign's block reason, the summary).
  */
 const TOGGLE_KEYS = Object.freeze({ orderUpdates: 'order_updates', offers: 'offers', newReels: 'new_reels' });
@@ -44,6 +48,8 @@ const FEATURE_OF = Object.freeze({ android: 'app.android', ios: 'app.ios' });
 const PUSHABLE = `deleted_at IS NULL AND token_enc IS NOT NULL AND permission IN ('granted', 'provisional')`;
 const LOCK_SPACE = 60_611;
 const IST_MS = 330 * 60_000;
+const CATCH_UP_MS = 24 * 3_600_000;
+const CATCH_UP_ORDERS = 5;
 const ORDER_KINDS = Object.freeze(Object.keys(SHOPPER_PUSH_KINDS).filter((kind) => kind !== 'new_reel'));
 export const SHOPPER_PUSH_ORDER_EVENTS = ORDER_KINDS;
 export const SHOPPER_PUSH_QUEUE = 'shopper-push.send';
@@ -242,6 +248,7 @@ export function createShopperPush(ctx) {
       return updated;
     });
     log.info('shopper_push.device_registered', { deviceRowId: Number(saved.id), platform: s.platform, permission, token: Boolean(keep) });
+    if (keep && onOf(saved, 'order_updates')) await queueCatchUp(saved.id);
     return prefsView(saved, await configuredFor(s.platform), s);
   };
 
@@ -261,6 +268,7 @@ export function createShopperPush(ctx) {
       throw new ApiError('validation_failed', 'Offers and new reels are turned on in your notification settings.', { fields });
     }
     const notice = await noticeVersion();
+    let orderUpdatesOn = false;
     const saved = await db.tx(async (t) => {
       const row = await ensureDevice(t, s, notice);
       // A toggle turns on only on an install that holds the system permission (the app registers it first): one that was
@@ -274,12 +282,14 @@ export function createShopperPush(ctx) {
         changes.push({ toggle, granted: body[key] });
       }
       if (!changes.length) return row;
+      orderUpdatesOn = changes.some((c) => c.toggle === 'order_updates' && c.granted);
       const sets = changes.map(({ toggle, granted }) => `${COLUMN[toggle]} = ${granted ? 'now()' : 'NULL'}`);
       const [updated] = await t.query(`UPDATE shopper_push_devices SET ${sets.join(', ')}, updated_at = now() WHERE tenant_id = $1 AND id = $2 RETURNING *`, [tid(), row.id]);
       await writeConsents(t, updated, changes, body.source, notice);
       return updated;
     });
     log.info('shopper_push.prefs_saved', { deviceRowId: Number(saved.id), source: body.source });
+    if (orderUpdatesOn && pushable(saved)) await queueCatchUp(saved.id);
     return prefsView(saved, await configuredFor(s.platform), s);
   };
 
@@ -320,13 +330,15 @@ export function createShopperPush(ctx) {
     const notYours = order?.shopper_id !== null && order?.shopper_id !== undefined && s.shopperId !== null && Number(order.shopper_id) !== s.shopperId;
     if (!order || notYours) throw new ApiError('not_found', 'We couldn’t find that order.');
     const notice = await noticeVersion();
-    await db.tx(async (t) => {
-      const row = await ensureDevice(t, s, notice);
+    const row = await db.tx(async (t) => {
+      const current = await ensureDevice(t, s, notice);
       await t.query(
         `INSERT INTO shopper_push_orders (tenant_id, device_row_id, order_id) VALUES ($1, $2, $3) ON CONFLICT (tenant_id, device_row_id, order_id) DO NOTHING`,
-        [tid(), row.id, order.id],
+        [tid(), current.id, order.id],
       );
+      return current;
     });
+    if (pushable(row) && onOf(row, 'order_updates')) await queueCatchUp(row.id);
   };
 
   // ---- claiming ----
@@ -530,12 +542,8 @@ export function createShopperPush(ctx) {
 
   // ---- order updates ----
 
-  /** One order event (SHOPPER_PUSH_KINDS): one push per opted-in device of the order's shopper and of guests following it. */
-  service.orderEvent = async (event) => {
-    const spec = ORDER_KINDS.includes(event?.type) ? SHOPPER_PUSH_KINDS[event.type] : null;
-    if (!spec || !(await hasApp())) return { claimed: 0 };
-    const [order] = await db.query('SELECT id, order_number, shopper_id FROM orders WHERE tenant_id = $1 AND id = $2', [tid(), event.orderId]);
-    if (!order) return { claimed: 0 };
+  /** The push of one order event, or null when its wording is refused. */
+  function orderMessage(spec, order) {
     const values = { orderNumber: order.order_number };
     const message = {
       title: fillPush(spec.title, values),
@@ -546,8 +554,19 @@ export function createShopperPush(ctx) {
     const problem = shopperPushProblem(message);
     if (problem) {
       log.warn('shopper_push.wording_refused', { kind: 'order_update', reason: problem });
-      return { claimed: 0 };
+      return null;
     }
+    return message;
+  }
+
+  /** One order event (SHOPPER_PUSH_KINDS): one push per opted-in device of the order's shopper and of guests following it. */
+  service.orderEvent = async (event) => {
+    const spec = ORDER_KINDS.includes(event?.type) ? SHOPPER_PUSH_KINDS[event.type] : null;
+    if (!spec || !(await hasApp())) return { claimed: 0 };
+    const [order] = await db.query('SELECT id, order_number, shopper_id FROM orders WHERE tenant_id = $1 AND id = $2', [tid(), event.orderId]);
+    if (!order) return { claimed: 0 };
+    const message = orderMessage(spec, order);
+    if (!message) return { claimed: 0 };
     const devices = await db.query(
       `SELECT id, shopper_id FROM shopper_push_devices
        WHERE tenant_id = $1 AND ${PUSHABLE} AND order_updates_on_at IS NOT NULL
@@ -559,6 +578,43 @@ export function createShopperPush(ctx) {
     const { claimed } = await claimAll(devices, { kind: 'order_update', sourceKind: 'order_event', sourceId, toggle: 'order_updates', platforms: null, week: weekStart(service.now()) });
     const tally = await sendClaimed('order_event', sourceId, message);
     return { claimed, ...tally };
+  };
+
+  /** Hands one install's catch-up to the queue, so the app's call never waits on a push provider. */
+  async function queueCatchUp(deviceRowId) {
+    await ctx.platform.queue.enqueue(SHOPPER_PUSH_QUEUE, { catchUpDevice: Number(deviceRowId) }, { tenantId: tid() });
+  }
+
+  /**
+   * Catch-up (P-46): the latest order update of each of this install's own orders from the last CATCH_UP_MS, sent to this
+   * install only. The claim reads the device again under its lock (token, permission, Order updates), and the log's unique
+   * (device, event) key means an update this install already got, or is getting, is not sent again.
+   */
+  service.catchUp = async (deviceRowId) => {
+    if (!(await hasApp())) return { claimed: 0 };
+    const [device] = await db.query(`SELECT id, shopper_id FROM shopper_push_devices WHERE tenant_id = $1 AND id = $2 AND ${PUSHABLE} AND order_updates_on_at IS NOT NULL`, [tid(), deviceRowId]);
+    if (!device) return { claimed: 0 };
+    const events = await db.query(
+      `SELECT * FROM (
+         SELECT DISTINCT ON (e.order_id) e.id, e.type, e.order_id, o.order_number, o.shopper_id
+         FROM order_events e JOIN orders o ON o.tenant_id = e.tenant_id AND o.id = e.order_id
+         WHERE e.tenant_id = $1 AND e.type = ANY($2::text[]) AND e.created_at > now() - make_interval(secs => $3::int)
+           AND (($4::int IS NOT NULL AND o.shopper_id = $4) OR o.id IN (SELECT order_id FROM shopper_push_orders WHERE tenant_id = $1 AND device_row_id = $5))
+         ORDER BY e.order_id, e.id DESC
+       ) latest ORDER BY id DESC LIMIT $6`,
+      [tid(), ORDER_KINDS, Math.floor(CATCH_UP_MS / 1000), device.shopper_id ?? null, device.id, CATCH_UP_ORDERS],
+    );
+    let claimed = 0;
+    for (const event of events) {
+      const message = orderMessage(SHOPPER_PUSH_KINDS[event.type], event);
+      if (!message) continue;
+      const sourceId = String(event.id);
+      const result = await claimAll([device], { kind: 'order_update', sourceKind: 'order_event', sourceId, toggle: 'order_updates', platforms: null, week: weekStart(service.now()) });
+      claimed += result.claimed;
+      if (result.claimed) await sendClaimed('order_event', sourceId, message);
+    }
+    if (claimed) log.info('shopper_push.caught_up', { deviceRowId: Number(device.id), claimed });
+    return { claimed };
   };
 
   // ---- offers ----
@@ -895,6 +951,7 @@ export function createShopperPush(ctx) {
   service.work = async (payload = {}) => {
     if (Number.isSafeInteger(Number(payload.campaignId)) && Number(payload.campaignId) > 0) return service.runCampaign(Number(payload.campaignId));
     if (payload.reels === true) return service.runReels();
+    if (Number.isSafeInteger(Number(payload.catchUpDevice)) && Number(payload.catchUpDevice) > 0) return service.catchUp(Number(payload.catchUpDevice));
     return null;
   };
 

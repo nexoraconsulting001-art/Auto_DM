@@ -498,3 +498,54 @@ test('the brand\'s own push keys are stored encrypted, shown masked, audited wit
   await assert.rejects(w.inTenant(() => w.service.credentials.save({ apns: { keyId: 'ABCDE12345', teamId: 'ABCDE12345', key: 'not a key', env: 'production' } }, w.owner)), (err) => Boolean(err.fields?.['apns.key']));
   assert.equal((await w.inTenant(() => w.service.credentials.get())).fcm.status, 'ok');
 });
+
+test('P-46 catch-up: an order update from before the install could get it is sent once it can, once, to that install only', async () => {
+  w.clock.set(NOON);
+  const shopperId = await makeShopper(w);
+  const runQueue = () => w.app.ctx.platform.queue.drain('shopper-push.send', (job) => w.service.work(job.payload));
+  // The order is paid before the app holds a token or Order updates: its update reaches nobody then.
+  const order = await placeOrder(w, { shopperId });
+  const confirmed = await orderEvent(w, order, 'order.confirmed');
+  await w.inTenant(() => w.service.orderEvent(confirmed));
+  // An older order whose last update is days old, another shopper's order, and a guest's order nobody follows.
+  const old = await placeOrder(w, { shopperId });
+  const stale = await orderEvent(w, old, 'order.delivered');
+  await w.sql(`UPDATE order_events SET created_at = now() - interval '3 days' WHERE tenant_id = $1 AND id = $2`, [w.tenant.id, stale.id]);
+  const theirOrder = await placeOrder(w, { shopperId: await makeShopper(w) });
+  await orderEvent(w, theirOrder, 'order.confirmed');
+  const guestOrder = await placeOrder(w);
+  await orderEvent(w, guestOrder, 'order.shipped');
+
+  // Registering a token with Order updates still off sends nothing.
+  const mine = await installApp(w, { shopperId });
+  await runQueue();
+  assert.equal((await w.received(mine.token)).length, 0, 'nothing before Order updates is on');
+  // The first-order prompt turns Order updates on: the confirmation it missed arrives, and only that.
+  const on = await w.appCall(mine.session, 'PUT', '/api/store/app/push/prefs', { orderUpdates: true, source: 'first_order_prompt' });
+  assert.equal(on.status, 200, on.text);
+  await runQueue();
+  const got = await w.received(mine.token);
+  assert.deepEqual(got.map((r) => [r.title, r.data.link]), [['Order confirmed', `/account/orders/${order.order_number}`]]);
+  // Turning it off and on again, or registering again, never sends the same update twice.
+  await w.appCall(mine.session, 'PUT', '/api/store/app/push/prefs', { orderUpdates: false, source: 'settings' });
+  await w.appCall(mine.session, 'PUT', '/api/store/app/push/prefs', { orderUpdates: true, source: 'settings' });
+  await w.appCall(mine.session, 'PUT', '/api/store/app/push/device', { token: mine.token, permission: 'granted' });
+  await runQueue();
+  assert.equal((await w.received(mine.token)).length, 1, 'the catch-up is once');
+
+  // A guest install gets the update of an order it follows, and nothing of anyone else's.
+  const guest = await installApp(w, { toggles: { orderUpdates: true } });
+  await runQueue();
+  assert.equal((await w.received(guest.token)).length, 0, 'a guest follows nothing yet');
+  assert.equal((await w.appCall(guest.session, 'POST', '/api/store/app/push/orders', { orderToken: guestOrder.public_token })).status, 204);
+  await runQueue();
+  assert.deepEqual((await w.received(guest.token)).map((r) => r.title), ['On its way']);
+  // An install of another business never catches up on this business's orders.
+  const b = await newBusiness(w, 'pfortysix');
+  const elsewhere = sessionFor({ shopperId: await makeShopper(w, { tenant: b.tenant }) });
+  const token = androidToken();
+  assert.equal((await w.appCall(elsewhere, 'PUT', '/api/store/app/push/device', { token, permission: 'granted' }, { host: b.host })).status, 200);
+  assert.equal((await w.appCall(elsewhere, 'PUT', '/api/store/app/push/prefs', { orderUpdates: true, source: 'settings' }, { host: b.host })).status, 200);
+  await runQueue();
+  assert.equal((await w.received(token)).length, 0, 'another business\'s install');
+});
