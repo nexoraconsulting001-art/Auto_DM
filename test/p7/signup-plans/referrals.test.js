@@ -3,8 +3,10 @@
 // never a referral link inside a DM.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { notePaymentMethod } from '../../../src/modules/referrals/index.js';
-import { api, automationBody, call, world } from './support.js';
+import { notePaymentMethod, normalizeReferralCode, platformLinkIn, recordReferral, referralLinkHook } from '../../../src/modules/referrals/index.js';
+import { referralCodesRepo } from '../../../src/modules/referrals/repo.js';
+import { withTenant } from '../../../src/tenancy.js';
+import { api, automationBody, call, random10, world } from './support.js';
 
 let w;
 before(async () => {
@@ -39,7 +41,7 @@ test('F-129: the link carries the code to the sign-up page; a referred account i
   const { started } = await w.signUp(friend, { name: 'Friend Shop', ref: ravi.code });
   assert.equal(started.status, 201);
   const referred = started.json.tenantId;
-  assert.deepEqual(Object.values(await referralOf(referred)).slice(0, 2), [ravi.tenantId, 'pending']);
+  assert.deepEqual(Object.values(await referralOf(referred)).slice(0, 3), [ravi.tenantId, 'pending', ''], 'a pending referral carries no block reason');
   // User decision 2026-11-27 (M-10): a referral is credited only once the referred business has connected an Instagram
   // account of its own (not the referrer's) and paid. Here it connects one first; test/final/money/referral-credit.test.js
   // covers paying first and the referrer's own account.
@@ -125,4 +127,141 @@ test('no DM carries a referral link or a link to the platform, on any plan', asy
       await api(w, token, 'DELETE', `/automations/${made.json.id}`);
     }
   }
+});
+
+const auditOf = async (tenantId) => (await w.sql(`SELECT details FROM audit_log WHERE tenant_id = $1 AND action = 'business.created' ORDER BY id DESC LIMIT 1`, [tenantId]))[0]?.details;
+
+test('a code that is nobody’s, or the business’s own, records nothing and sign-up goes on; the audit says whether a sign-up was referred', async () => {
+  // A well-formed code no business has.
+  const stray = await w.signUp(await w.person(), { name: 'Stray Code Shop', referralCode: 'zz9zz9zz9' });
+  assert.equal(stray.started.status, 201, JSON.stringify(stray.started.json));
+  assert.equal(await referralOf(stray.started.json.tenantId), undefined);
+  assert.equal((await auditOf(stray.started.json.tenantId)).referred, false);
+
+  // The business's own code: a first sign-in's empty Free business reads its code, then sign-up adopts that business.
+  const self = await w.person();
+  const [{ tenant_id: own }] = await w.sql(`SELECT tenant_id FROM users WHERE person_id = $1 AND role = 'owner'`, [self.personId]);
+  const ownCode = (await call(w, '/api/v1/referrals', { headers: { ...self.headers, 'x-tenant-id': String(own) } })).json.code;
+  assert.equal(normalizeReferralCode(ownCode), ownCode);
+  const adopted = await w.signUp(self, { name: 'Own Code Shop', referralCode: ownCode });
+  assert.equal(adopted.started.status, 201, JSON.stringify(adopted.started.json));
+  assert.equal(adopted.started.json.tenantId, Number(own), 'sign-up did not adopt the first business');
+  assert.equal(await referralOf(own), undefined, 'a business referred itself');
+  assert.equal((await auditOf(own)).referred, false);
+
+  // A referred sign-up's audit says so.
+  const ravi = await referrer('Audit Referrer');
+  const friend = (await w.signUp(await w.person(), { name: 'Audit Friend', referralCode: ravi.code })).started.json.tenantId;
+  assert.equal((await referralOf(friend)).state, 'pending');
+  assert.equal((await auditOf(friend)).referred, true);
+});
+
+test('a code as typed by hand is the code; a referral is written once, and a later code for the same business changes nothing', async () => {
+  assert.equal(normalizeReferralCode('  K7M2P9XW '), 'k7m2p9xw');
+  assert.deepEqual([normalizeReferralCode(undefined), normalizeReferralCode(null), normalizeReferralCode('not a code'), normalizeReferralCode('abc')], ['', '', '', '']);
+
+  const first = await referrer('Once Referrer A');
+  const second = await referrer('Once Referrer B');
+  const plain = (await w.signUp(await w.person(), { name: 'Plain Shop' })).started.json.tenantId;
+  assert.equal(await referralOf(plain), undefined);
+  const personId = Number((await w.sql(`SELECT person_id FROM users WHERE tenant_id = $1 AND role = 'owner'`, [plain]))[0].person_id);
+  assert.deepEqual(await recordReferral(w.db.platform, { code: first.code, referredTenantId: plain, personId }), { referrerId: first.tenantId, state: 'pending' });
+  assert.equal(await recordReferral(w.db.platform, { code: second.code, referredTenantId: plain, personId }), null, 'a second code made a referral');
+  assert.equal((await referralOf(plain)).tenant_id, first.tenantId);
+  // Its own code, however it gets here, is no referral.
+  assert.equal(await recordReferral(w.db.platform, { code: first.code, referredTenantId: first.tenantId, personId }), null);
+});
+
+test('a phone of the referred person on one of the referrer’s seller accounts blocks the referral, whoever that account belongs to', async () => {
+  const boss = await referrer('Boss Shop');
+  const phone = random10();
+  const staff = await w.person(phone);
+  // A staff seat on the referrer's business, held under the same number but not (yet) linked to the person.
+  await w.sql(`INSERT INTO users (tenant_id, name, phone, email, password_hash, role) VALUES ($1, 'Shop Staff', $2, '', NULL, 'staff')`, [boss.tenantId, phone]);
+  const own = (await w.signUp(staff, { name: 'Staff Own Shop', referralCode: boss.code })).started.json.tenantId;
+  const row = await referralOf(own);
+  assert.deepEqual([row.tenant_id, row.state, row.block_reason], [boss.tenantId, 'blocked', 'same_phone']);
+});
+
+test('a payment without a method mark is not a shared method; the mark is keyed by the key given', async () => {
+  const sana = await referrer('Blank Mark Referrer');
+  const alt = (await w.signUp(await w.person(), { name: 'Blank Mark Alt', referralCode: sana.code })).started.json.tenantId;
+  // A netbanking payment has no card or UPI id: nothing is noted, so two such payers are not one person.
+  for (const fingerprint of ['', '   ', undefined, null]) {
+    assert.equal(await notePaymentMethod(w.db, { tenantId: sana.tenantId, fingerprint, key: 'test-key' }), false, `noted ${JSON.stringify(fingerprint)}`);
+    assert.equal(await notePaymentMethod(w.db, { tenantId: alt, fingerprint, key: 'test-key' }), false);
+  }
+  assert.deepEqual(await w.sql('SELECT tenant_id FROM seller_payment_marks WHERE tenant_id = ANY($1::int[])', [[sana.tenantId, alt]]), []);
+  assert.deepEqual([(await referralOf(alt)).state, (await referralOf(alt)).block_reason], ['pending', '']);
+
+  // The same method under two keys is two marks: the key is what the hash is keyed with.
+  const markOf = async (tenantId, key) => {
+    assert.equal(await notePaymentMethod(w.db, { tenantId, fingerprint: 'card-fp-keyed', key }), true);
+    return (await w.sql('SELECT mark_hash FROM seller_payment_marks WHERE tenant_id = $1', [tenantId]))[0].mark_hash;
+  };
+  const one = await markOf((await referrer('Key One')).tenantId, 'key-one');
+  const two = await markOf((await referrer('Key Two')).tenantId, 'key-two');
+  const none = await markOf((await referrer('Key None')).tenantId, undefined);
+  assert.equal(new Set([one, two, none]).size, 3, 'a mark does not depend on its key');
+});
+
+test('the referral-link check names the field that carries the link, reads http and the sign-up site too, and passes a seller’s own links', async () => {
+  const code = (await w.sql('SELECT code FROM seller_referral_codes LIMIT 1'))[0].code;
+  const config = { platformDomain: 'bhava.test', platformSiteUrl: 'https://www.bhava-site.example/join' };
+  const ctx = { db: w.db, config };
+  const refusal = async (automation) => {
+    try {
+      await referralLinkHook({ variants: [], ...automation }, ctx);
+    } catch (err) {
+      return [err.code, err.reason, err.message, err.fields];
+    }
+    return null;
+  };
+  const message = 'Messages can’t carry a link to the platform or a referral link.';
+  const own = 'https://shop.example/p';
+  for (const [field, automation] of [
+    ['linkUrl', { linkUrl: `http://partner.example/join?ref=${code}` }],
+    ['linkMessage', { linkUrl: own, linkMessage: 'Sign up at http://app.bhava.test/signup today' }],
+    ['followupText', { linkUrl: own, followupText: 'Our console: https://admin.bhava.test/' }],
+    ['variants.1.body', { linkUrl: own, variants: [{ body: 'Hi' }, { body: 'Start yours: https://WWW.bhava-site.example/join' }] }],
+    ['variants.0.fallbackText', { linkUrl: own, variants: [{ body: 'Hi', fallbackText: `Tap https://partner.example/?ref=${code.toUpperCase()}` }] }],
+  ]) assert.deepEqual(await refusal(automation), ['validation_failed', 'content.bhava_promo', message, { [field]: message }], field);
+
+  // A seller's own links, a ref that is no business's code and a link that can't be read pass.
+  const ok = { linkUrl: `${own}?ref=zz9zz9zz9`, linkMessage: 'See https://[broken and http://shop.example/a', followupText: '', variants: [{ body: 'Hi', fallbackText: own }] };
+  assert.equal(await refusal(ok), null);
+  // An unreadable link before a platform one still finds the platform one.
+  assert.equal(await platformLinkIn(['https://%zz', 'fine', 'go https://[x then https://app.bhava.test/'], { config, knownCode: async () => false }), 2);
+  // No platform address configured: nothing to compare with, and nothing breaks.
+  assert.equal(await platformLinkIn([own], { config: {}, knownCode: async () => false }), -1);
+});
+
+test('a business’s code is read, not rewritten; when none can be made after five draws the read fails instead of looping', async () => {
+  // A stand-in database: `reads` answers each SELECT in turn (null: no code yet); every statement is noted.
+  const fake = (reads) => {
+    const calls = [];
+    const db = {
+      async query(sql) {
+        const verb = sql.trim().split(/\s+/)[0];
+        calls.push(verb);
+        if (verb !== 'SELECT') return [];
+        const have = reads.length > 1 ? reads.shift() : reads[0];
+        return have ? [{ code: have }] : [];
+      },
+    };
+    return { db, calls, code: () => withTenant({ id: 1 }, () => referralCodesRepo(db).code()) };
+  };
+  const kept = fake(['k7m2p9xw']);
+  assert.equal(await kept.code(), 'k7m2p9xw');
+  assert.deepEqual(kept.calls, ['SELECT'], 'reading a code wrote one');
+
+  // Every draw taken by another business: five tries, then a plain failure, never an endless loop or an empty code.
+  const stuck = fake([null]);
+  await assert.rejects(stuck.code(), /no referral code could be made/);
+  assert.equal(stuck.calls.filter((c) => c === 'INSERT').length, 5);
+
+  // A code written by another reader just after the fifth draw is still this business's code.
+  const late = fake([null, null, null, null, null, 'late2345']);
+  assert.equal(await late.code(), 'late2345');
+  assert.equal(late.calls.filter((c) => c === 'INSERT').length, 5);
 });
