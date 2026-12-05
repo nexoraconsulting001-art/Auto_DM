@@ -211,7 +211,8 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
   });
   await meta.post('/app', { webhookUrl: `${base}/webhook`, deauthorizeUrl: `${base}/meta/deauthorize`, deletionUrl: `${base}/meta/deletion` });
 
-  const gate = { open: worker, waiters: [] };
+  // `running` counts the worker's jobs in their handlers, so travel() can wait until none is writing (see there), as in the p2 world.
+  const gate = { open: worker, waiters: [], running: 0, idle: [] };
   const workers = [];
   function addWorker() {
     // A worker reads the files the web server stored (an app build reads the uploaded icon), as on a deployment, where both
@@ -221,7 +222,13 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
       ...drivers.queue,
       work: (name, handler, options) => drivers.queue.work(name, async (job) => {
         while (!gate.open) await new Promise((resolve) => gate.waiters.push(resolve));
-        return handler(job);
+        gate.running++;
+        try {
+          return await handler(job);
+        } finally {
+          gate.running--;
+          if (!gate.running) gate.idle.splice(0).forEach((resolve) => resolve());
+        }
       }, options),
     };
     workers.push({ drivers, schedule: registerJobs({ db, platform: { ...drivers, queue }, config, ig }) });
@@ -334,11 +341,13 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
    * The app may still be writing these tables when a test travels: work it does after answering (the deletion callback
    * erases the account in one transaction over ~14 of them, in its own order, after Meta has its answer) and the worker's
    * jobs. One transaction that rewrote table after table while such a writer took the same tables in another order
-   * deadlocked on Postgres (R19-UI-2, C-49). So: no new job starts while it travels (the worker's gate); then, holding
-   * nothing, it waits table by table for the writers in flight to commit (a lock that waits for every open writer of that
-   * table, released at once: with no lock held while waiting, no cycle can form); then one transaction takes every table
-   * up front, in one fixed order, before it changes a row, so once it has them no update of its own can wait on anyone.
-   * PGlite has one connection, so no other transaction is ever open beside this one: there it neither waits nor shuts the gate.
+   * deadlocked on Postgres (R19-UI-2, C-49). So: no new job starts while it travels (the worker's gate) and the jobs
+   * already running end first, so none opens a transaction partway through; then, holding nothing, it waits table by table
+   * for the writers still in flight to commit (a lock that waits for every open writer of that table, released at once:
+   * with no lock held while waiting, no cycle can form), which is how the web process's after-answer work is waited for;
+   * then one transaction takes every table up front, in one fixed order, before it changes a row, so once it has them no
+   * update of its own can wait on anyone. PGlite has one connection, so no other transaction is ever open beside this one:
+   * there it neither waits nor shuts the gate.
    */
   async function travel(ms, { sim = false } = {}) {
     const interval = `${Math.round(ms)} milliseconds`;
@@ -357,6 +366,7 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
     if (beside) gate.open = false;
     try {
       if (beside) {
+        while (gate.running) await new Promise((resolve) => gate.idle.push(resolve));
         for (const table of tables) await rawDb.platform.tx((t) => t.exec(lock([table])));
       }
       await rawDb.platform.tx(async (t) => {
