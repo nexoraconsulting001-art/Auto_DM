@@ -265,6 +265,7 @@ export const PARTS = [
     id: 'meta-inbound',
     mutate: ['src/modules/compliance/inbound.js', 'src/modules/compliance/intake.js', 'src/modules/compliance/words.js', 'src/modules/compliance/channels.js'],
     tests: [
+      'test/p1/compliance/content.test.js',
       'test/p1/compliance/inbound.test.js',
       'test/p1/compliance/intake.test.js',
       'test/p1/compliance/sim.test.js',
@@ -304,6 +305,7 @@ export const PARTS = [
     id: 'meta-compliance-rest',
     mutate: ['src/modules/compliance/api.js', 'src/modules/compliance/content.js', 'src/modules/compliance/repo.js', 'src/modules/compliance/platform-routes.js', 'src/modules/compliance/index.js'],
     tests: [
+      'test/p1/compliance/api.test.js',
       'test/p1/compliance/content.test.js',
       'test/p1/compliance/meta-access.test.js',
       'test/p1/compliance/public-replies.test.js',

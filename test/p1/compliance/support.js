@@ -42,7 +42,7 @@ export function scriptedIg(script = []) {
  * A business with an Instagram account, on a database shared by the file unless `fresh` is set. Every rule that reads a clock reads
  * clock.t, and random is fixed, so a test can stand exactly on an edge.
  */
-export async function world({ fresh = false, base: given = null, ig = scriptedIg(), limits = {}, config = {}, at = START, random = 0.5 } = {}) {
+export async function world({ fresh = false, base: given = null, ig = scriptedIg(), limits = {}, config = {}, at = START, random = 0.5, meta = undefined } = {}) {
   const base = given ?? (fresh ? await setup() : (shared ??= await setup()));
   const n = ++counter;
   // A worker turn looks across businesses, so what an earlier test left waiting must not be sent with this test's stand-ins.
@@ -60,6 +60,7 @@ export async function world({ fresh = false, base: given = null, ig = scriptedIg
     db: base.db,
     repos: base.platform,
     ig,
+    meta,
     config: { complianceNow: clock.now, complianceRandom: () => random, complianceLimits: limits, complianceInline: false, ...config },
     platform: { metrics: { inc() {} } },
   });

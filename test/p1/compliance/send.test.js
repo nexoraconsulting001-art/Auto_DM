@@ -603,3 +603,226 @@ test('a job for an account whose withTenant is another\'s can\'t be read', async
   const other = await world();
   assert.deepEqual(await withTenant(other.tenant, () => w.db.query('SELECT 1 FROM outbound_jobs')), []);
 });
+
+// ---- round 22: metering, the caps each purpose claims, and what Meta's refusals mean ------------------------------------
+
+const jobOf = async (w) => (await w.jobs()).at(-1);
+
+test('PRD 5.12: a DM Meta accepted is reported to the usage module once, with ids only', async () => {
+  const w = await world();
+  await w.messaged('person');
+  const seen = [];
+  const listener = (event) => seen.push(event);
+  w.compliance.onAccepted(listener);
+  w.compliance.onAccepted(listener);
+  const result = await send(w, dm(w, { purpose: 'faq' }));
+  assert.equal(result.outcome, 'sent');
+  const job = await jobOf(w);
+  assert.deepEqual(seen, [{ tenantId: w.tenant.id, jobId: Number(job.id), key: `dm:${job.id}`, channel: 'instagram', kind: 'dm', purpose: 'faq', automated: true, automationId: null, at: new Date(w.clock.t) }]);
+  assert.ok(Object.isFrozen(seen[0]));
+  await send(w, dm(w, { purpose: 'manual' }));
+  assert.deepEqual(seen.map((e) => [e.purpose, e.automated]), [['faq', true], ['manual', false]]);
+  assert.throws(() => w.compliance.onAccepted('not a function'), /onAccepted needs a function/);
+});
+
+test('PRD 5.12: a send Meta did not accept, a test send and a public reply are never counted', async () => {
+  const w = await world({ ig: scriptedIg([metaError({ status: 400, code: 100, kind: 'permission' })]) });
+  await w.messaged('person');
+  const seen = [];
+  w.compliance.onAccepted((event) => seen.push(event));
+  assert.equal((await send(w, dm(w))).outcome, 'failed');
+  assert.equal((await send(w, dm(w, { isTest: true }))).outcome, 'sent');
+  assert.equal((await send(w, dm(w, { purpose: 'test' }))).outcome, 'sent');
+  assert.equal((await send(w, { kind: 'public_reply', accountId: w.igUserId, commentId: uid('c'), personId: 'person', idempotencyKey: uid('pr'), expiresAt: new Date(w.clock.t + HOUR), message: { text: 'Check your DMs!' } })).outcome, 'sent');
+  assert.deepEqual(seen, []);
+});
+
+test('PRD 5.12: a usage module that fails to count does not change what the seller is told', async () => {
+  const w = await world();
+  await w.messaged('person');
+  w.compliance.onAccepted(() => {
+    throw new Error('meter down');
+  });
+  assert.equal((await send(w, dm(w))).outcome, 'sent');
+  assert.equal((await jobOf(w)).status, 'sent');
+});
+
+test('PRD 5.12: with the month\'s DMs used up, an automated reply is held, and the owner\'s reply, the opt-out confirmation and a test still go', async () => {
+  const w = await world();
+  await w.messaged('person');
+  const asked = [];
+  w.compliance.useQuota({ hasDmsLeft: (call) => (asked.push(call), false) });
+  const auto = await automation(w);
+  await enqueue(w, privateReply(w, { automationId: auto, mediaId: 'M1' }));
+  await w.turn();
+  assert.deepEqual((await w.jobs()).map((j) => [j.status, j.reason]), [['held', 'held.dm_limit']]);
+  assert.deepEqual(asked, [{ channel: 'instagram', kind: 'private_reply', purpose: 'trigger', automationId: auto }]);
+  assert.deepEqual((({ outcome, reason }) => [outcome, reason])(await send(w, dm(w))), ['held', 'held.dm_limit'], 'a send asked for now is refused as held');
+  assert.deepEqual((({ outcome, reason }) => [outcome, reason])(await send(w, dm(w, { isTest: true }))), ['sent', ''], 'a tester\'s send');
+  for (const purpose of ['manual', 'optout_confirm']) assert.equal((await send(w, dm(w, { purpose }))).outcome, 'sent', purpose);
+  assert.equal(asked.length, 2, 'only the two automated sends asked');
+  assert.equal(w.ig.calls.length, 3);
+});
+
+test('PRD 5.12: a meter that can\'t answer lets the message go, and removing the meter means unlimited', async () => {
+  const w = await world();
+  await w.messaged('person');
+  w.compliance.useQuota({
+    hasDmsLeft: () => {
+      throw new Error('meter down');
+    },
+  });
+  assert.equal((await send(w, dm(w))).outcome, 'sent');
+  w.compliance.useQuota({ hasDmsLeft: () => false });
+  assert.equal((await send(w, dm(w))).outcome, 'held');
+  w.compliance.useQuota(null);
+  assert.equal((await send(w, dm(w))).outcome, 'sent');
+  assert.throws(() => w.compliance.useQuota({}), /useQuota needs \{ hasDmsLeft \}/);
+  assert.throws(() => w.compliance.useQuota(() => true), /useQuota needs/);
+});
+
+test('PRD 5.12: once DMs are added, held replies still in time go back to the queue and are sent; an expired one does not', async () => {
+  const w = await world();
+  let left = false;
+  w.compliance.useQuota({ hasDmsLeft: () => left });
+  await enqueue(w, privateReply(w, { mediaId: 'A', expiresAt: new Date(w.clock.t + 2 * HOUR) }));
+  await enqueue(w, privateReply(w, { mediaId: 'B', personId: 'other', expiresAt: new Date(w.clock.t + 6 * DAY) }));
+  await w.turn();
+  assert.deepEqual((await w.jobs()).map((j) => j.status), ['held', 'held']);
+  w.clock.advance(3 * HOUR);
+  left = true;
+  assert.equal(await w.inBusiness(() => w.compliance.releaseDmLimit()), 1);
+  assert.deepEqual((await w.jobs()).map((j) => [j.status, j.reason]), [['held', 'held.dm_limit'], ['queued', '']]);
+  await w.turn();
+  assert.equal(w.ig.calls.length, 1);
+  assert.equal(await w.inBusiness(() => w.compliance.releaseDmLimit()), 0);
+  await assert.rejects(() => w.compliance.releaseDmLimit(), NoTenantError);
+});
+
+test('C-26: an owner who sets a once-only cap to 0 turns that kind of reply off', async () => {
+  const w = await world();
+  await w.inBusiness(() => w.platform.compliance.updateSettings({ capOverrides: { 'cap.per_comment': 0 } }));
+  w.compliance.invalidateSwitches();
+  assert.deepEqual((({ outcome, reason }) => [outcome, reason])(await enqueue(w, privateReply(w, { mediaId: 'M1' }))), ['skipped', 'cap.per_comment']);
+  assert.deepEqual(await w.jobs(), [], 'nothing was made');
+});
+
+test('PRD 6.13: the second message of the two-tap flow counts with the first, and is not limited to one per DM', async () => {
+  const w = await world();
+  await w.messaged('person');
+  const mid = uid('mid');
+  assert.equal((await enqueue(w, dm(w, { purpose: 'faq' }), { inReplyTo: mid })).outcome, 'queued');
+  assert.equal((await enqueue(w, dm(w, { purpose: 'link' }), { inReplyTo: mid })).outcome, 'queued');
+  assert.equal((await enqueue(w, dm(w, { purpose: 'link' }), { inReplyTo: mid })).outcome, 'queued');
+});
+
+test('C-27: an FAQ or AI answer about a post is one per DM, not one per post', async () => {
+  const w = await world();
+  await w.messaged('person');
+  for (const purpose of ['faq', 'ai_reply']) {
+    assert.equal((await enqueue(w, dm(w, { purpose, mediaId: 'M1' }), { inReplyTo: uid('mid'), trigger: 'comment' })).outcome, 'queued', purpose);
+    assert.equal((await enqueue(w, dm(w, { purpose, mediaId: 'M1' }), { inReplyTo: uid('mid'), trigger: 'comment' })).outcome, 'queued', purpose);
+  }
+});
+
+test('C-25: a DM about a post is one per person per post; a plain keyword DM is one per inbound DM', async () => {
+  const w = await world();
+  await w.messaged('person');
+  assert.equal((await enqueue(w, dm(w, { mediaId: 'M1' }), { trigger: 'comment' })).outcome, 'queued');
+  assert.deepEqual((await enqueue(w, dm(w, { mediaId: 'M1' }), { trigger: 'comment' })).reason, 'cap.per_media');
+  const mid = uid('mid');
+  assert.equal((await enqueue(w, dm(w), { inReplyTo: mid })).outcome, 'queued');
+  assert.equal((await enqueue(w, dm(w), { inReplyTo: mid })).reason, 'cap.reply_per_message');
+});
+
+test('C-26: story replies count toward the 3 a day for one person, even with no post id', async () => {
+  const w = await world();
+  await w.messaged('person');
+  for (let i = 0; i < 3; i++) assert.equal((await enqueue(w, dm(w), { trigger: 'story_reply', inReplyTo: uid('mid') })).outcome, 'queued');
+  assert.equal((await enqueue(w, dm(w), { trigger: 'story_reply', inReplyTo: uid('mid') })).reason, 'cap.per_person_24h');
+});
+
+test('a repeated key says why: a reply to one DM, a welcome, or just a duplicate delivery', async () => {
+  const w = await world();
+  await w.messaged('person');
+  const twice = async (fields) => {
+    await enqueue(w, dm(w, fields));
+    return (await enqueue(w, dm(w, fields))).reason;
+  };
+  assert.equal(await twice({ idempotencyKey: `dm_keyword:${uid('mid')}` }), 'cap.reply_per_message');
+  assert.equal(await twice({ idempotencyKey: `dm_reply:${uid('mid')}` }), 'cap.reply_per_message');
+  assert.equal(await twice({ idempotencyKey: `faq:dm_keyword:${uid('mid')}` }), 'webhook.duplicate');
+  assert.equal(await twice({ purpose: 'welcome', idempotencyKey: `welcome:${uid('s')}` }), 'cap.welcome_once');
+  assert.equal(await twice({ purpose: 'followup', idempotencyKey: `x-welcome:${uid('s')}` }), 'webhook.duplicate');
+  assert.equal(await twice({ purpose: 'faq', idempotencyKey: `welcome:${uid('s')}` }), 'webhook.duplicate', 'only a welcome is the welcome cap');
+});
+
+test('a DM Meta can\'t find is a failed send for a person to look at, not a deleted comment', async () => {
+  const w = await world({ ig: scriptedIg([metaError({ status: 400, code: 100, kind: 'not_found' })]) });
+  await w.messaged('person');
+  await enqueue(w, dm(w));
+  await w.turn();
+  assert.deepEqual((await w.jobs()).map((j) => [j.status, j.reason]), [['failed', 'send.error']]);
+  assert.deepEqual((await w.needsHuman()).map((i) => [i.kind, i.reason]), [['send_failed', 'send.error']]);
+});
+
+test('C-18: Meta saying the window has closed skips the DM with window.closed, and nothing is retried', async () => {
+  const w = await world({ ig: scriptedIg([metaError({ status: 400, code: 10, subcode: 2534022, kind: 'window_closed' })]) });
+  await w.messaged('person');
+  await enqueue(w, dm(w));
+  await w.turn();
+  assert.deepEqual((await w.jobs()).map((j) => [j.status, j.reason]), [['skipped', 'window.closed']]);
+  w.clock.advance(MINUTE);
+  await w.turn();
+  assert.equal(w.ig.calls.length, 1);
+  assert.deepEqual(await w.needsHuman(), []);
+});
+
+test('C-11: an 80002 on a send keeps the job for Meta\'s regain time, and slow mode runs an hour past it', async () => {
+  const w = await world({ ig: scriptedIg([metaError({ status: 400, code: 80002, kind: 'buc_throttled', usage: { percent: 100, regainMinutes: 30 } })]) });
+  await w.messaged('person');
+  await enqueue(w, dm(w));
+  await w.turn();
+  const [job] = await w.jobs();
+  assert.deepEqual([job.status, job.reason, +new Date(job.run_at)], ['queued', 'rate.throttled', w.clock.t + 30 * MINUTE]);
+  const [rate] = await w.inTenant('SELECT slow_mode_trigger, slow_mode_until FROM account_rate_state WHERE tenant_id = $1', [w.tenant.id]);
+  assert.deepEqual([rate.slow_mode_trigger, +new Date(rate.slow_mode_until)], ['buc_80002', w.clock.t + 30 * MINUTE + HOUR]);
+});
+
+test('a send stopped because the address is not allowed fails with that reason', async () => {
+  const blocked = Object.assign(new Error('host not allowed'), { reason: 'api.host_blocked', delivery: 'none' });
+  const w = await world({ ig: scriptedIg([blocked]) });
+  await w.messaged('person');
+  assert.deepEqual((({ outcome, reason }) => [outcome, reason])(await send(w, dm(w))), ['failed', 'api.host_blocked']);
+});
+
+test('A-26: a plain-text fallback whose text already has the link does not repeat it', async () => {
+  const w = await world({ ig: scriptedIg([metaError({ code: 100 })]) });
+  await enqueue(w, privateReply(w, { message: { text: `See ${button.url}`, button } }));
+  await w.turn();
+  assert.equal(w.ig.calls.length, 2);
+  assert.equal(w.ig.calls[1].args[1].text, `See ${button.url}`);
+});
+
+test('C-36: content failures raise one alert a day per automation, naming it', async () => {
+  const w = await world();
+  const auto = await automation(w);
+  await enqueue(w, privateReply(w, { automationId: auto, message: { text: 'a'.repeat(1010) } }));
+  await w.turn();
+  w.clock.advance(HOUR);
+  await enqueue(w, privateReply(w, { automationId: auto, personId: 'other', message: { text: 'b'.repeat(1010) } }));
+  await w.turn();
+  assert.deepEqual((await w.alerts()).map((a) => [a.kind, a.target]), [['content.too_long', String(auto)]]);
+});
+
+test('a usage header of exactly 90% starts slow mode for an hour; 89% does not', async () => {
+  for (const [percent, trigger] of [[89, null], [90, 'buc_80002']]) {
+    const w = await world({ ig: scriptedIg([{ messageId: uid('m'), status: 200, usage: { percent, regainMinutes: 0 } }]) });
+    await w.messaged('person');
+    await enqueue(w, dm(w));
+    await w.turn();
+    const [rate] = await w.inTenant('SELECT slow_mode_trigger, slow_mode_until FROM account_rate_state WHERE tenant_id = $1', [w.tenant.id]);
+    assert.equal(rate.slow_mode_trigger ?? null, trigger, `${percent}%`);
+    if (trigger) assert.equal(+new Date(rate.slow_mode_until), w.clock.t + HOUR);
+  }
+});
