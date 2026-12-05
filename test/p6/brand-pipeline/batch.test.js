@@ -111,3 +111,32 @@ test('a batch is our team\'s only, never goes back a version, never reuses a run
   assert.equal(reported.status, 'failed');
   assert.match(reported.failedMessage, /still running/);
 });
+
+test('P-35: a batch closes when its last build ends, without waiting for the poll, and its report never shows every build ended with the batch open (R21-P35)', async () => {
+  const b = await brand(w, { platforms: ['android'], name: 'Last One' });
+  const service = w.builds();
+  const [x] = await b.run(() => service.request({ platforms: ['android'], requestKey: key() }));
+  const [{ batch_id: batchId }] = await w.sql('SELECT batch_id FROM app_builds WHERE id = $1', [x.id]);
+  // Its details break after the request, so the build stops at validate inside the run job, with no poll after it.
+  await b.set({ privacy_url: '' });
+  await b.run(() => service.run(x.id));
+  const [build] = await w.sql('SELECT status, failed_step FROM app_builds WHERE id = $1', [x.id]);
+  assert.deepEqual([build.status, build.failed_step], ['failed', 'validate']);
+  const [row] = await w.sql('SELECT status, finished_at FROM app_build_batches WHERE id = $1', [batchId]);
+  assert.equal(row.status, 'finished', 'The batch stayed open after its last build ended (it waited for a poll)');
+  assert.ok(row.finished_at, 'A finished batch has no finish time');
+  // The moment between the last build's commit and the batch row's close: the report answers from the builds it lists.
+  await w.sql(`UPDATE app_build_batches SET status = 'open', finished_at = NULL WHERE id = $1`, [batchId]);
+  const detail = (await w.console('GET', `/app-build-batches/${batchId}`)).body;
+  assert.ok(detail.builds.length && detail.builds.every((y) => y.status === 'failed'));
+  assert.equal(detail.status, 'finished', 'The report lists every build ended and calls its batch open');
+  assert.ok(detail.finishedAt, 'The report gives a finished batch no finish time');
+  const listed = (await w.console('GET', '/app-build-batches?limit=100')).body.items.find((y) => y.id === Number(batchId));
+  assert.equal(listed.status, 'finished', 'The list calls a batch with every build ended open');
+  // A batch with a build still running stays open in both.
+  const other = await brand(w, { platforms: ['android'], name: 'Still Going' });
+  const [running] = await other.run(() => service.request({ platforms: ['android'], requestKey: key() }));
+  const [{ batch_id: openId }] = await w.sql('SELECT batch_id FROM app_builds WHERE id = $1', [running.id]);
+  assert.equal((await w.console('GET', `/app-build-batches/${openId}`)).body.status, 'open');
+  assert.equal((await w.console('GET', '/app-build-batches?limit=100')).body.items.find((y) => y.id === Number(openId)).status, 'open');
+});
