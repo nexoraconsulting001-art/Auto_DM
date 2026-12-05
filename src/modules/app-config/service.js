@@ -1,9 +1,10 @@
 import { APP_PLATFORMS } from '../../contracts/accounts.js';
 import { ApiError } from '../../contracts/api/index.js';
 import { APP_LINK_PATHS, BrandFile, appFeatureOf, brandFileProblems, checkAsset, namesPlatform } from '../../contracts/apps.js';
+import { codeSecret } from '../../platform/code-key.js';
 import { tenantId } from '../../tenancy.js';
 import { ValidationError } from '../../util.js';
-import { appReviewCodeHash } from '../app-api/sessions.js';
+import { reviewCodeHashWith } from '../app-api/sessions.js';
 import { measureImage } from '../app-builds/images.js';
 import { writeAudit } from '../audit/index.js';
 import { fallbackHost } from '../domains/rules.js';
@@ -399,13 +400,17 @@ export function createAppConfig(ctx) {
       if (!current?.review_phone || !current?.review_code_hash) throw new ValidationError('Give the review number and its code to turn review access on.');
     }
     const id = tid();
-    const hash = phone && code ? appReviewCodeHash(config, { tenantId: id, phone, code }) : null;
+    // Keyed with the code key (R18-KEYS3), so a SESSION_SECRET change leaves it working; taken before the transaction. Without
+    // DATA_KEY (a local run) there is no code key, and the hash is the older SESSION_SECRET form (review_code_keyed false).
+    const key = phone && code ? await codeSecret({ db, secrets: ctx.platform?.secrets }) : null;
+    const hash = phone && code ? reviewCodeHashWith(key ?? config.sessionSecret, { tenantId: id, phone, code }) : null;
     await db.tx(async (t) => {
       if (phone) {
         await t.query(
-          `INSERT INTO app_configs (tenant_id, review_phone, review_code_hash, review_enabled) VALUES ($1, $2, $3, $4)
-           ON CONFLICT (tenant_id) DO UPDATE SET review_phone = EXCLUDED.review_phone, review_code_hash = EXCLUDED.review_code_hash, review_enabled = EXCLUDED.review_enabled, updated_at = now()`,
-          [id, phone, hash, Boolean(enabled)],
+          `INSERT INTO app_configs (tenant_id, review_phone, review_code_hash, review_code_keyed, review_enabled) VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (tenant_id) DO UPDATE SET review_phone = EXCLUDED.review_phone, review_code_hash = EXCLUDED.review_code_hash,
+             review_code_keyed = EXCLUDED.review_code_keyed, review_enabled = EXCLUDED.review_enabled, updated_at = now()`,
+          [id, phone, hash, Boolean(key), Boolean(enabled)],
         );
       } else {
         await t.query(

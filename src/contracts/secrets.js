@@ -19,7 +19,7 @@ import { z } from 'zod';
  * is not known when its value is written is bound to a natural key that is (push_devices, store_access). A value copied
  * to another business's row, another row or another column does not open there.
  */
-export const SECRET_KINDS = Object.freeze(['token', 'gateway', 'courier', 'shopify', 'push', 'totp', 'store_key', 'tag', 'shopper', 'mark', 'coupon', 'report']);
+export const SECRET_KINDS = Object.freeze(['token', 'gateway', 'courier', 'shopify', 'push', 'totp', 'store_key', 'tag', 'shopper', 'mark', 'coupon', 'report', 'code']);
 
 const column = (table, name, key, kind, tenant = true, bind = null) => {
   const sealedTo = bind ?? (tenant && !key.includes('tenant_id') ? ['tenant_id', ...key] : key);
@@ -57,6 +57,9 @@ export const SECRET_COLUMNS = Object.freeze([
   column('coupon_customer_keys', 'key_enc', ['id'], 'coupon', false),
   // The key the report emails' unsubscribe tokens are made with (reports, migration 1051; R18-KEYS2), the same way.
   column('report_token_keys', 'key_enc', ['id'], 'report', false),
+  // The key long-lived codes and links are keyed with (recovery codes, store-review codes, lead opt-out links; migration
+  // 1052, R18-KEYS3): random, made once, so a SESSION_SECRET change leaves them working (src/platform/code-key.js).
+  column('code_keys', 'key_enc', ['id'], 'code', false),
 ]);
 
 /** The SECRET_COLUMNS entry of a table's column, or an error: a value is sealed only to a listed column. */

@@ -5,7 +5,7 @@ import { appGate } from './gate.js';
 import { mountOrderRoutes } from './orders.js';
 import { appSessionsFor } from './sessions.js';
 
-export { afterSignIn, appReviewCodeHash, appSessionsFor, createAppSessions } from './sessions.js';
+export { afterSignIn, appReviewCodeHash, appSessionsFor, createAppSessions, reviewCodeHashWith } from './sessions.js';
 
 /**
  * The shopper app's server (PRD 10.7, 10.12 to 10.14): its gate, its sessions, its feeds and its account, on the business's own
