@@ -2,6 +2,7 @@ import { log, reportError } from '../../platform/log.js';
 import { tenantId } from '../../tenancy.js';
 import { createCustomers, customerApi, FILE_PATH, sweepDownloadFiles } from './customers.js';
 import { createGoogleSignIn } from './google.js';
+import { shopperHashKey } from './keys.js';
 import { legacyAccountPage, legacyAccountRoutes } from './legacy.js';
 import { sharedPlatformRoutes, shopperRoutes } from './routes.js';
 import { createShopperService } from './service.js';
@@ -14,7 +15,8 @@ import { createSharedProfiles } from './shared.js';
  *
  * Tables: shoppers, shopper_sessions, shopper_otps, shopper_addresses (400), and the platform's own shared_* tables (415),
  * which business code cannot read: shared.js reaches them through db.platform and hands a business only what its own
- * shopper needs.
+ * shopper needs. shopper_hash_keys (1047, platform only): the key every shopper hash is made with, stored encrypted and
+ * kept across DATA_KEY rotations (keys.js, src/platform/stored-keys.js).
  *
  * What other modules use:
  *   req.shopper, req.shopperCsrf (also on res.locals)   set on every request inside a business by session.js; null when
@@ -59,6 +61,9 @@ export const shoppers = {
   name: 'shoppers',
 
   setup(ctx) {
+    // The shopper hash key is read (and, the first time, stored) as the app or worker starts, so a transaction never waits
+    // on its first read. A failure here is not kept: the first hash reads it again and reports it.
+    shopperHashKey({ db: ctx.db, config: ctx.config, secrets: ctx.platform?.secrets })().catch(() => {});
     // Other modules reach this business's shoppers through ctx.shoppers (checkout: the cash-on-delivery code and "save my
     // details"). Set here, so the web app and the worker both have it.
     ctx.shoppers = shopperServices(ctx).service;

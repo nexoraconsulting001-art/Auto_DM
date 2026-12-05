@@ -6,7 +6,7 @@ import { log, reportError } from '../../platform/log.js';
 import { visitorIdFrom } from '../../platform/visitor.js';
 import { openedPageOf } from '../pages/opened.js';
 import { tenantId } from '../../tenancy.js';
-import { CouponUsedUpError, redeem } from '../coupons/rules.js';
+import { couponCustomerKeys, CouponUsedUpError, redeem } from '../coupons/rules.js';
 import { OutOfStockError, commit, raiseLowStock, reserve } from '../inventory/stock.js';
 import { changeOrder } from '../orders/state.js';
 import { shopperServices } from '../shoppers/index.js';
@@ -127,7 +127,7 @@ async function startPayment(ctx, order, req) {
 }
 
 export async function placeOrder(ctx, req, body) {
-  const { db, platform, config } = ctx;
+  const { db, platform } = ctx;
   const hit = await platform.rateLimit.hit('order_attempts', req.ip ?? '', STORE_LIMITS.orderAttempts);
   if (!hit.allowed) {
     const err = new ApiError('rate_limited', 'Too many attempts. Please wait a few minutes and try again.');
@@ -160,6 +160,9 @@ export async function placeOrder(ctx, req, body) {
   const visitorId = visitorIdFrom(req);
   const codRisk = await codRiskFor(ctx, { paymentMode: body.paymentMode, shopper });
   const settings = await ctx.repos.settings.getAll();
+  // The coupon customer key (R18-KEYS) is a platform read: taken before the order's transaction opens, then kept.
+  const customerKeys = couponCustomerKeys(ctx);
+  if (body.couponCode) await customerKeys();
   let low = [];
   let order;
   try {
@@ -204,7 +207,7 @@ export async function placeOrder(ctx, req, body) {
       await reserve(t, { orderId: created.id, items, expiresAt: holdUntil });
       if (priced.coupon) {
         const saved = priced.coupon.freeShipping ? priced.deliveryFee : priced.coupon.discountPaise;
-        await redeem(t, { coupon: priced.coupon.coupon, orderId: created.id, shopperId: shopper?.id ?? null, phone, discountPaise: saved, config });
+        await redeem(t, { coupon: priced.coupon.coupon, orderId: created.id, shopperId: shopper?.id ?? null, phone, discountPaise: saved, customerKeys });
       }
       // The referral is recorded with the reward this price took (9.21). A friend is referred once: if another order of theirs
       // recorded it first, this one was priced with a reward it no longer has and is refused, with the new price.

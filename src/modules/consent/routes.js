@@ -8,7 +8,7 @@ import { log, reportError } from '../../platform/log.js';
 import { visitorIdFrom } from '../../platform/visitor.js';
 import { tenantId, withTenant } from '../../tenancy.js';
 import { loadBuyerLayout, sendBuyerPage } from '../../views/buyer/index.js';
-import { readToken, signToken } from '../shoppers/keys.js';
+import { readTokenWith, signTokenWith } from '../shoppers/keys.js';
 import { isBuyerPage } from '../traffic/page-kinds.js';
 import { bannerHtml, policyPage, unsubscribePage } from './views.js';
 
@@ -26,16 +26,17 @@ const route = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).ca
 
 /**
  * The unsubscribe link for a message (9.18: withdrawing is as easy as giving consent). Direct, on the business's own
- * address, and good for 400 days. Call inside the business. `origin` is the business's buyer address.
+ * address, and good for 400 days. Call inside the business. `origin` is the business's buyer address. Signed with the
+ * shopper hash key (store.hashKey), so a link stays good, and its hashes keep matching the ledger, across a DATA_KEY rotation.
  */
-export function unsubscribeUrl(config, store, { origin, shopperId, phone, email, channel, purpose = 'marketing' }) {
-  const keys = store.keysOf({ shopperId, phone: channel === 'whatsapp' ? phone : undefined, email: channel === 'email' ? email : undefined });
-  const token = signToken(config, 'unsubscribe', { t: tenantId(), s: keys.shopperId, p: keys.phoneHash, e: keys.emailHash, u: purpose, c: channel }, UNSUBSCRIBE_DAYS * 86_400_000);
+export async function unsubscribeUrl(store, { origin, shopperId, phone, email, channel, purpose = 'marketing' }) {
+  const keys = await store.keysOf({ shopperId, phone: channel === 'whatsapp' ? phone : undefined, email: channel === 'email' ? email : undefined });
+  const token = signTokenWith(await store.hashKey(), 'unsubscribe', { t: tenantId(), s: keys.shopperId, p: keys.phoneHash, e: keys.emailHash, u: purpose, c: channel }, UNSUBSCRIBE_DAYS * 86_400_000);
   return `${String(origin).replace(/\/+$/, '')}/unsubscribe/${token}`;
 }
 
-function readUnsubscribe(config, token) {
-  const t = readToken(config, 'unsubscribe', token);
+async function readUnsubscribe(store, token) {
+  const t = readTokenWith(await store.hashKey(), 'unsubscribe', token);
   if (!t || t.t !== tenantId() || !['marketing', 'order_updates'].includes(t.u) || !['whatsapp', 'email'].includes(t.c)) return null;
   if (!t.s && !t.p && !t.e) return null;
   return t;
@@ -91,7 +92,7 @@ export function bannerMiddleware(ctx) {
 }
 
 export function consentRoutes(ctx, { store, requests, privacy }) {
-  const { repos, config, platform } = ctx;
+  const { repos, platform } = ctx;
   const r = express.Router();
   const layoutPage = async (res, build, status = 200) => {
     const layout = await loadBuyerLayout(repos);
@@ -154,7 +155,7 @@ export function consentRoutes(ctx, { store, requests, privacy }) {
   // ---- one tap from a message (S-64) ----
   r.get('/unsubscribe/:token', route(async (req, res) => {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-    const t = readUnsubscribe(config, req.params.token);
+    const t = await readUnsubscribe(store, req.params.token);
     return layoutPage(res, (layout) => unsubscribePage(layout, t
       ? { state: 'ask', purpose: t.u, channel: t.c, token: req.params.token, shopperCsrf: req.shopperCsrf ?? '', sellerCsrf: req.csrf ?? '' }
       : { state: 'bad' }), t ? 200 : 404);
@@ -163,7 +164,7 @@ export function consentRoutes(ctx, { store, requests, privacy }) {
   // The page's button, and a mail app's own one-click unsubscribe (RFC 8058), which posts to the link itself.
   r.post('/unsubscribe/:token', route(async (req, res) => {
     res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-    const t = readUnsubscribe(config, req.params.token);
+    const t = await readUnsubscribe(store, req.params.token);
     if (!t) return layoutPage(res, (layout) => unsubscribePage(layout, { state: 'bad' }), 404);
     // Straight to the ledger: the link holds keyed hashes, which platform.consent's subject has no field for.
     await store.provider.revoke({ subject: { shopperId: t.s ?? undefined, phoneHash: t.p ?? undefined, emailHash: t.e ?? undefined }, purpose: t.u, channel: t.c, source: 'unsubscribe' });

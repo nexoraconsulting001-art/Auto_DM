@@ -1,22 +1,27 @@
 import crypto from 'node:crypto';
 import { formatRupees } from '../../contracts/catalog.js';
 import { currentChannel } from '../../platform/channel.js';
+import { seededHashKey } from '../../platform/stored-keys.js';
 import { tenantId } from '../../tenancy.js';
 import { splitDiscount } from '../checkout/pricing.js';
 
 /**
  * Coupon rules (PRD 9.14). One coupon per order, the same whatever case the shopper types it in.
  *
- *   evaluate(q, { code, lines, phone?, shopperId?, lock?, config }) -> null | { applied, message, coupon, discountPaise, freeShipping, shares }
+ *   evaluate(q, { code, lines, phone?, shopperId?, lock?, customerKeys }) -> null | { applied, message, coupon, discountPaise, freeShipping, shares }
  *       Works a code out against priced lines. Changes nothing. With `lock` (inside the order's transaction) the coupon row
  *       is locked first, so every redemption of one code happens one at a time and each sees the ones before it (S-47).
- *   redeem(t, { coupon, orderId, shopperId, phone, discountPaise, config })
+ *   redeem(t, { coupon, orderId, shopperId, phone, discountPaise, customerKeys })
  *       Counts the use and writes the redemption, in the order's transaction. The count goes up only while it is under the
  *       limit, and the database's own check (used_count <= max_uses) is the second lock.
  *   release(t, orderId)   a cancelled order's use stops counting, once.
  *   reapply(t, orderId)   a reinstated order's use counts again, once (never over max_uses; overLimit says it was not counted).
  *
  * A customer is known by a keyed hash of the phone number, so a guest's uses count too (S-46) and no number is copied.
+ * The key is the coupons' own stored key (R18-KEYS; coupon_customer_keys, migration 1048; src/platform/stored-keys.js),
+ * kept across DATA_KEY rotations, so a use counted before a rotation still counts after it. It was made, the first time
+ * it was needed, with the key derived from DATA_KEY that every customer key was made with until then. `customerKeys` is
+ * couponCustomerKeys(ctx); take its key before the order's transaction where you can (it is read once, then kept).
  *
  * An app-only coupon (coupons.app_only, Phase 6, P-63) applies only when the request came through the shopper app's gate with a valid app
  * session (currentChannel() is 'app'); anywhere else it is refused with APP_ONLY_MESSAGE. A trigger on coupon_redemptions is the second lock.
@@ -28,23 +33,21 @@ export const normalizeCode = (code) => String(code ?? '').trim().toUpperCase();
 /** The last ten digits of an Indian number, which is how one person's number is recognised however it was typed. */
 export const phoneDigits = (phone) => String(phone ?? '').replace(/\D/g, '').slice(-10);
 
-const keyCache = new WeakMap();
-function hashKey(config = {}) {
-  let key = keyCache.get(config);
-  if (!key) {
-    const secret = config.dataKey || config.sessionSecret;
-    if (!secret) throw new Error('Coupon limits need DATA_KEY or SESSION_SECRET');
-    key = crypto.createHash('sha256').update(`coupon-customer\n${secret}`).digest();
-    keyCache.set(config, key);
-  }
-  return key;
-}
-export const customerKey = (config, phone) => crypto.createHmac('sha256', hashKey(config)).update(`${tenantId()}\n${phoneDigits(phone)}`).digest('hex');
+/** The coupon customer key of an app or worker: () => Promise<Buffer>. `ctx` gives db, config and platform.secrets. */
+export const couponCustomerKeys = (ctx) => seededHashKey(
+  { db: ctx.db, config: ctx.config, secrets: ctx.platform?.secrets },
+  { table: 'coupon_customer_keys', name: 'coupon customer key', label: 'coupon-customer' },
+);
+const customerKey = (key, phone) => crypto.createHmac('sha256', key).update(`${tenantId()}\n${phoneDigits(phone)}`).digest('hex');
+const needKeys = (customerKeys) => {
+  if (typeof customerKeys !== 'function') throw new Error('Coupon limits need the coupon customer key (couponCustomerKeys)');
+  return customerKeys;
+};
 
 const refused = (code, message, coupon = null) => ({ applied: false, message, coupon, code, discountPaise: 0, freeShipping: false, shares: null });
 
 /** `lines` are priced lines that can be bought ({ productId, linePaise }). */
-export async function evaluate(q, { code: typed, lines, phone = '', shopperId = null, lock = false, now = new Date(), config = {} }) {
+export async function evaluate(q, { code: typed, lines, phone = '', shopperId = null, lock = false, now = new Date(), customerKeys }) {
   const tid = tenantId();
   const code = normalizeCode(typed);
   if (!code) return null;
@@ -76,7 +79,7 @@ export async function evaluate(q, { code: typed, lines, phone = '', shopperId = 
     if (coupon.max_uses_per_customer !== null) {
       const [{ n }] = await q.query(
         `SELECT count(*)::int AS n FROM coupon_redemptions WHERE tenant_id = $1 AND coupon_id = $2 AND customer_key = $3 AND status = 'applied'`,
-        [tid, coupon.id, customerKey(config, phone)],
+        [tid, coupon.id, customerKey(await needKeys(customerKeys)(), phone)],
       );
       if (n >= coupon.max_uses_per_customer) return refused(code, 'You’ve already used this code.', coupon);
     }
@@ -114,8 +117,9 @@ export class CouponUsedUpError extends Error {
   }
 }
 
-export async function redeem(t, { coupon, orderId, shopperId = null, phone, discountPaise, config = {} }) {
+export async function redeem(t, { coupon, orderId, shopperId = null, phone, discountPaise, customerKeys }) {
   const tid = tenantId();
+  const key = await needKeys(customerKeys)();
   const [counted] = await t.query(
     'UPDATE coupons SET used_count = used_count + 1, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND (max_uses IS NULL OR used_count < max_uses) RETURNING id',
     [tid, coupon.id],
@@ -123,7 +127,7 @@ export async function redeem(t, { coupon, orderId, shopperId = null, phone, disc
   if (!counted) throw new CouponUsedUpError();
   await t.query(
     `INSERT INTO coupon_redemptions (tenant_id, coupon_id, order_id, shopper_id, customer_key, discount_paise) VALUES ($1, $2, $3, $4, $5, $6)`,
-    [tid, coupon.id, orderId, shopperId, customerKey(config, phone), discountPaise],
+    [tid, coupon.id, orderId, shopperId, customerKey(key, phone), discountPaise],
   );
 }
 

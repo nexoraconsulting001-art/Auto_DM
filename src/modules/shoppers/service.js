@@ -4,7 +4,7 @@ import { AddressInput } from '../../contracts/store-routes.js';
 import { log } from '../../platform/log.js';
 import { tenantId } from '../../tenancy.js';
 import { ValidationError } from '../../util.js';
-import { keyedHash, newToken, safeEqual, toE164, tokenHash } from './keys.js';
+import { newToken, safeEqual, shopperHashing, toE164, tokenHash } from './keys.js';
 
 /**
  * Shoppers of one business (PRD 9.3, 9.4): the people, their sign-ins on each device, one-time codes and saved addresses.
@@ -51,8 +51,13 @@ export function parseAddress(input) {
 }
 
 export function createShopperService({ db, config, platform, shopperMessages }) {
-  const phoneHash = (phone) => keyedHash(config, `phone:${tenantId()}`, phone);
-  const codeHash = (otpId, code) => keyedHash(config, `otp:${tenantId()}:${otpId}`, code);
+  // The shopper hash key (keys.js): kept across DATA_KEY rotations. `hashes()` is taken before a transaction opens.
+  const keyed = shopperHashing({ db, config, secrets: platform?.secrets });
+  const phoneHash = (phone) => keyed(`phone:${tenantId()}`, phone);
+  const hashes = async () => {
+    const hash = await keyed.ready();
+    return { phone: (phone) => hash(`phone:${tenantId()}`, phone), code: (otpId, code) => hash(`otp:${tenantId()}:${otpId}`, code) };
+  };
 
   const shoppers = {
     async get(id, runner = db) {
@@ -147,7 +152,8 @@ export function createShopperService({ db, config, platform, shopperMessages }) 
       const wait = (ms) => new OtpError('rate_limited', `Too many codes requested. Try again in ${Math.max(1, Math.ceil(ms / 60_000))} minutes.`, { status: 429, retryAfterMs: ms });
       const byIp = await platform.rateLimit.hit('otp_sends_ip', String(ip), { limit: OTP.sendsPerIpPerHour, windowMs: HOUR_MS });
       if (!byIp.allowed) throw wait(byIp.retryAfterMs);
-      const hash = phoneHash(e164);
+      const hashed = await hashes();
+      const hash = hashed.phone(e164);
       const byNumber = await platform.rateLimit.hit('otp_sends', `${tenantId()}:${hash}`, { limit: OTP.sendsPerHour, windowMs: HOUR_MS });
       if (!byNumber.allowed) throw wait(byNumber.retryAfterMs);
 
@@ -163,7 +169,7 @@ export function createShopperService({ db, config, platform, shopperMessages }) 
            VALUES ($1, $2, $3, repeat('0', 64), $4, now() + make_interval(secs => $5)) RETURNING id`,
           [tenantId(), purpose, hash, String(checkoutKey).slice(0, 80), OTP.validMs / 1000],
         );
-        await t.query('UPDATE shopper_otps SET code_hash = $3 WHERE tenant_id = $1 AND id = $2', [tenantId(), row.id, codeHash(row.id, code)]);
+        await t.query('UPDATE shopper_otps SET code_hash = $3 WHERE tenant_id = $1 AND id = $2', [tenantId(), row.id, hashed.code(row.id, code)]);
         return row.id;
       });
 
@@ -186,7 +192,8 @@ export function createShopperService({ db, config, platform, shopperMessages }) 
       const e164 = toE164(phone);
       const wrong = () => new OtpError('validation_failed', 'That code isn’t right or has expired. Check it, or ask for a new one.');
       if (!e164 || !/^[0-9]+$/.test(String(code)) || (purpose === 'cod' && !checkoutKey)) throw wrong();
-      const hash = phoneHash(e164);
+      const hashed = await hashes();
+      const hash = hashed.phone(e164);
       const run = async (tx) => {
         const [row] = await tx.query(
           `SELECT id, code_hash, attempts, checkout_key FROM shopper_otps
@@ -195,7 +202,7 @@ export function createShopperService({ db, config, platform, shopperMessages }) 
           [tenantId(), hash, purpose],
         );
         if (!row) return { ok: false };
-        const right = safeEqual(row.code_hash, codeHash(row.id, String(code))) && (purpose !== 'cod' || row.checkout_key === String(checkoutKey));
+        const right = safeEqual(row.code_hash, hashed.code(row.id, String(code))) && (purpose !== 'cod' || row.checkout_key === String(checkoutKey));
         if (!right) {
           const attempts = row.attempts + 1;
           await tx.query(
@@ -225,7 +232,7 @@ export function createShopperService({ db, config, platform, shopperMessages }) 
       if (!e164 || !checkoutKey) return false;
       const [row] = await db.query(
         `SELECT 1 FROM shopper_otps WHERE tenant_id = $1 AND phone_hash = $2 AND purpose = 'cod' AND checkout_key = $3 AND consumed_at > now() - interval '30 minutes' LIMIT 1`,
-        [tenantId(), phoneHash(e164), String(checkoutKey)],
+        [tenantId(), await phoneHash(e164), String(checkoutKey)],
       );
       return Boolean(row);
     },

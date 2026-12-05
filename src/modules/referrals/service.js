@@ -4,8 +4,8 @@ import { REFERRAL_CODE, REFERRAL_PARAM } from '../../contracts/billing.js';
 import { platformAppHostOf, platformSiteUrlOf } from '../../config.js';
 import { localPhone } from '../../contracts/accounts.js';
 import { SELLER_ROLES } from '../../contracts/api/access.js';
-import { secretBinding } from '../../contracts/secrets.js';
 import { log } from '../../platform/log.js';
+import { STORED_KEY_BYTES, storedKey } from '../../platform/stored-keys.js';
 import { platformHostOf } from '../platform-console/host.js';
 import { normalizeHost } from '../../tenancy.js';
 
@@ -48,30 +48,18 @@ export async function recordReferral(t, { code, referredTenantId, personId }) {
   return { referrerId, state };
 }
 
-export const MARK_KEY_BYTES = 32;
-const MARK_KEY_BINDING = secretBinding('payment_mark_keys', 'key_enc', { id: 1 });
+export const MARK_KEY_BYTES = STORED_KEY_BYTES;
 
 /**
  * The key payment-method marks are made with (R18-MARK, migration 1046): 32 random bytes, made once and stored in
- * payment_mark_keys encrypted with the secrets envelope, sealed to that row. A DATA_KEY rotation re-wraps it like every
- * other stored secret (secrets.rewrap), so the key, and with it every mark, stays the same across rotations. Read through
- * `platformDb` (db.platform), before the caller's own transaction. Two processes making it at once keep the first.
- * Throws when the secrets store has no DATA_KEY: a mark is never made with a key anyone could know.
+ * payment_mark_keys encrypted with the secrets envelope, sealed to that row (storedKey, src/platform/stored-keys.js). A
+ * DATA_KEY rotation re-wraps it like every other stored secret (secrets.rewrap), so the key, and with it every mark, stays
+ * the same across rotations. Read through `platformDb` (db.platform), before the caller's own transaction. Two processes
+ * making it at once keep the first. Throws when the secrets store has no DATA_KEY: a mark is never made with a key anyone
+ * could know.
  */
-export async function paymentMarkKey(platformDb, secrets) {
-  if (!secrets?.configured) throw new Error('Payment-method marks need DATA_KEY');
-  const read = async () => (await platformDb.query('SELECT key_enc FROM payment_mark_keys WHERE id = 1'))[0]?.key_enc ?? null;
-  let stored = await read();
-  if (!stored) {
-    const fresh = crypto.randomBytes(MARK_KEY_BYTES);
-    const sealed = secrets.encrypt(fresh.toString('base64'), MARK_KEY_BINDING);
-    fresh.fill(0);
-    await platformDb.query('INSERT INTO payment_mark_keys (id, key_enc) VALUES (1, $1) ON CONFLICT (id) DO NOTHING', [sealed]);
-    stored = await read();
-  }
-  const key = Buffer.from(secrets.decrypt(stored, MARK_KEY_BINDING), 'base64');
-  if (key.length !== MARK_KEY_BYTES) throw new Error('The payment-mark key is not 32 bytes');
-  return key;
+export function paymentMarkKey(platformDb, secrets) {
+  return storedKey(platformDb, secrets, { table: 'payment_mark_keys', name: 'payment-mark key', seed: () => crypto.randomBytes(MARK_KEY_BYTES) });
 }
 
 /** The fixed key marks were made with before migration 1046. Only read, to match those older marks (notePaymentMethod). */

@@ -3,7 +3,7 @@ import { log } from '../../platform/log.js';
 import { tenantId } from '../../tenancy.js';
 import { readCursor, writeCursor } from '../admin-api/paging.js';
 import { writeAudit } from '../audit/index.js';
-import { keyedHash, normalEmail } from '../shoppers/keys.js';
+import { normalEmail, shopperHashing } from '../shoppers/keys.js';
 
 /**
  * A shopper's data requests at one business (PRD 9.18, S-63): seeing what is held (access) and having it erased.
@@ -40,7 +40,9 @@ function phoneForms(phone) {
   return [...forms];
 }
 
-export function createDataRequests({ db, config, storage }) {
+/** `secrets` is the platform's secrets store: it keeps the shopper hash key the sign-in codes are found by (shoppers/keys.js). */
+export function createDataRequests({ db, config, storage, secrets }) {
+  const keyed = shopperHashing({ db, config, secrets });
   const toRequest = (row) => ({
     id: Number(row.id), shopperId: row.shopper_id ?? null, kind: row.kind, status: row.status, source: row.source,
     summary: Object.fromEntries(Object.entries(row.summary ?? {}).map(([k, v]) => [k, Number(v) || 0])), requestedAt: row.requested_at, completedAt: row.completed_at ?? null,
@@ -62,8 +64,11 @@ export function createDataRequests({ db, config, storage }) {
     return o.n + r.n;
   }
 
-  /** Runs one erasure inside `t`. Returns { done, summary, files } where files are storage keys to remove after commit. */
-  async function erase(t, shopperId) {
+  /**
+   * Runs one erasure inside `t`. Returns { done, summary, files } where files are storage keys to remove after commit.
+   * `hash` is the shopper hash function (keyed.ready()), taken before the transaction.
+   */
+  async function erase(t, shopperId, hash) {
     const [shopper] = await t.query('SELECT id, phone, phone_verified_at, email FROM shoppers WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenantId(), shopperId]);
     if (!shopper) return { done: true, summary: { shoppers: 0 }, files: [] };
     const orderIds = await orderIdsOf(t, shopper);
@@ -106,8 +111,7 @@ export function createDataRequests({ db, config, storage }) {
       [tenantId(), leadPhones, email],
     ));
     if (shopper.phone) {
-      const hash = keyedHash(config, `phone:${tenantId()}`, shopper.phone);
-      count('codes', await t.query('DELETE FROM shopper_otps WHERE tenant_id = $1 AND phone_hash = $2 RETURNING id', [tenantId(), hash]));
+      count('codes', await t.query('DELETE FROM shopper_otps WHERE tenant_id = $1 AND phone_hash = $2 RETURNING id', [tenantId(), hash(`phone:${tenantId()}`, shopper.phone)]));
     }
     const [{ n: addresses }] = await t.query('SELECT count(*)::int AS n FROM shopper_addresses WHERE tenant_id = $1 AND shopper_id = $2', [tenantId(), shopper.id]);
     summary.addresses = addresses;
@@ -128,6 +132,7 @@ export function createDataRequests({ db, config, storage }) {
   /** Works a request now: an erasure runs or waits for open orders, an access request is answered at once. */
   async function process(id, { actor = 'system' } = {}) {
     let files = [];
+    const hash = await keyed.ready();
     const result = await db.tx(async (t) => {
       const [row] = await t.query(`SELECT * FROM data_requests WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, [tenantId(), id]);
       if (!row || !['requested', 'processing'].includes(row.status)) return row;
@@ -137,7 +142,7 @@ export function createDataRequests({ db, config, storage }) {
         return done;
       }
       const shopperId = row.shopper_id;
-      const outcome = await erase(t, shopperId);
+      const outcome = await erase(t, shopperId, hash);
       if (!outcome.done) {
         const [waiting] = await t.query(`UPDATE data_requests SET status = 'requested', summary = $3 WHERE tenant_id = $1 AND id = $2 RETURNING *`, [tenantId(), id, JSON.stringify(outcome.summary)]);
         return waiting;
