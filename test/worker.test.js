@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { backupStorage, pgEnv, runBackup, runRestore } from '../src/backup.js';
 import { MIGRATIONS_DIR, openDb, runMigrations } from '../src/db/index.js';
+import { endBackgrounds } from '../src/platform/background.js';
 import { createPlatform } from '../src/platform/index.js';
 import { createQueue } from '../src/platform/queue.js';
 import { bindTenant, createRepos } from '../src/repos/index.js';
@@ -45,9 +46,11 @@ test('housekeeping removes only what is past its retention', async () => {
   assert.deepEqual((await db.platform.query('SELECT status FROM jobs ORDER BY status')).map((r) => r.status), ['done', 'failed']);
 });
 
-test('the worker schedules housekeeping once per hour however many workers run', async () => {
+test('the worker schedules housekeeping once per hour however many workers run', async (t) => {
   const db = await openTestDb();
   const platform = createPlatform({ storageDriver: 'memory', queueDriver: 'pg', analyticsDriver: 'pg', cacheDriver: 'memory' }, { db });
+  // registerJobs starts the notifications poll: it stops with the test, before the file's end drops the database (R15-BG-1).
+  t.after(() => endBackgrounds([platform]));
   const config = { backupStorageDriver: '' };
   const schedule = registerJobs({ db, platform: { ...platform, queue: { ...platform.queue, work() {}, every: platform.queue.every.bind(platform.queue), enqueue: platform.queue.enqueue } }, config });
   await Promise.all([schedule(), schedule(), schedule()]);
@@ -57,9 +60,10 @@ test('the worker schedules housekeeping once per hour however many workers run',
   assert.equal(queues.includes(BACKUP), false, 'no backup without backup storage');
 });
 
-test('backups are scheduled only when backup storage is set', async () => {
+test('backups are scheduled only when backup storage is set', async (t) => {
   const db = await openTestDb();
   const platform = createPlatform({ storageDriver: 'memory', queueDriver: 'pg', analyticsDriver: 'pg', cacheDriver: 'memory' }, { db });
+  t.after(() => endBackgrounds([platform]));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bhava-backups-'));
   const config = { backupStorageDriver: 'local', backupStorageDir: dir, databaseUrl: '' };
   const schedule = registerJobs({ db, platform: { ...platform, queue: { ...platform.queue, work() {}, every: platform.queue.every.bind(platform.queue), enqueue: platform.queue.enqueue } }, config });

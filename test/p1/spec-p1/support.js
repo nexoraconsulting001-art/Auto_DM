@@ -16,6 +16,7 @@ import { DRAIN_QUEUE } from '../../../src/modules/compliance/send.js';
 import { config as baseConfig } from '../../../src/config.js';
 import { platformRouteList, routeList } from '../../../src/contracts/api/index.js';
 import { createInstagram } from '../../../src/instagram.js';
+import { endBackgrounds } from '../../../src/platform/background.js';
 import { createPlatform } from '../../../src/platform/index.js';
 import { createSecrets } from '../../../src/platform/secrets.js';
 import { createRepos } from '../../../src/repos/index.js';
@@ -362,10 +363,16 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
       if (closed) return;
       closed = true;
       world.startWorker();
-      await Promise.all(workers.map((w) => w.drivers.queue.close()));
-      // registerJobs starts the notifications poll; left running, it polls this world's closed database for the rest of the file.
-      await Promise.all(workers.map((w) => w.schedule.context?.notify?.close?.()));
-      await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
+      // As the worker's and the server's drains: the loops stop (the worker's notify poll among them), the worker's jobs in
+      // flight finish and the server closes, the batches are written, and only then do the queues and the database close (R15-BG-1).
+      await endBackgrounds([webDrivers, ...workers.map((w) => w.drivers)], {
+        async between() {
+          await Promise.all(workers.map((w) => w.drivers.queue.close()));
+          // notify.close() also closes the push connection the worker's notify opened.
+          await Promise.all(workers.map((w) => w.schedule.context?.notify?.close?.()));
+          await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
+        },
+      });
       await webDrivers.queue.close();
       await graph?.close();
       await meta.close();

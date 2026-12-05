@@ -19,6 +19,7 @@ import { ROLLUP_STORES, TRAFFIC_PATHS, VISITOR_COOKIE } from '../../../src/contr
 import { createInstagram } from '../../../src/instagram.js';
 import { monthlyDue, weeklyDue } from '../../../src/modules/reports/clock.js';
 import { createAnalytics } from '../../../src/platform/analytics.js';
+import { endBackgrounds } from '../../../src/platform/background.js';
 import { createConsent } from '../../../src/platform/consent.js';
 import { createPlatform } from '../../../src/platform/index.js';
 import { createSecrets } from '../../../src/platform/secrets.js';
@@ -431,6 +432,8 @@ export async function openP2World({ overrides = {}, defaultTenant = '' } = {}) {
     meta, google, consent, webDrivers, db: rawDb, rawDb, platform, config, ig, base, port, secrets, server, gate,
     rollups: createAnalytics({ analyticsDriver: 'pg' }, { db: rawDb }).rollups,
     tick, tickTogether, settle, travel, webhook, addWorker,
+    /** The background work of the web server and of every worker (platform.background), each its own. */
+    backgrounds: () => [webDrivers, ...workers.map((w) => w.drivers)].map((d) => d.background),
     stopWorker() { gate.open = false; },
     startWorker() {
       gate.open = true;
@@ -441,10 +444,16 @@ export async function openP2World({ overrides = {}, defaultTenant = '' } = {}) {
       if (closed) return;
       closed = true;
       world.startWorker();
-      await Promise.all(workers.map((w) => w.drivers.queue.close()));
-      await new Promise((resolve) => {
-        server.closeAllConnections();
-        server.close(resolve);
+      // As the worker's and the server's drains: the loops stop (the worker's notify poll among them), the worker's jobs in
+      // flight finish and the server closes, the batches are written, and only then do the queues and the database close (R15-BG-1).
+      await endBackgrounds([webDrivers, ...workers.map((w) => w.drivers)], {
+        async between() {
+          await Promise.all(workers.map((w) => w.drivers.queue.close()));
+          await new Promise((resolve) => {
+            server.closeAllConnections();
+            server.close(resolve);
+          });
+        },
       });
       await webDrivers.queue.close();
       await google.close();

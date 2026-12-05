@@ -13,6 +13,7 @@ import { ORDER_EVENTS } from '../../../src/contracts/orders.js';
 import { MODULES } from '../../../src/modules/index.js';
 import { PrefsError, createNotify } from '../../../src/modules/notifications/index.js';
 import { changeOrder } from '../../../src/modules/orders/state.js';
+import { endBackgrounds } from '../../../src/platform/background.js';
 import { createPlatform } from '../../../src/platform/index.js';
 import { withTenant } from '../../../src/tenancy.js';
 import { registerJobs } from '../../../src/worker.js';
@@ -44,8 +45,8 @@ before(async () => {
   ownerId = (await app.repos.users.findByPhone(OWNER.phone)).id;
 });
 after(async () => {
-  app?.ctx.notify.close();
-  app?.close();
+  await app?.ctx.notify.close();
+  await app?.close();
   await whatsapp?.close();
 });
 
@@ -228,7 +229,10 @@ test('the app and the worker both carry ctx.notify, and each channel reports whe
   const drivers = createPlatform(app.config, { db: app.db });
   const schedule = registerJobs({ db: app.db, platform: { ...drivers, queue: { ...drivers.queue, work() {} } }, config: app.config });
   assert.equal(typeof schedule.context.notify.emit, 'function');
-  schedule.context.notify.close();
+  // registerJobs started the worker's notifications poll: its loops stop and its batches are written before the test goes on
+  // (R15-BG-1); notify.close() then closes its push connection.
+  await endBackgrounds([drivers]);
+  await schedule.context.notify.close();
 
   const bare = createNotify({ db: app.db, providers: {}, config: {} });
   assert.deepEqual(bare.channels(), { push: { android: false, ios: false }, email: false, whatsapp: false, inapp: true });

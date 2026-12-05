@@ -9,6 +9,7 @@ import { currentTenant } from '../src/tenancy.js';
 import { createApp } from '../src/server.js';
 import { config } from '../src/config.js';
 import { createPlatform } from '../src/platform/index.js';
+import { endBackgrounds } from '../src/platform/background.js';
 import { createSecrets } from '../src/platform/secrets.js';
 
 export const REEL_ID = '18475694065114168';
@@ -323,7 +324,12 @@ export async function startApp({ ig = fakeIg(), overrides = {}, modules, logins 
   const app = createApp({ db, ig, config: appConfig, platform: { ...drivers, cache: ownCacheKeys(drivers.cache, redisKeys.id) }, ...(modules ? { modules } : {}) });
   const server = app.listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;
-  return { db, repos, platform, tenant, ig, base, port: server.address().port, config: appConfig, ctx: app.locals.ctx, close: () => server.close() };
+  // close() stops the listener, then the app's own background work, before the file's end drops the database (R15-BG-1).
+  const close = async () => {
+    server.close();
+    await endBackgrounds([drivers]);
+  };
+  return { db, repos, platform, tenant, ig, base, port: server.address().port, config: appConfig, ctx: app.locals.ctx, close };
 }
 
 /** Logs in through /login and returns the session cookie plus a CSRF token read from `csrfPage`. */

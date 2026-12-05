@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import { MODULES } from '../../../src/modules/index.js';
 import { QUEUE_TICK, jobHandlers } from '../../../src/modules/reports/jobs.js';
+import { endBackgrounds } from '../../../src/platform/background.js';
 import { createPlatform } from '../../../src/platform/index.js';
 import { bindTenant, createRepos } from '../../../src/repos/index.js';
 import { withTenant } from '../../../src/tenancy.js';
@@ -35,11 +36,14 @@ export async function openWorld(t, { at = Date.now() } = {}) {
   const repos = createRepos(app.db, { storage: drivers.storage, secrets: drivers.secrets, modules: MODULES });
   const jobCtx = { db: app.db, repos, platform: drivers, config, ig: app.ig, modules: MODULES };
   const handlers = jobHandlers(jobCtx);
+  // The worker's side ends as src/worker.js drains: its loops stop, its queue closes (when it has consumers), its batches are
+  // written, before the file's end drops the database (R15-BG-1).
+  let consuming = false;
+  t.after(() => endBackgrounds([drivers], { between: () => (consuming ? drivers.queue.close?.() : undefined) }));
 
   // The pg queue can be drained by hand. A queue that has consumers of its own (BullMQ on the CI production profile) has no drain(): its handlers are
   // registered once, as src/worker.js does, and a run waits until this module's queues hold nothing queued, delayed or running.
   const names = Object.keys(handlers).filter((name) => name !== QUEUE_TICK);
-  let consuming = false;
   async function waitIdle() {
     const stop = Date.now() + 60_000;
     for (let quiet = 0; quiet < 3 && Date.now() < stop;) {
@@ -57,7 +61,6 @@ export async function openWorld(t, { at = Date.now() } = {}) {
       if (!consuming) {
         for (const name of names) drivers.queue.work(name, handlers[name]);
         consuming = true;
-        t.after(() => drivers.queue.close?.());
       }
       await waitIdle();
       return;
