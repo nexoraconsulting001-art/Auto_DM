@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import sharp from 'sharp';
-import { ASSET_SPECS, STORE_LIMITS, accepted, addAppShop, addP4Shop, apps, hit, multipart, namesPlatform, operatorOf, refusedStatus, sleep, useP6World } from './kit.js';
+import { ASSET_SPECS, STORE_LIMITS, accepted, addAppShop, addP4Shop, apps, hit, multipart, namesPlatform, newPhone, operatorOf, refusedStatus, sleep, useP6World } from './kit.js';
 
 const world = useP6World();
 const key = () => `req-${crypto.randomUUID().slice(0, 20)}`;
@@ -21,11 +21,17 @@ async function image(shop, { width = 1024, height = 1024, alpha = false, color =
   return res.json().url.split('/').pop();
 }
 
-/** A business whose app details are complete: icon, colours, links, both stores. */
+/**
+ * A business whose app details are complete: icon, colours, links, both stores, and the store-review sign-in our team turns on
+ * for the client (platform.setAppReviewAccess, PRD 10.14 demo access; the pre-submit demo_access check needs it).
+ */
 async function readyBrand(options = {}) {
   const shop = await addAppShop(world, { platforms: ['android', 'ios'], ...options });
   const iconMediaId = await image(shop);
   accepted(await shop.send('PUT', '/app-publishing', { iconMediaId }), 'Saving the icon');
+  const operator = await operatorOf(world);
+  const review = await operator.send('PUT', `/tenants/${shop.tenantId}/app-review-access`, { phone: newPhone(), code: '246810', enabled: true });
+  assert.equal(review.status, 204, `Turning review access on answered ${review.status}: ${review.text.slice(0, 200)}`);
   return shop;
 }
 
