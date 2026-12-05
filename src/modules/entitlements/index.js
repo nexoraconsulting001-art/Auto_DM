@@ -115,8 +115,11 @@ export function entitlementsRepo(db) {
       const rows = [...included, ...own]; // a business's own row comes last, so it replaces the plan's
       const features = {};
       for (const row of rows) if (row.feature) features[row.feature] = { on: Boolean(row.enabled), limit: row.enabled ? row.limit_value ?? null : null };
+      // As in resolve(): an app brings its features only where the business has no row of its own for them (S-91).
+      const ownRow = new Set(own.map((row) => row.feature));
       for (const app of [APP_ENTITLEMENTS.android, APP_ENTITLEMENTS.ios]) {
-        if (features[app]?.on) for (const brought of APP_ENTITLEMENTS.includes) features[brought] = { on: true, limit: features[brought]?.limit ?? null };
+        if (!features[app]?.on) continue;
+        for (const brought of APP_ENTITLEMENTS.includes) if (!ownRow.has(brought)) features[brought] = { on: true, limit: features[brought]?.limit ?? null };
       }
       return { plan, features };
     },
