@@ -93,7 +93,16 @@ async function statementFile(ctx, row, format) {
   return file;
 }
 
-const statementRow = async (ctx, id) => (await ctx.db.query('SELECT * FROM settlement_statements WHERE tenant_id = $1 AND id = $2', [tenantId(), id]))[0] ?? null;
+/**
+ * One statement of this business, its month as 'YYYY-MM-DD' text (R22-BILL-3): the files print it and name themselves by it,
+ * and a date column comes back as a Date (in the driver's time zone), which printed as "Thu Oct 01".
+ */
+const statementRow = async (ctx, id) => {
+  const [row] = await ctx.db.query(`SELECT *, to_char(month, 'YYYY-MM-DD') AS month_text FROM settlement_statements WHERE tenant_id = $1 AND id = $2`, [tenantId(), id]);
+  if (!row) return null;
+  const { month_text: month, ...rest } = row;
+  return { ...rest, month };
+};
 const monthOf = (row) => new Date(row.month).toISOString().slice(0, 7);
 
 export const billing = {
