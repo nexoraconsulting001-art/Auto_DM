@@ -335,5 +335,7 @@ export const STATE_DONE = Object.freeze({ test: 'Test mode is on. Only your test
 
 /** What a tester sees in the preview when the server can't be asked. Never shows a variable's name. */
 export function fillLocally(text, { firstName = 'Asha', url = '' } = {}) {
-  return String(text ?? '').replaceAll('{first_name}', firstName).replaceAll('{url}', url).replace(/[^\S\n]+([,.!?:;])/g, '$1').trim();
+  // As the server's render (src/modules/automations/message.js): with no name a greeting says "there" (A-28, "Hi there,").
+  const greeted = firstName ? String(text ?? '') : String(text ?? '').replace(/\b(hi|hello|hey)([^\S\n]+)\{first_name\}/gi, '$1$2there');
+  return greeted.replaceAll('{first_name}', firstName).replaceAll('{url}', url).replace(/[^\S\n]+([,.!?:;])/g, '$1').trim();
 }

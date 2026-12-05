@@ -133,7 +133,7 @@ test('the builder says what is wrong, once each', async ({ page }) => {
 
   await page.getByLabel('Message, variant A').fill('Hi {first_name}, your link.');
   await expect(page.locator('.dm-text').first()).toHaveText('Hi Asha, your link.');
-  await expect(page.getByText('If we don’t have their name: Hi, your link.')).toBeVisible();
+  await expect(page.getByText('If we don’t have their name: Hi there, your link.')).toBeVisible();
   await expect(page.getByText(/\{first_name\}/)).toHaveCount(0);
   await expectHealthy(page);
 });

@@ -319,7 +319,7 @@ test('the list pages through automations, filters by state and counts media and 
 test('A-28: the preview shows the message filled in and with the name empty, with its problems', withApp(async (app) => {
   const preview = await ok(await app.api('POST', '/automations/preview', { body: 'Hi {first_name}, see {url}', linkUrl: 'https://s.test/p' }));
   assert.equal(preview.filled, 'Hi Asha, see https://s.test/p');
-  assert.equal(preview.withoutName, 'Hi, see https://s.test/p');
+  assert.equal(preview.withoutName, 'Hi there, see https://s.test/p');
   assert.equal(preview.bytes, Buffer.byteLength(preview.filled));
   assert.equal(preview.maxBytes, 1000);
   assert.deepEqual(preview.problems, []);

@@ -284,7 +284,7 @@ test('every state move the builder offers is one the server allows', () => {
 
 test('A-28: the preview never shows a variable\'s name, and reads correctly without the first name', () => {
   assert.equal(fillLocally('Hi {first_name}, your link: {url}', { url: 'https://x.example' }), 'Hi Asha, your link: https://x.example');
-  assert.equal(fillLocally('Hi {first_name}, your link.', { firstName: '' }), 'Hi, your link.');
+  assert.equal(fillLocally('Hi {first_name}, your link.', { firstName: '' }), 'Hi there, your link.');
 });
 
 test('A-74: nothing the form starts with carries Bhava\'s name', () => {
