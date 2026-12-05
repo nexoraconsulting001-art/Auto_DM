@@ -459,10 +459,38 @@ async function openPg(url, poolSize, idleMs) {
  */
 const loopTurn = () => new Promise((resolve) => { setImmediate(resolve); });
 
+/** The query PGlite makes at start to give every array type a parser (its _initArrayTypes): each element type and its array type. */
+const ARRAY_TYPES = `SELECT b.oid, b.typarray FROM pg_catalog.pg_type a LEFT JOIN pg_catalog.pg_type b ON b.oid = a.typelem
+  WHERE a.typcategory = 'A' GROUP BY b.oid, b.typarray ORDER BY b.oid`;
+
+/**
+ * PGlite (0.2) copies an instance's whole parser table into a new object for every result it returns, a statement's or a
+ * BEGIN's (parseResults: { ...this.parsers }). At start it adds a parser for every array type, ~300 entries under sparse
+ * type ids, and V8 copies an object like that one entry at a time: ~0.4 ms of every statement, about a fifth of all the
+ * time a 3,000-comment intake spent (C-09, R21-C09). A type with no entry in the instance's table is parsed with PGlite's
+ * default table (types.parsers), which the instance's table starts as a copy of. So the default entries are left to that
+ * table, and each array type's parser moves there, built as PGlite builds it (its array parser over the element type's
+ * parser, looked up when a value is parsed). Every type is parsed by the same function as before; only the copy is gone.
+ * An entry this instance was given beyond those (none is, here) stays on it.
+ */
+async function compactParsers(pg, types) {
+  const defaults = types.parsers;
+  const arrays = new Set();
+  for (const { oid, typarray: array } of (await pg.query(ARRAY_TYPES)).rows) {
+    if (oid == null || array == null || !pg.parsers[array]) continue;
+    arrays.add(String(array));
+    defaults[array] = (value) => types.arrayParser(value, defaults[oid], array);
+  }
+  const own = Object.entries(pg.parsers).filter(([key, parse]) => !arrays.has(key) && defaults[key] !== parse);
+  pg.parsers = Object.fromEntries(own);
+}
+
 async function openPglite(dataDir) {
-  const { PGlite } = await import('@electric-sql/pglite');
+  const { PGlite, types } = await import('@electric-sql/pglite');
   if (dataDir) fs.mkdirSync(dataDir, { recursive: true });
   const pg = dataDir ? new PGlite(dataDir) : new PGlite();
+  await pg.waitReady;
+  await compactParsers(pg, types);
   const wrap = (runner) => async (sql, params = []) => {
     await loopTurn();
     return normalize((await runner.query(sql, params)).rows);
