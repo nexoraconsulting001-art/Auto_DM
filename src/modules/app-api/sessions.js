@@ -1,6 +1,7 @@
 import { codeHash, newToken, sameSecret, tokenHash } from '../../contracts/accounts.js';
 import { SHOPPER_TOKEN_PREFIX } from '../../contracts/apps.js';
 import { log } from '../../platform/log.js';
+import { guestCartRepo } from '../cart/repo.js';
 import { tenantId } from '../../tenancy.js';
 import { shopperServices } from '../shoppers/index.js';
 
@@ -18,7 +19,8 @@ import { shopperServices } from '../shoppers/index.js';
  *   end(appSession)                     ends this sign-in and opens a guest session for the same device
  *   find(accessToken)                   { public, shopper, platform, guest } or null
  *   revokeForShopper(shopperId, reason) every family of this shopper here
- *   purge()                             expired sessions and hand-offs, every business (the hourly job)
+ *   purge()                             expired sessions and hand-offs, and guest carts expired or of an ended family,
+ *                                       every business (the hourly job)
  *   afterSignIn(shopper, { method, phone?, googleSub? })  the sign-in consent record and the shared-profile link (9.22)
  *
  * Nothing here logs a token, a phone number or a name.
@@ -212,6 +214,7 @@ export function createAppSessions(ctx) {
         [refreshDays() + 1],
       );
       await pdb.query(`DELETE FROM shopper_app_handoffs WHERE expires_at < now() - interval '1 day'`);
+      await guestCartRepo(pdb).purge();
     },
 
     /** S-59 and 9.22 for an app sign-in: the consent record of the notice in force, and the link to a shared profile if one exists. */

@@ -9,7 +9,7 @@ import { STORE_LIMITS } from '../../contracts/orders.js';
 import { mergeLines, priceLines, publicLine } from '../checkout/pricing.js';
 import { parseBody, shopperFrom, storeCall, storeOn } from '../storefront/http.js';
 import { sendStorePage } from '../storefront/shell.js';
-import { cartRepo } from './repo.js';
+import { cartRepo, guestCartRepo } from './repo.js';
 
 /**
  * PRD 9.2: the cart. The bag lives in the browser (src/modules/storefront/assets.js); once the shopper is signed in it is
@@ -21,15 +21,22 @@ import { cartRepo } from './repo.js';
  *   PUT /api/store/cart    the bag as it is now (CartPut): merged, 10 a line, 50 lines (S-04)
  *
  * order.created closes the shopper's cart, so the next bag starts a new one and no reminder follows an order.
+ *
+ * The shopper app's guest session (P-28) has no shopper: its bag is a guest cart (guestCartRepo, migration 1045), kept for its
+ * own install only, with the same limits and no reminders. The app empties it after an order (a guest order names no shopper,
+ * so no order closes it), it expires after 30 idle days, and signing in moves it into the shopper's cart (moveGuestCart in repo.js).
+ * A browser with no sign-in keeps its bag in the browser, as before.
  */
 const pricedCart = async (db, lines) => {
   const priced = await priceLines(db, lines);
   return { lines: priced.lines.map((l) => PricedLine.parse(publicLine(l))), notices: priced.notices };
 };
 
-const signedInOnly = (req) => {
-  if (!req.shopper) throw new ApiError('unauthorized', 'Sign in to keep your bag on every device.');
-  return req.shopper;
+/** Whose bag this is: the signed-in shopper's, or a guest app session's install (its token family). */
+const bagOwner = (req) => {
+  if (req.shopper) return { shopperId: req.shopper.id };
+  if (req.appSession?.guest && req.appSession.familyId) return { guestFamilyId: req.appSession.familyId };
+  throw new ApiError('unauthorized', 'Sign in to keep your bag on every device.');
 };
 
 export const cart = {
@@ -43,15 +50,19 @@ export const cart = {
   },
   routes(app, ctx) {
     const carts = cartRepo(ctx.db);
+    const guestCarts = guestCartRepo(ctx.db);
     const r = express.Router();
     r.get(STORE_ROUTES.cartGet.path, storeCall(ctx, async (req) => {
-      const shopper = signedInOnly(req);
-      return { body: await pricedCart(ctx.db, await carts.lines(shopper.id)) };
+      const owner = bagOwner(req);
+      const lines = owner.shopperId ? await carts.lines(owner.shopperId) : await guestCarts.lines(owner.guestFamilyId);
+      return { body: await pricedCart(ctx.db, lines) };
     }));
     r.put(STORE_ROUTES.cartPut.path, storeCall(ctx, async (req) => {
       const body = parseBody(CartPut, req.body);
-      const shopper = signedInOnly(req);
-      const kept = await carts.replace(shopper.id, body.lines, { visitorId: visitorIdFrom(req) });
+      const owner = bagOwner(req);
+      const kept = owner.shopperId
+        ? await carts.replace(owner.shopperId, body.lines, { visitorId: visitorIdFrom(req) })
+        : await guestCarts.replace(owner.guestFamilyId, body.lines);
       const answer = await pricedCart(ctx.db, kept);
       if (mergeLines(body.lines).some((l) => l.qty > STORE_LIMITS.maxQtyPerLine)) answer.notices.unshift(`You can buy up to ${STORE_LIMITS.maxQtyPerLine} of one item. We kept ${STORE_LIMITS.maxQtyPerLine}.`);
       return { body: answer };

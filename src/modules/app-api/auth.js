@@ -7,6 +7,7 @@ import { log } from '../../platform/log.js';
 import { tenantId } from '../../tenancy.js';
 import { loadBuyerLayout } from '../../views/buyer/index.js';
 import { APPLE_NONCE_WINDOW_MS } from '../accounts/sign-in.js';
+import { moveGuestCart } from '../cart/repo.js';
 import { createDataRequests } from '../consent/erasure.js';
 import { loyaltyFor } from '../loyalty/index.js';
 import { shopperServices } from '../shoppers/index.js';
@@ -109,6 +110,7 @@ export function mountAuthRoutes(app, ctx) {
       }
       const shopper = await service.shoppers.forVerifiedPhone(phone);
       const tokens = await sessions.startForShopper(shopper, { method, ...own(req) });
+      await moveGuestCart(ctx.db, req.appSession, shopper.id);
       // The App Review fixed code proves nothing about who holds the number, so it never reaches a shared profile (9.22).
       await sessions.afterSignIn(shopper, { method, phone: method === 'review' ? null : phone });
       return { status: 201, body: asSession(tokens, await shopperRow(shopper.id)) };
@@ -123,6 +125,7 @@ export function mountAuthRoutes(app, ctx) {
     const row = await shopperRow(handoff.shopper_id);
     if (!row) throw new ApiError('unauthorized', 'That sign-in expired. Please try again.');
     const tokens = await sessions.startForShopper(row, { method: handoff.method, ...own(req) });
+    await moveGuestCart(ctx.db, req.appSession, row.id);
     await sessions.afterSignIn(row, { method: handoff.method, googleSub: row.google_sub });
     return { status: 201, body: asSession(tokens, row) };
   }));
@@ -169,6 +172,7 @@ export function mountAuthRoutes(app, ctx) {
       [tenantId(), String(who.sub).slice(0, 255), who.email ?? '', String(body.name ?? '').slice(0, 80)],
     );
     const tokens = await sessions.startForShopper(row, { method: 'apple', ...own(req) });
+    await moveGuestCart(ctx.db, req.appSession, row.id);
     await sessions.afterSignIn(row, { method: 'apple' });
     return { status: 201, body: asSession(tokens, row) };
   }));
