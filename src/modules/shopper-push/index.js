@@ -14,7 +14,8 @@ export { CAP_MESSAGE, NO_AUDIENCE_MESSAGE, NO_CREDENTIALS_MESSAGE, SHOPPER_PUSH_
  *                            removeDevice(session), detachShopper(t, deviceId), followOrder(session, orderToken | { orderToken }),
  *                            sendCampaign(input, actor), campaigns(query), summary(),
  *                            credentials: { get() -> masked, save(patch, actor) -> masked },
- *                            orderEvent(event), runCampaign(id), runReels(), scan(), work(payload) }   made once per ctx (a WeakMap)
+ *                            orderEvent(event), catchUp(deviceRowId), runCampaign(id), runReels(), scan(), work(payload) }
+ *                            made once per ctx (a WeakMap)
  *   sender.js            senderFor(ctx) -> { send, configured, close }: the notifications module's push adapter through
  *                        forCredentials({ fcm?, apns? }) with this business's own decrypted credentials, and nothing else. The
  *                        only file outside src/modules/notifications that may name forCredentials (a test keeps it so).
@@ -27,8 +28,8 @@ export { CAP_MESSAGE, NO_AUDIENCE_MESSAGE, NO_CREDENTIALS_MESSAGE, SHOPPER_PUSH_
  * only, as an alert (kind app.push_keys, once a week per platform and cause); the shopper's app sees only configured: false.
  *
  * Owns migration 606. Listener shopper-push.orders on the SHOPPER_PUSH_KINDS order events (claims and sends at once: order
- * updates never wait); queue shopper-push.send (a campaign, or a business's due reel pushes); the schedule hands due
- * campaigns and reel pushes older than mergeMs to that queue, every minute, from any worker.
+ * updates never wait); queue shopper-push.send (a campaign, a business's due reel pushes, or one install's order-update
+ * catch-up); the schedule hands due campaigns and reel pushes older than mergeMs to that queue, every minute, from any worker.
  */
 const API = ['pushCampaigns.list', 'pushCampaigns.summary', 'pushCampaigns.send', 'pushCredentials.get', 'pushCredentials.save'];
 const STORE = ['pushDevice', 'pushDeviceRemove', 'pushPrefsGet', 'pushPrefsSave', 'pushFollowOrder'];

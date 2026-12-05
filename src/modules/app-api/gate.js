@@ -15,7 +15,9 @@ import { appSessionsFor } from './sessions.js';
  *   3. below the business's minimum version: 426 update_required with the store link (the bootstrap is exempt);
  *   4. the token, `Authorization: Shopper <access token>`, a live shopper_app_sessions row of this business read through the
  *      fenced db: 401 when it is missing or dead on any route but the few marked auth 'none', and for a guest on a route
- *      marked 'shopper'. The Phase 4 JSON the app calls (cart, checkout, coupons...) needs a session too.
+ *      marked 'shopper'. The read-only browse routes (home, catalog, product, categories, reels, landing) are 'none': browsing
+ *      needs no session (PRD 10.7), and the checks before this one still apply to them. The Phase 4 JSON the app calls (cart,
+ *      checkout, coupons...) needs a session too.
  * Then it sets req.appRequest, req.appSession, req.shopper and req.user = null, takes cookies and CSRF out of the request, and
  * runs the rest inside withChannel('app'), so checkout writes orders.channel = 'app' from the session, never from a header.
  */

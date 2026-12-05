@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { AppDeletion, AppMe, AppRewards } from '../../../src/contracts/store-routes.js';
 import { appReviewCodeHash } from '../../../src/modules/app-api/sessions.js';
 import { shopperServices } from '../../../src/modules/shoppers/index.js';
+import { withTenant } from '../../../src/tenancy.js';
 import { advance } from '../../p4/engagement/support.js';
 import { placeOrder } from '../../p4/shoppers/support.js';
 import { appWorld, assertBrandOnly, guestApp, json, markPaid, orderByNumber, payments, placeBody, product, q, signedInApp } from './support.js';
@@ -46,18 +47,34 @@ test('P-30: deleting the account in the app erases personal data, masks tax reco
     assert.equal((await del(a, {})).status, 400, 'it needs the shopper’s confirmation');
     assert.equal((await del(a, { confirm: true, shopperId: shopperId + 1 })).status, 400, 'nothing else is taken');
 
-    // An order still on its way: the erasure waits, and the shopper is told so.
+    // A web sign-in of the same shopper at this business.
+    const web = () => shopperServices(w.app.ctx).service.sessions;
+    const webToken = await withTenant(w.app.tenant, () => web().create(shopperId, 'whatsapp_otp'));
+    assert.equal((await withTenant(w.app.tenant, () => web().shopperFor(webToken)))?.id, shopperId);
+
+    // An order still on its way: the erasure waits, and the shopper is told so; asking signs them out at once, everywhere (P-30).
     const open = await placeOrder(w.app.db, tid, { shopperId, phone: `+91${PHONE}`, name: 'Asha K', number: 'N-1001' });
     await w.app.db.platform.query(`UPDATE orders SET payment_status = 'paid', fulfilment_status = 'new' WHERE id = $1`, [open.id]);
     const waiting = await json(await del(a));
     assert.equal(waiting.status, 200, waiting.text);
-    assert.deepEqual([AppDeletion.parse(waiting.body).status, waiting.body.signedOut], ['waiting', false]);
+    assert.deepEqual([AppDeletion.parse(waiting.body).status, waiting.body.signedOut], ['waiting', true]);
+    assert.match(waiting.body.message, /signed out/);
     assertBrandOnly(waiting.body, 'the waiting answer');
-    assert.equal((await meOf(a)).shopper.id, shopperId, 'still signed in while it waits');
+    assert.equal((await a.fetch('/api/store/app/me')).status, 401, 'signed out at once while it waits');
+    assert.equal((await a.refresh()).status, 401, 'the refresh token ended too');
+    assert.equal((await other.fetch('/api/store/app/me')).status, 401, 'the other device too');
+    assert.equal((await other.refresh()).status, 401);
+    assert.equal(await withTenant(w.app.tenant, () => web().shopperFor(webToken)), null, 'the web sign-in too');
+    const [pending] = await q(w.app, `SELECT status FROM data_requests WHERE tenant_id = $1 AND kind = 'erasure' ORDER BY id DESC LIMIT 1`, [tid]);
+    assert.equal(pending.status, 'requested', 'the erasure itself still waits on the open order');
+    assert.equal((await q(w.app, 'SELECT count(*)::int AS n FROM shoppers WHERE tenant_id = $1 AND id = $2 AND erased_at IS NULL', [tid, shopperId]))[0].n, 1, 'nothing erased yet');
 
     await deliver(w.app.db, open.id);
     const invoice = await invoiceFor(w.app.db, await orderByNumber(w.app, 'N-1001'));
-    const done = await json(await del(a));
+    // Signing in again before the erasure ran is the same account; asking again now completes it.
+    const back = await signedInApp(w, { phone: PHONE });
+    assert.equal((await meOf(back)).shopper.id, shopperId);
+    const done = await json(await del(back));
     assert.equal(done.status, 200, done.text);
     assert.deepEqual([AppDeletion.parse(done.body).status, done.body.signedOut], ['completed', true]);
     assert.match(done.body.message, /Tax records/);
@@ -76,7 +93,9 @@ test('P-30: deleting the account in the app erases personal data, masks tax reco
     const [request] = await q(w.app, `SELECT status, source FROM data_requests WHERE tenant_id = $1 AND kind = 'erasure' ORDER BY id DESC LIMIT 1`, [tid]);
     assert.deepEqual([request.status, request.source], ['completed', 'account']);
 
-    // Every session of the account ended, on both devices, refresh tokens included.
+    // Every session of the account ended, on every device, refresh tokens included.
+    assert.equal((await back.fetch('/api/store/app/me')).status, 401);
+    assert.equal((await back.refresh()).status, 401);
     assert.equal((await a.fetch('/api/store/app/me')).status, 401);
     assert.equal((await a.refresh()).status, 401);
     assert.equal((await other.fetch('/api/store/app/me')).status, 401, 'the other device too');
