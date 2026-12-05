@@ -93,7 +93,10 @@ export function generateRecoveryCodes(count = PLATFORM_LOGIN.recoveryCodes) {
   return Array.from({ length: count }, one);
 }
 
-/** Keyed with the server's secret, so a copy of the table alone is not a list of codes to try. */
+/**
+ * Keyed, so a copy of the table alone is not a list of codes to try. `secret` is the code key's text (src/platform/code-key.js);
+ * codes made before it were keyed with SESSION_SECRET (platform_recovery_codes.keyed false).
+ */
 export const hashRecoveryCode = (secret, code) => crypto.createHmac('sha256', String(secret)).update(`platform-recovery:${String(code ?? '').trim().toLowerCase()}`).digest('base64url');
 
 /** The emailed sign-in code: digits only, from the system's random source. Store only hashLoginCode of it. */

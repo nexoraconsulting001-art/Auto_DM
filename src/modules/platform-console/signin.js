@@ -4,6 +4,7 @@ import { log, reportError } from '../../platform/log.js';
 import { Refusal, mountRoute, platformAudit } from './mount.js';
 import { generateLoginCode, generateRecoveryCodes, generateSecret, hashLoginCode, hashRecoveryCode, otpauthUrl, verifyTotp } from './totp.js';
 import { secretBinding } from '../../contracts/secrets.js';
+import { codeSecret } from '../../platform/code-key.js';
 
 /**
  * Signing in to the Platform Console (PRD 5.5): an emailed code, then the authenticator. Never a seller's phone or password,
@@ -198,9 +199,12 @@ export function registerSignIn(router, ctx, auth) {
       let recoveryCodes;
       if (enrolling) {
         recoveryCodes = generateRecoveryCodes();
+        // Keyed with the code key (R18-KEYS3), so a SESSION_SECRET change leaves them working. Taken before the transaction.
+        const key = await codeSecret({ db, secrets });
+        if (!key) throw new Error('Recovery codes need the code key (DATA_KEY)');
         await pdb.tx(async (t) => {
           await t.query('DELETE FROM platform_recovery_codes WHERE platform_user_id = $1', [user.id]);
-          for (const code of recoveryCodes) await t.query('INSERT INTO platform_recovery_codes (platform_user_id, code_hash) VALUES ($1, $2)', [user.id, hashRecoveryCode(config.sessionSecret, code)]);
+          for (const code of recoveryCodes) await t.query('INSERT INTO platform_recovery_codes (platform_user_id, code_hash, keyed) VALUES ($1, $2, true)', [user.id, hashRecoveryCode(key, code)]);
         });
       }
       const csrf = await auth.login(req, res, user);
@@ -218,9 +222,12 @@ export function registerSignIn(router, ctx, auth) {
     if (!state) return null;
     if (code.includes('-')) {
       if (enrolling) return null;
+      // A code made with the code key, or one made before it (keyed false), in the SESSION_SECRET form it was stored in: that
+      // older form is only ever checked here, and ends when SESSION_SECRET changes or the codes are made again (R18-KEYS3).
       const used = await pdb.query(
-        'UPDATE platform_recovery_codes SET used_at = now() WHERE platform_user_id = $1 AND code_hash = $2 AND used_at IS NULL RETURNING id',
-        [user.id, hashRecoveryCode(config.sessionSecret, code)],
+        `UPDATE platform_recovery_codes SET used_at = now()
+         WHERE platform_user_id = $1 AND used_at IS NULL AND ((keyed AND code_hash = $2) OR (NOT keyed AND code_hash = $3)) RETURNING id`,
+        [user.id, hashRecoveryCode(await codeSecret({ db, secrets }), code), hashRecoveryCode(config.sessionSecret, code)],
       );
       return used.length ? 'recovery' : null;
     }

@@ -9,6 +9,7 @@ What a person does, step by step, with the command for each step and how to tell
 | [database-changes.md](database-changes.md) | Writing and shipping a migration while the site is live |
 | [restore.md](restore.md) | A backup restored to a new database and object store, checked per business |
 | [rotate-master-key.md](rotate-master-key.md) | A new `DATA_KEY`, the old one kept as `DATA_KEY_OLD` until the re-wrap is done (F-66) |
+| [rotate-session-secret.md](rotate-session-secret.md) | A new `SESSION_SECRET`: what to regenerate or re-enter first, and which links stop working |
 | [move-from-vm.md](move-from-vm.md) | The one-time move of the VM's database and files into the cloud (R-07) |
 | [dns-and-cutover.md](dns-and-cutover.md) | Moving DNS with Cloudflare in front: TLS mode, sellers' domains, provider webhooks, the cut-over order and going back |
 | [scaling.md](scaling.md) | From 50 to 1,000 businesses: what to raise and what to watch |

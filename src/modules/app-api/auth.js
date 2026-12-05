@@ -98,7 +98,7 @@ export function mountAuthRoutes(app, ctx) {
       const { service } = services();
       const phone = toE164(body.phone);
       let method = 'whatsapp_otp';
-      if (phone && reviewCodeMatches(config, req.appRequest.config, { phone, code: body.code })) {
+      if (phone && (await reviewCodeMatches({ db: ctx.db, secrets: ctx.platform.secrets, config }, req.appRequest.config, { phone, code: body.code }))) {
         method = 'review';
       } else {
         try {

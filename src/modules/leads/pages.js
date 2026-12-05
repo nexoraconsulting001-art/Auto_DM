@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { BUYER_ROUTES, LEAD_SURFACES } from '../../contracts/buyer-pages.js';
 import { MANAGERS, isAllowed } from '../../contracts/api/access.js';
+import { codeSecret } from '../../platform/code-key.js';
 import { log, reportError } from '../../platform/log.js';
 import { tenantId } from '../../tenancy.js';
 import { buyerPage, loadBuyerLayout, notFoundPage, safeHref, sendBuyerPage } from '../../views/buyer/index.js';
@@ -165,7 +166,7 @@ ${token ? html`<p class="hint">Changed your mind? <a href="${OPT_OUT_PATH}?t=${t
           dedupeKey: `lead.new:${new Date().toISOString().slice(0, 13)}`,
         }).catch((err) => reportError(err, { msg: 'leads.alert_failed' }));
       }
-      return thanks(res, { back, token: optOutToken(secret, tenantId(), saved.id) });
+      return thanks(res, { back, token: optOutToken(await linkKey(), tenantId(), saved.id) });
     } catch (err) {
       return next(err);
     }
@@ -184,12 +185,18 @@ ${token ? html`<p class="hint">Changed your mind? <a href="${OPT_OUT_PATH}?t=${t
 
   const badLink = (res) => notFound(res, 'This link doesn’t work any more.');
 
+  // A link is made with the code key (R18-KEYS3, src/platform/code-key.js), so a SESSION_SECRET change leaves it working; with
+  // no DATA_KEY (a local run) with SESSION_SECRET as before. A link made before the code key, in the SESSION_SECRET form, is
+  // still read until SESSION_SECRET changes. Each form is compared in constant time (readOptOutToken).
+  const linkKey = async () => (await codeSecret({ db, secrets: platform.secrets })) ?? secret;
+  const readLink = async (token) => readOptOutToken(await linkKey(), tenantId(), token) ?? readOptOutToken(secret, tenantId(), token);
+
   // Opening the link changes nothing: a mail or chat app that follows links can't withdraw or erase for anyone.
   app.get(OPT_OUT_PATH, async (req, res, next) => {
     try {
       res.set('Cache-Control', 'no-store');
       const token = one(req.query.t);
-      if (!readOptOutToken(secret, tenantId(), token)) return badLink(res);
+      if (!(await readLink(token))) return badLink(res);
       const csrf = req.csrf ? html`<input type="hidden" name="_csrf" value="${req.csrf}">` : '';
       const choice = (action, label) => html`<form method="post" action="${OPT_OUT_PATH}"><input type="hidden" name="t" value="${token}"><input type="hidden" name="action" value="${action}">${csrf}<button class="btn" type="submit">${label}</button></form>`;
       return notice(res, {
@@ -207,7 +214,7 @@ ${choice('delete', 'Delete my details')}`,
     try {
       res.set('Cache-Control', 'no-store');
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const leadId = readOptOutToken(secret, tenantId(), one(body.t));
+      const leadId = await readLink(one(body.t));
       if (!leadId) return badLink(res);
       const erase = one(body.action) === 'delete';
       if (erase) {

@@ -1,5 +1,6 @@
 import { codeHash, newToken, sameSecret, tokenHash } from '../../contracts/accounts.js';
 import { SHOPPER_TOKEN_PREFIX } from '../../contracts/apps.js';
+import { codeSecret } from '../../platform/code-key.js';
 import { log } from '../../platform/log.js';
 import { guestCartRepo } from '../cart/repo.js';
 import { tenantId } from '../../tenancy.js';
@@ -37,13 +38,24 @@ export function appSessionsFor(ctx) {
   return found;
 }
 
-/** What app_configs.review_code_hash holds for the store reviewers' demo number (2.1(a)): keyed, never the code itself. */
-export const appReviewCodeHash = (config, { tenantId: tid, phone, code }) => codeHash(config.sessionSecret, { purpose: 'app_review', subject: `${tid}:${phone}`, code });
+/**
+ * What app_configs.review_code_hash holds for the store reviewers' demo number (2.1(a)): keyed, never the code itself.
+ * reviewCodeHashWith(secret, ...) is made with the code key's text (src/platform/code-key.js; R18-KEYS3, review_code_keyed
+ * true). appReviewCodeHash(config, ...) is the older form, keyed with SESSION_SECRET (review_code_keyed false): a hash saved
+ * before the code key is checked in that form until the code is saved again.
+ */
+export const reviewCodeHashWith = (secret, { tenantId: tid, phone, code }) => codeHash(secret, { purpose: 'app_review', subject: `${tid}:${phone}`, code });
+export const appReviewCodeHash = (config, review) => reviewCodeHashWith(config.sessionSecret, review);
 
-/** True when `code` is the review code of this business's app for `phone` (E.164), and review access is on. */
-export function reviewCodeMatches(config, appConfig, { phone, code }) {
+/**
+ * True when `code` is the review code of this business's app for `phone` (E.164), and review access is on. `keys` is
+ * { db, secrets, config }: the code key for a hash made with it, SESSION_SECRET for one saved before it. Compared in constant time.
+ */
+export async function reviewCodeMatches(keys, appConfig, { phone, code }) {
   if (!appConfig?.review_enabled || !appConfig.review_phone || !appConfig.review_code_hash || appConfig.review_phone !== phone) return false;
-  return sameSecret(appReviewCodeHash(config, { tenantId: tenantId(), phone, code }), appConfig.review_code_hash);
+  const secret = appConfig.review_code_keyed ? await codeSecret(keys) : keys.config.sessionSecret;
+  if (!secret) return false;
+  return sameSecret(reviewCodeHashWith(secret, { tenantId: tenantId(), phone, code }), appConfig.review_code_hash);
 }
 
 const toShopper = (row) => ({
