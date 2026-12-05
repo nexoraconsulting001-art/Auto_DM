@@ -13,7 +13,8 @@ import { secretBinding } from '../contracts/secrets.js';
  *   seededHashKey({ db, config, secrets }, { table, name, label }) -> () => Promise<Buffer>  a hash key seeded with the
  *                                                                  DATA_KEY derivation it replaces (below)
  *
- * The tables: payment_mark_keys (referrals, 1046), shopper_hash_keys (shoppers, 1047), coupon_customer_keys (coupons, 1048).
+ * The tables: payment_mark_keys (referrals, 1046), shopper_hash_keys (shoppers, 1047), coupon_customer_keys (coupons, 1048),
+ * report_token_keys (reports, 1051).
  * Platform only: the app role has no grant. Read through `platformDb` (db.platform), never inside a business transaction
  * that holds the only connection (the built-in database): callers take the key before theirs, or get it from the cache.
  */
@@ -116,18 +117,23 @@ export function derivedHashKey(config = {}, label, name = 'hash key') {
  * made with the old key rather than this one, so a missing key is then an error (the runbook's step 0 stores it first)
  * instead of a key that would leave them unmatched.
  *
+ * `derive(config)`, where given, is that older derivation when it was not derivedHashKey's form (the report unsubscribe
+ * key, R18-KEYS2): it must be a one-way function of DATA_KEY, never DATA_KEY or SESSION_SECRET themselves, which are not
+ * stored.
+ *
  * `db` is the app's database handle (its db.platform is used), `secrets` the platform's secrets store, `config` the app's
  * config. With no DATA_KEY at all (a local run) nothing can be stored and the key stays derived from SESSION_SECRET, as
  * before. A DATA_KEY with no secrets store to keep the key with is refused rather than hashed with a key that would not
  * survive a rotation.
  */
-export function seededHashKey({ db, config = {}, secrets }, { table, name, label }) {
+export function seededHashKey({ db, config = {}, secrets }, { table, name, label, derive = null }) {
   const platformDb = db?.platform ?? db;
+  const older = () => (derive ? derive(config) : derivedHashKey(config, label, name));
   return async () => {
-    if (!config.dataKey && !secrets?.configured) return derivedHashKey(config, label, name);
+    if (!config.dataKey && !secrets?.configured) return older();
     if (!config.dataKey) throw new Error(`The ${name} is seeded from DATA_KEY, which is not in this config`);
     const rotating = String(config.dataKeyOld ?? '').split(',').some((k) => k.trim());
-    const seed = () => (rotating ? { refused: 'DATA_KEY_OLD is set (see rotate-master-key.md, step 0)' } : derivedHashKey(config, label, name));
+    const seed = () => (rotating ? { refused: 'DATA_KEY_OLD is set (see rotate-master-key.md, step 0)' } : older());
     return cachedStoredKey(platformDb, secrets, { table, name, seed });
   };
 }
