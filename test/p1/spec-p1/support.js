@@ -149,17 +149,29 @@ export function failingDb(db, pattern, state) {
  * advance(ms). For a simulation of hours, where travel() (a rewrite of every stored time, ~33 tables) once a simulated minute
  * costs more than the run may take, and where the real seconds each step takes must not count as engine time. Whatever reads
  * the database's now() or Date.now() directly keeps real time, so a world with this clock is for tests that drive the send engine.
+ * Meta (the simulator) runs on the same clock: it is frozen at the engine's start and moves only with advance(), which is
+ * awaited. Meta's own rules are timed on its clock (750 private replies per rolling hour, the read budget's day, the 7-day
+ * reply window); on real time they would see hours of the engine's sends inside the few real minutes the run takes, and
+ * refuse the 751st (R20-C09-3).
  */
-function manualClock() {
+function manualClock(meta) {
   let at = Date.now();
-  return { now: () => at, advance(ms) { at += ms; } };
+  return {
+    now: () => at,
+    start: () => meta.post('/clock', { now: at, freeze: true }),
+    async advance(ms) {
+      at += ms;
+      await meta.post('/clock', { advanceMs: ms });
+    },
+  };
 }
 
 export async function openWorld({ overrides = {}, worker = true, proxy = false, wrapDb, defaultTenant = '', poolSize, clock: manual = false } = {}) {
   installFakeInternet();
-  const clock = manual ? manualClock() : null;
   const meta = createMeta({ app: { id: IG_APP_ID, secret: APP_SECRET, verifyToken: VERIFY_TOKEN }, facebookApp: { id: FB_APP_ID, secret: FB_APP_SECRET } });
+  const clock = manual ? manualClock(meta) : null;
   await meta.start();
+  if (clock) await clock.start();
   const graph = proxy ? await startGraphProxy(meta.port) : null;
   const rawDb = await openTestDb({ poolSize });
   const db = wrapDb ? wrapDb(rawDb) : rawDb;

@@ -94,7 +94,7 @@ test('C-09: 3,000 keyword comments in an hour never exceed 600 sends per rolling
       seen = now;
       if (minute === 0) progress.mark('intake done', 'sending');
       progress.minute(minute + 1, seen);
-      world.clock.advance(MINUTE);
+      await world.clock.advance(MINUTE);
     }
     for (let start = 0; start < perMinute.length; start++) {
       const hour = perMinute.slice(start, start + 60).reduce((a, b) => a + b, 0);
