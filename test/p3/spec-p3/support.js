@@ -8,13 +8,14 @@
 import '../../../tools/net-guard.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { after, before } from 'node:test';
+import { before } from 'node:test';
 import { createSites } from '../../../tools/sim/sites/index.mjs';
 import { SITE_ADDRESSES } from '../../../tools/sim/sites/fixtures.mjs';
 import { png } from '../../../tools/sim/sites/png.mjs';
 import { createShopify } from '../../../tools/sim/shopify/index.mjs';
 import { addShop, openWorld, unique } from '../../p1/spec-p1/support.js';
 import { hit, multipart, need, noPlatformName, pause, titleOf } from '../../p0/spec-p0/support.js';
+import { closeBeforeDrop } from '../../helpers.js';
 
 export { SITE_ADDRESSES, png };
 export { CATALOG_LIMITS, IMPORT_REASONS, PLAN_REASON, formatRupees } from '../../../src/contracts/catalog.js';
@@ -88,8 +89,8 @@ export async function openP3World({ overrides = {}, defaultTenant = '', hostGapM
 /** One world per test file, opened before its first test. Each test makes its own businesses in it. */
 export function useP3World(options) {
   let current;
-  before(async () => { current = await openP3World(options); });
-  after(async () => { await current?.close(); });
+  // Closed by the file's end before its databases are dropped; a file-level after() would run after the drop (R25-CH).
+  before(async () => { current = await openP3World(options); closeBeforeDrop(() => current.close()); });
   return new Proxy({}, { get: (_, key) => current?.[key] });
 }
 

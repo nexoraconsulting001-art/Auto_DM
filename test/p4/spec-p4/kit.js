@@ -8,7 +8,7 @@
 import '../../../tools/net-guard.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { after, before } from 'node:test';
+import { before } from 'node:test';
 import { createEmail } from '../../../tools/sim/email/index.mjs';
 import { createGoogle } from '../../../tools/sim/google/index.mjs';
 import { createRazorpay } from '../../../tools/sim/razorpay/index.mjs';
@@ -21,6 +21,7 @@ import { createPlatform } from '../../../src/platform/index.js';
 import { SHARED_PROFILE_FLAG, SHOPPER_COOKIE, SIGNATURE_HEADERS, STORE_PROVIDER_PATHS } from '../../../src/contracts/store-routes.js';
 import { STORE_LIMITS } from '../../../src/contracts/orders.js';
 import { UA, addP3Shop, hit, need, noPlatformName, openP3World, pause, png, setFeature, unique } from '../../p3/spec-p3/kit.js';
+import { closeBeforeDrop } from '../../helpers.js';
 
 export * from '../../p3/spec-p3/kit.js';
 export { SHOPPER_COOKIE, SIGNATURE_HEADERS, STORE_PROVIDER_PATHS, STORE_LIMITS };
@@ -244,8 +245,8 @@ export async function openP4World({ overrides = {}, worker = true, defaultTenant
 /** One world per test file, opened before its first test. Each test makes its own businesses in it. */
 export function useP4World(options) {
   let current;
-  before(async () => { current = await openP4World(options); });
-  after(async () => { await current?.close(); });
+  // Closed by the file's end before its databases are dropped; a file-level after() would run after the drop (R25-CH).
+  before(async () => { current = await openP4World(options); closeBeforeDrop(() => current.close()); });
   return new Proxy({}, { get: (_, key) => current?.[key] });
 }
 

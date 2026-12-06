@@ -13,7 +13,7 @@ import '../../../tools/net-guard.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import net from 'node:net';
-import { after, before } from 'node:test';
+import { before } from 'node:test';
 import { config as baseConfig } from '../../../src/config.js';
 import { ROLLUP_STORES, TRAFFIC_PATHS, VISITOR_COOKIE } from '../../../src/contracts/analytics.js';
 import { createInstagram } from '../../../src/instagram.js';
@@ -29,7 +29,7 @@ import { tenantId, withTenant } from '../../../src/tenancy.js';
 import { registerJobs } from '../../../src/worker.js';
 import { createGoogle } from '../../../tools/sim/google/index.mjs';
 import { DEFAULT_SCOPES, createMeta, hubSignature } from '../../../tools/sim/meta/index.mjs';
-import { TEST_DATA_KEY, openTestDb } from '../../helpers.js';
+import { TEST_DATA_KEY, closeBeforeDrop, openTestDb } from '../../helpers.js';
 import { addStaff as p0AddStaff, api, hit, need, nextPhone, pause, signIn } from '../../p0/spec-p0/support.js';
 import { DAY, HOUR, MINUTE, SECOND, addShop, unique } from '../../p1/spec-p1/support.js';
 
@@ -482,8 +482,8 @@ export async function openP2World({ overrides = {}, defaultTenant = '' } = {}) {
 /** One world per test file, opened before its first test. Each test makes its own businesses in it. */
 export function useP2World(options) {
   let current;
-  before(async () => { current = await openP2World(options); });
-  after(async () => { await current?.close(); });
+  // Closed by the file's end before its databases are dropped; a file-level after() would run after the drop (R25-CH).
+  before(async () => { current = await openP2World(options); closeBeforeDrop(() => current.close()); });
   return new Proxy({}, { get: (_, key) => current?.[key] });
 }
 

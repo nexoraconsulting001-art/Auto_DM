@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
-import { after, before } from 'node:test';
+import { before } from 'node:test';
 import { COMPLIANCE_LIMITS } from '../../../src/contracts/compliance.js';
 import { DRAIN_QUEUE } from '../../../src/modules/compliance/send.js';
 import { config as baseConfig } from '../../../src/config.js';
@@ -24,7 +24,7 @@ import { createApp } from '../../../src/server.js';
 import { withTenant } from '../../../src/tenancy.js';
 import { registerJobs } from '../../../src/worker.js';
 import { DEFAULT_SCOPES, createMeta, hubSignature, signedRequest } from '../../../tools/sim/meta/index.mjs';
-import { TEST_DATA_KEY, openTestDb } from '../../helpers.js';
+import { TEST_DATA_KEY, closeBeforeDrop, openTestDb } from '../../helpers.js';
 import { NEUTRAL, addBusiness, api, hit, need, pause, signIn } from '../../p0/spec-p0/support.js';
 
 export { COMPLIANCE_LIMITS, REASON_CODES } from '../../../src/contracts/compliance.js';
@@ -480,8 +480,8 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
 /** One world per test file, opened before its first test. Each test makes its own businesses in it. */
 export function useWorld(options) {
   let current;
-  before(async () => { current = await openWorld(options); });
-  after(async () => { await current?.close(); });
+  // Closed by the file's end before its databases are dropped; a file-level after() would run after the drop (R25-CH).
+  before(async () => { current = await openWorld(options); closeBeforeDrop(() => current.close()); });
   return new Proxy({}, { get: (_, key) => current?.[key] });
 }
 

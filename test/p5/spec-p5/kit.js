@@ -10,7 +10,7 @@
 import '../../../tools/net-guard.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { after, before } from 'node:test';
+import { before } from 'node:test';
 import { createApple } from '../../../tools/sim/apple/index.mjs';
 import { createGoogle } from '../../../tools/sim/google/index.mjs';
 import { createPush } from '../../../tools/sim/push/index.mjs';
@@ -23,6 +23,7 @@ import { AUTH_PATHS, OWNER_APP_CALLBACK, routeList, routes } from '../../../src/
 import { addOrder, addProduct } from '../../p0/spec-p0/support.js';
 import { addP3Shop } from '../../p3/spec-p3/kit.js';
 import { address, buyer, hit, need, openP4World, pause, unique } from '../../p4/spec-p4/kit.js';
+import { closeBeforeDrop } from '../../helpers.js';
 
 export * from '../../p4/spec-p4/kit.js';
 export { accounts, notifyRules, AUTH_PATHS, OWNER_APP_CALLBACK, routeList, routes, addOrder, addProduct, addP3Shop };
@@ -267,8 +268,8 @@ export async function openP5World({ overrides = {}, worker = true, signupMode = 
 /** One world per test file, opened before its first test. Each test makes its own businesses and people in it. */
 export function useP5World(options) {
   let current;
-  before(async () => { current = await openP5World(options); });
-  after(async () => { await current?.close(); });
+  // Closed by the file's end before its databases are dropped; a file-level after() would run after the drop (R25-CH).
+  before(async () => { current = await openP5World(options); closeBeforeDrop(() => current.close()); });
   return new Proxy({}, { get: (_, key) => current?.[key] });
 }
 

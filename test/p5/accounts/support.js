@@ -28,7 +28,7 @@ export async function accountsApp({ overrides = {}, signupMode = 'public', ...re
     whatsapp,
     ownerId,
     async close() {
-      app.close();
+      await app.close();
       await whatsapp.close();
     },
   };

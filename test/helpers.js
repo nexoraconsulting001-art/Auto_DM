@@ -64,9 +64,6 @@ async function dropCreatedDatabases() {
   }
 }
 
-// Registered while the file loads, so it belongs to the file and not to whichever test happens to open the first database.
-if (process.env.TEST_DATABASE_URL) after(dropCreatedDatabases);
-
 // The analytics database (ClickHouse, on the CI production profile) is one server for the whole run, but every test's Postgres
 // database numbers its businesses from the same start, so business 2 of one test read business 2 of every earlier one's rollups
 // (downloads N-61 counted other tests' traffic rows). In production one Postgres has one analytics database, so each app a test
@@ -95,8 +92,6 @@ async function dropAnalyticsDatabases() {
     createdAnalyticsDatabases.delete(name);
   }
 }
-
-if (process.env.CLICKHOUSE_URL) after(dropAnalyticsDatabases);
 
 // Redis (the queue and the cache, on the CI production profile) is one server for the whole run too, and r05 runs several test
 // files at once on it. BullMQ's keys are named by queue only, so every app's queues were one: a job one test's app enqueued
@@ -139,7 +134,47 @@ async function dropRedisKeys() {
   }
 }
 
-if (process.env.REDIS_URL) after(dropRedisKeys);
+// What a test file started that still uses those databases and must end before they are dropped: every app startApp started
+// and not closed yet, and what a suite hands to closeBeforeDrop (its world, with the extra servers and workers it built).
+// node:test runs a file's after() hooks in the order they were registered, and the file-end hook below is registered while this
+// module loads, before the test file's own hooks. So a file's after(() => app.close()) used to run only after its databases had
+// been dropped, with the app still live: DROP ... WITH (FORCE) ended its Postgres connections under it (db.connection_lost
+// 57P01), and its ops-metrics batch, still waiting on its 250 ms timer, then wrote its events, so the events table was created in
+// the analytics database while DROP DATABASE was removing it (ClickHouse DATABASE_NOT_EMPTY, R25-CH). The hook now ends all of
+// it first, the last started first (a world before the app it is built on), and only then drops anything.
+const openWork = new Set();
+
+/**
+ * Has `close` run at the end of the file, before the file's databases are dropped, unless it ran before. Returns it, to be run
+ * at most once: call that to close earlier (a test's own t.after). Without this a file-level after(close) runs after the drop.
+ */
+export function closeBeforeDrop(close) {
+  let closing;
+  // It stays in openWork until it has finished, so the file's end also waits for a close a test started and did not await.
+  const once = () => (closing ??= Promise.resolve().then(close).finally(() => openWork.delete(once)));
+  openWork.add(once);
+  return once;
+}
+
+async function endTestFile() {
+  const failures = [];
+  const attempt = async (step) => {
+    try {
+      await step();
+    } catch (err) {
+      failures.push(err);
+    }
+  };
+  for (const close of [...openWork].reverse()) await attempt(close);
+  if (process.env.TEST_DATABASE_URL) await attempt(dropCreatedDatabases);
+  if (process.env.CLICKHOUSE_URL) await attempt(dropAnalyticsDatabases);
+  if (process.env.REDIS_URL) await attempt(dropRedisKeys);
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, `ending the test file failed ${failures.length} times`);
+}
+
+// Registered while the file loads, so it belongs to the file and not to whichever test happens to open the first database.
+after(endTestFile);
 
 // Every test needs a database with all the migrations applied, and applying them one by one (one transaction each, a hundred or so)
 // is most of what a test costs on a real server: it is why the whole suite on the production drivers did not fit in 40 minutes.
@@ -324,11 +359,12 @@ export async function startApp({ ig = fakeIg(), overrides = {}, modules, logins 
   const app = createApp({ db, ig, config: appConfig, platform: { ...drivers, cache: ownCacheKeys(drivers.cache, redisKeys.id) }, ...(modules ? { modules } : {}) });
   const server = app.listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;
-  // close() stops the listener, then the app's own background work, before the file's end drops the database (R15-BG-1).
-  const close = async () => {
+  // close() stops the listener, then the app's own background work (its loops stop, its batches are written), before the
+  // file's end drops its databases (R15-BG-1); an app a test leaves open is closed by the file's end first (R25-CH).
+  const close = closeBeforeDrop(async () => {
     server.close();
     await endBackgrounds([drivers]);
-  };
+  });
   return { db, repos, platform, tenant, ig, base, port: server.address().port, config: appConfig, ctx: app.locals.ctx, close };
 }
 
