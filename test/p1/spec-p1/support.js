@@ -224,7 +224,9 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
   await meta.post('/app', { webhookUrl: `${base}/webhook`, deauthorizeUrl: `${base}/meta/deauthorize`, deletionUrl: `${base}/meta/deletion` });
 
   // `running` counts the worker's jobs in their handlers, so travel() can wait until none is writing (see there), as in the p2 world.
-  const gate = { open: worker, waiters: [], running: 0, idle: [] };
+  // `tenants` holds the business of each of those jobs (null for none) and `ended` is told when any of them ends, so settle()
+  // can wait for a running job without asking the database (R24-C09).
+  const gate = { open: worker, waiters: [], running: 0, idle: [], tenants: [], ended: [] };
   const workers = [];
   function addWorker() {
     // A worker reads the files the web server stored (an app build reads the uploaded icon), as on a deployment, where both
@@ -234,11 +236,15 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
       ...drivers.queue,
       work: (name, handler, options) => drivers.queue.work(name, async (job) => {
         while (!gate.open) await new Promise((resolve) => gate.waiters.push(resolve));
+        const tenant = job.tenantId ?? null;
         gate.running++;
+        gate.tenants.push(tenant);
         try {
           return await handler(job);
         } finally {
           gate.running--;
+          gate.tenants.splice(gate.tenants.indexOf(tenant), 1);
+          gate.ended.splice(0).forEach((resolve) => resolve());
           if (!gate.running) gate.idle.splice(0).forEach((resolve) => resolve());
         }
       }, options),
@@ -320,6 +326,18 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
    * True when it ended quiet (nothing pending and nothing changed over the last rounds), false otherwise: `ms` ran out first,
    * or nothing changed while work was still pending.
    */
+  /** Resolves when one of the worker's running jobs ends, or after `ms`, whichever is first. */
+  function jobEnded(ms) {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      gate.ended.push(done);
+    });
+  }
+
   async function settle({ tenantId, ms = 8000, roundMs = 1200, only = null } = {}) {
     if (!gate.open) return false;
     const end = Date.now() + ms;
@@ -333,8 +351,15 @@ export async function openWorld({ overrides = {}, worker = true, proxy = false, 
       // jobs one count takes tens of milliseconds: it waits at least three times as long as the count took, so it never holds
       // more than a quarter of the database's time and never slows the work it is waiting for (R12-C09-E2). A cheap count
       // still polls every 15 ms.
+      // While a job of this business (or of none) is in a worker's handler, its row is 'running' and pending() can only say
+      // yes, so the poll waits for a job to end instead of asking: during a send turn the count took a quarter of the
+      // database's time for answers known in advance (R24-C09). The answer is the same; only the asking stops.
       for (;;) {
         if (Date.now() >= idleBy) break;
+        if (gate.tenants.some((t) => !tenantId || t === null || Number(t) === Number(tenantId))) {
+          await jobEnded(idleBy - Date.now());
+          continue;
+        }
         const asked = Date.now();
         if ((idle = !(await pending(tenantId)))) break;
         await pause(Math.max(15, 3 * (Date.now() - asked)));
