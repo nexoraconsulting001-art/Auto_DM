@@ -26,13 +26,46 @@ export function countMutants(report) {
   return c;
 }
 
-const add = (a, b) => Object.fromEntries(Object.keys(a).map((k) => [k, a[k] + b[k]]));
-
 /** Mutation score in percent, or null when no mutant counted. covered: leave NoCoverage out. */
 export function score(c, { covered = false } = {}) {
   const detected = c.killed + c.timeout;
   const valid = detected + c.survived + (covered ? 0 : c.noCoverage);
   return valid ? (100 * detected) / valid : null;
+}
+
+/**
+ * Minimum mutation score per area (a ratchet): the area's score after the gap tests of round 22, run ebc2392, minus
+ * about 2 points, so ordinary noise passes but a real loss of test strength fails. Raise a value when an area's score
+ * rises for good; never lower one to make a run pass. Shard scores vary too much (12-97%) for a minimum per shard, so
+ * Stryker's own thresholds.break stays null and this is checked over the whole area.
+ * ebc2392 scores: auth 74.5, meta 73.5 (11 meta-gates shards missing), money 65.8, tenancy 82.9.
+ */
+export const AREA_MINIMUM = Object.freeze({ auth: 72, meta: 71, money: 63, tenancy: 80 });
+
+const add = (a, b) => Object.fromEntries(Object.keys(a).map((k) => [k, a[k] + b[k]]));
+
+/**
+ * One verdict per area that has parts: { area, score, minimum, complete, ok }.
+ * An area is judged only when every one of its parts has a report (complete); a partial score says nothing about the
+ * area, so ok is null then. ok is false when the score is under the minimum, or the area has no minimum set.
+ */
+export function areaVerdicts(parts, minimum = AREA_MINIMUM) {
+  const zero = countMutants(null);
+  const byArea = new Map();
+  for (const p of parts) {
+    const a = byArea.get(p.area) ?? { counts: zero, complete: true };
+    if (p.report) a.counts = add(a.counts, countMutants(p.report));
+    else a.complete = false;
+    byArea.set(p.area, a);
+  }
+  return [...byArea]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([area, { counts, complete }]) => {
+      const s = score(counts);
+      const min = Object.hasOwn(minimum, area) ? minimum[area] : null;
+      const ok = !complete ? null : min != null && s != null && s >= min;
+      return { area, score: s, minimum: min, complete, ok };
+    });
 }
 
 const pct = (n) => (n == null ? '-' : `${n.toFixed(1)}%`);
@@ -58,7 +91,7 @@ export function survivors(report) {
  * The Markdown summary. parts: [{ part, area, report, note }], report null when the part has no report (note says why).
  * header: lines printed under the title (run, commit).
  */
-export function renderSummary({ title, header = [], parts }) {
+export function renderSummary({ title, header = [], parts, minimum = AREA_MINIMUM }) {
   const md = [`# ${title}`, '', ...header, ''];
   const missing = parts.filter((p) => !p.report);
   if (missing.length) md.push(`**${missing.length} part(s) without a report:** ${missing.map((p) => `${p.part} (${p.note || 'no report'})`).join(', ')}`, '');
@@ -73,6 +106,13 @@ export function renderSummary({ title, header = [], parts }) {
     md.push(`| ${area} | ${pct(score(c))} | ${pct(score(c, { covered: true }))} | ${c.killed} | ${c.timeout} | ${c.survived} | ${c.noCoverage} | ${c.invalid} | ${c.ignored} | ${c.total} |`);
   }
   md.push(`| **all** | ${pct(score(all))} | ${pct(score(all, { covered: true }))} | ${all.killed} | ${all.timeout} | ${all.survived} | ${all.noCoverage} | ${all.invalid} | ${all.ignored} | ${all.total} |`, '');
+
+  md.push('## Minimum score by area', '', '| Area | Score | Minimum | Verdict |', '|---|---|---|---|');
+  for (const v of areaVerdicts(parts, minimum)) {
+    const verdict = v.ok == null ? 'not judged: a part has no report' : v.ok ? 'pass' : v.minimum == null ? 'FAIL: no minimum set' : 'FAIL: under the minimum';
+    md.push(`| ${v.area} | ${pct(v.score)} | ${v.minimum == null ? '-' : `${v.minimum}%`} | ${verdict} |`);
+  }
+  md.push('');
 
   md.push('## Score by part', '', '| Part | Area | Score | Covered score | Killed | Timeout | Survived | No coverage | Total |', '|---|---|---|---|---|---|---|---|---|');
   for (const p of [...parts].sort((a, b) => a.area.localeCompare(b.area) || a.part.localeCompare(b.part))) {

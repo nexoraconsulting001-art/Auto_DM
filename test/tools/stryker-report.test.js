@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AREAS, PARTS, SHARD_BUDGET_MIN, estimateMinutes, planParts, planShards, resolvePart, selectParts } from '../../tools/stryker/parts.mjs';
-import { countMutants, renderSummary, score, survivors } from '../../tools/stryker/report.mjs';
+import { AREA_MINIMUM, areaVerdicts, countMutants, renderSummary, score, survivors } from '../../tools/stryker/report.mjs';
 
 const mutant = (id, status, line, mutatorName = 'EqualityOperator', replacement = 'a !== b') => ({
   id: String(id),
@@ -71,6 +71,36 @@ test('the summary has a score per area and part, merges a file split over parts,
   assert.match(md, /- L20:3 BooleanLiteral: `false`/);
   assert.match(md, /- L901:3 StringLiteral \[no coverage\]: `"'multi line'"`/);
   assert.ok(md.indexOf('L20:3') < md.indexOf('L901:3'));
+});
+
+test('every area has a minimum score, and the minimums are real percentages', () => {
+  assert.deepEqual(Object.keys(AREA_MINIMUM).sort(), Object.keys(AREAS).sort());
+  for (const [area, min] of Object.entries(AREA_MINIMUM)) assert.ok(Number.isFinite(min) && min > 0 && min <= 100, area);
+});
+
+test('areaVerdicts: an area passes at or over its minimum, fails under it, and is not judged while a part has no report', () => {
+  const killed = (n, survived) => report({ 'src/a.js': { mutants: [...Array(n)].map((_, i) => mutant(i, 'Killed', i + 1)).concat([...Array(survived)].map((_, i) => mutant(100 + i, 'Survived', 200 + i))) } });
+  const parts = [
+    { part: 'money-a', area: 'money', report: killed(7, 3), note: '' }, // 70%
+    { part: 'money-b', area: 'money', report: killed(1, 0), note: '' }, // money: 8 of 11 = 72.7%
+    { part: 'auth-a', area: 'auth', report: killed(6, 4), note: '' }, // 60%
+    { part: 'meta-a', area: 'meta', report: killed(1, 9), note: '' }, // 10%, but meta-b has no report
+    { part: 'meta-b', area: 'meta', report: null, note: 'no artifact, job failure' },
+    { part: 'tenancy-a', area: 'tenancy', report: killed(3, 1), note: '' }, // 75%, no minimum set below
+  ];
+  const v = Object.fromEntries(areaVerdicts(parts, { money: 72.7, auth: 60.1, meta: 50 }).map((x) => [x.area, x]));
+  assert.equal(v.money.ok, true, 'over the minimum');
+  assert.equal(v.auth.ok, false, 'just under the minimum');
+  assert.equal(v.meta.ok, null, 'a missing part means the area is not judged, even when the parts that reported are low');
+  assert.equal(v.meta.complete, false);
+  assert.equal(v.tenancy.ok, false, 'an area with no minimum set fails rather than passing unchecked');
+  assert.equal(areaVerdicts([{ part: 'money-a', area: 'money', report: killed(7, 3), note: '' }], { money: 70 })[0].ok, true, 'exactly the minimum passes');
+
+  const md = renderSummary({ title: 't', parts, minimum: { money: 72.7, auth: 60.1, meta: 50 } });
+  assert.match(md, /\| auth \| 60\.0% \| 60\.1% \| FAIL: under the minimum \|/);
+  assert.match(md, /\| money \| 72\.7% \| 72\.7% \| pass \|/);
+  assert.match(md, /\| meta \| 10\.0% \| 50% \| not judged: a part has no report \|/);
+  assert.match(md, /\| tenancy \| 75\.0% \| - \| FAIL: no minimum set \|/);
 });
 
 // Sizing: a job's time is the dry run plus mutants x the part's test time, so a part is cut into shards by line ranges.

@@ -58,8 +58,8 @@ export default {
   jsonReporter: { fileName: `${out}/mutation.json` },
   htmlReporter: { fileName: `${out}/mutation.html` },
   clearTextReporter: { allowColor: false, logTests: false, maxTestsToLog: 0 },
-  // TODO(stryker baseline): set thresholds.break per area once the first full run's scores are known (see
-  // tools/stryker-results.mjs). Until then a low score never fails the job.
+  // No minimum per shard: shard scores vary from 12% to 97%. The minimum is per area (AREA_MINIMUM in
+  // tools/stryker/report.mjs), checked by tools/stryker-results.mjs over every shard's report (exit 3 when under).
   thresholds: { high: 80, low: 60, break: null },
   incremental: process.env.STRYKER_INCREMENTAL === '1',
   incrementalFile: `reports/stryker-incremental/${shard}.json`,

@@ -8,14 +8,16 @@
  * .git folder, then tmp), so every worktree writes to the same place.
  *
  * Needs a GitHub sign-in (tools/gh-api.mjs): artifacts cannot be downloaded without one.
- * Exit 0 every part has a report, 1 a part has none (failed, cancelled, timed out), 2 the run has not finished.
+ * Exit 0 every part has a report and every area meets its minimum score (AREA_MINIMUM in tools/stryker/report.mjs),
+ * 1 a part has none (failed, cancelled, timed out), 2 the run has not finished, 3 an area whose parts all reported is
+ * under its minimum (checked before 1, so a low area is never hidden by a missing part elsewhere).
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { unzip } from './gh-e2e-report.mjs';
 import { githubClient, option, positional, readToken, repoName } from './gh-api.mjs';
-import { renderSummary } from './stryker/report.mjs';
+import { areaVerdicts, renderSummary } from './stryker/report.mjs';
 
 const WORKFLOW = 'stryker.yml';
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
@@ -88,6 +90,11 @@ async function main() {
   fs.writeFileSync(out, renderSummary({ title: `Stryker results for ${sha.slice(0, 7)}`, header, parts }));
   console.log(`Wrote ${out}`);
   if (run.status !== 'completed') return 2;
+  const low = areaVerdicts(parts).filter((v) => v.ok === false);
+  if (low.length) {
+    console.error(`Under the minimum score: ${low.map((v) => `${v.area} ${v.score == null ? '-' : v.score.toFixed(1)}% (minimum ${v.minimum ?? 'not set'})`).join(', ')}`);
+    return 3;
+  }
   return parts.length && parts.every((p) => p.report && !p.note) ? 0 : 1;
 }
 
