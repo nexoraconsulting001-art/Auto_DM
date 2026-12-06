@@ -12,6 +12,8 @@ test('an app on ClickHouse with a batch still to write', async () => {
   app = await startApp();
   const platform = app.ctx.platform;
   if (platform.analytics.driver !== 'clickhouse') throw new Error(`expected the clickhouse driver, got ${platform.analytics.driver}`);
+  // The database it was given, for the test that started it to compare with its own (R26-FEO).
+  console.log(`fixture database: ${JSON.stringify({ kind: app.ctx.db.kind, logins: app.ctx.db.logins })}`);
   // A batch as ops-metrics keeps one: written when the background is flushed, its first write making the events table.
   platform.background.batch('probe', { flush: () => withTenant(app.tenant, () => platform.analytics.track('probe.flushed', {})) });
 });

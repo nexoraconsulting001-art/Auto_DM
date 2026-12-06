@@ -27,12 +27,19 @@ test('the file\'s end writes what an app still has to write to ClickHouse before
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
 
+  // The fixture runs on this file's own profile (built-in database or Postgres, one login or two, its queue, cache and storage
+  // drivers) with only ClickHouse pointed at the stand-in. Taking part of a profile away makes one no run has: R-05 kept
+  // TEST_DB_LOGINS=2 while TEST_DATABASE_URL was taken, and the fixture's first database could not open (R26-FEO).
+  // NODE_TEST_CONTEXT marks a test file's own child process; the fixture is a test run of its own.
   const env = { ...process.env, ANALYTICS_DRIVER: 'clickhouse', CLICKHOUSE_URL: `http://127.0.0.1:${server.address().port}`, CLICKHOUSE_DB: 'bhava' };
-  for (const name of ['TEST_DATABASE_URL', 'REDIS_URL', 'QUEUE_DRIVER', 'CACHE_DRIVER', 'NODE_TEST_CONTEXT']) delete env[name];
+  delete env.NODE_TEST_CONTEXT;
   const run = await new Promise((resolve) => {
     execFile(process.execPath, ['--import', './tools/net-guard.mjs', '--test', '--test-reporter=tap', 'test/final/platform/fixtures/file-end-order.fixture.js'], { cwd: root, env, timeout: 120_000 }, (error, stdout, stderr) => resolve({ code: error ? error.code ?? 1 : 0, stdout, stderr }));
   });
   assert.equal(run.code, 0, `the fixture file failed:\n${run.stdout}\n${run.stderr}`);
+  // It ran on this file's database profile, not on part of it (R26-FEO).
+  const used = /fixture database: (\{.*\})/.exec(run.stdout)?.[1];
+  assert.deepEqual(used && JSON.parse(used), { kind: process.env.TEST_DATABASE_URL ? 'postgres' : 'pglite', logins: process.env.TEST_DB_LOGINS === '2' ? 2 : 1 }, run.stdout);
 
   const drops = statements.map((s, i) => [s, i]).filter(([s]) => /^DROP DATABASE/.test(s.sql));
   assert.equal(drops.length, 1, JSON.stringify(statements.map((s) => s.sql)));
