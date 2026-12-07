@@ -22,12 +22,13 @@ const MAX_ATTEMPTS = 3;
 export async function tick(ctx) {
   const { db, platform, config } = ctx;
   const at = clockOf(config)();
-  const businesses = await db.platform.query('SELECT id, timezone FROM tenants WHERE status = ANY($1::text[]) ORDER BY id', [REPORTING_STATUSES]);
+  const businesses = await db.platform.query('SELECT id, timezone, created_at FROM tenants WHERE status = ANY($1::text[]) ORDER BY id', [REPORTING_STATUSES]);
   const due = [];
   for (const b of businesses) {
-    const weekly = weeklyDue(at, b.timezone);
+    // A business made after the period ended gets no report for it (PROVISIONAL REPORT-NEW, clock.js).
+    const weekly = weeklyDue(at, b.timezone, { createdAt: b.created_at });
     if (weekly) due.push({ tenantId: b.id, kind: WEEKLY, ...weekly });
-    const monthly = monthlyDue(at, b.timezone);
+    const monthly = monthlyDue(at, b.timezone, { createdAt: b.created_at });
     if (monthly) due.push({ tenantId: b.id, kind: MONTHLY, ...monthly });
   }
   if (due.length) {

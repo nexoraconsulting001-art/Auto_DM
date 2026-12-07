@@ -75,7 +75,10 @@ export async function openWorld(t, { at = Date.now() } = {}) {
   async function addShop({ plan = 't3', timeZone = 'Asia/Kolkata', name } = {}) {
     const slug = `r${unique()}`;
     const business = await addBusiness(app, { slug, name: name ?? `Shop ${slug}`, plan });
-    await app.db.platform.query('UPDATE tenants SET timezone = $2 WHERE id = $1', [business.tenant.id, timeZone]);
+    // The world's clock for reports is a moment the test chose, often weeks before the real day the business row was made. A
+    // business made after a report's period ended gets no report for it (REPORT-NEW), so each business here has been on Bhava
+    // since well before the world's clock, as a business whose report is under test has.
+    await app.db.platform.query('UPDATE tenants SET timezone = $2, created_at = $3 WHERE id = $1', [business.tenant.id, timeZone, new Date(clock.t - 90 * DAY)]);
     const bound = bindTenant(repos, business.tenant);
     const token = await signIn(app, business);
     const tenantId = business.tenant.id;
