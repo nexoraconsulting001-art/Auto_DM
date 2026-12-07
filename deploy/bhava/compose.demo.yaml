@@ -13,8 +13,9 @@ x-demo: &demo
 services:
   web:
     <<: *demo
-    # The server's monitoring reads this as the whole app's memory budget (Deployment-Guide.md, checklist item 6). The
-    # limits of web, worker, postgres, sim and sim-email add up to about 1.6 GB, over the default 1.5 GB. Nothing is capped.
+    # The server's monitoring reads this as the whole app's memory budget (the deployment guide, checklist item 6): the
+    # dashboard line, and an email once alerts are on. No container has a hard memory limit (the user's decision, 2026-12-07):
+    # memory is watched on the dashboard in real time, never capped.
     labels:
       monitor.memory_budget_mb: "2000"
   worker:
@@ -28,7 +29,6 @@ services:
     network_mode: "service:web"
     command: ["node", "tools/sim/index.mjs"]
     volumes: ["../../tools:/app/tools:ro"]
-    mem_limit: 128m
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9103/').then(()=>process.exit(0),()=>process.exit(1))"]
       interval: 30s
@@ -45,7 +45,6 @@ services:
     network_mode: "service:web"
     command: ["node", "--input-type=module", "-e", "import { createEmail } from './tools/sim/email/index.mjs'; const s = createEmail(); await s.start({ port: 9107 }); console.log('sim email', s.url);"]
     volumes: ["../../tools:/app/tools:ro"]
-    mem_limit: 96m
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9107/__sim/sent').then(()=>process.exit(0),()=>process.exit(1))"]
       interval: 30s

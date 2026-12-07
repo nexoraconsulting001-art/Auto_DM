@@ -304,11 +304,14 @@ test('the importer: listed with the platform’s modules, its rules are data, an
   assert.throws(() => readSource(path.join(dir, 'none.json')), /no such file/);
 });
 
-test('the budgets are the QA server’s: memory and Postgres settings match the compose file, the mix adds to 100, every class has a target', () => {
+test('the budgets are the QA server’s: Postgres settings match the compose file, the QA server caps no memory, the mix adds to 100, every class has a target', () => {
   const budgets = loadBudgets();
   const compose = read('deploy/bhava/compose.yaml');
-  const service = (name) => compose.slice(compose.indexOf(`\n  ${name}:`), compose.indexOf('\n\n', compose.indexOf(`\n  ${name}:`)));
-  for (const role of ['web', 'worker', 'postgres']) assert.equal(Number(/mem_limit: (\d+)m/.exec(service(role))[1]), budgets.memoryMb[role], role);
+  // The QA server's containers have no hard memory limit (the user's decision, 2026-12-07: memory is watched on the
+  // server's dashboard, never capped). The load drill still holds each role to its memory budget below.
+  for (const file of ['deploy/bhava/compose.yaml', 'deploy/bhava/compose.demo.yaml']) {
+    assert.doesNotMatch(read(file), /^\s*(mem_limit|memory):/m, `${file}: no hard memory limit`);
+  }
   assert.deepEqual(budgets.memoryMb, { web: 512, worker: 384, postgres: 512 });
   assert.equal(Number(/shared_buffers=(\d+)MB/.exec(compose)[1]), budgets.postgres.sharedBuffersMb);
   assert.equal(Number(/max_connections=(\d+)/.exec(compose)[1]), budgets.postgres.maxConnections);

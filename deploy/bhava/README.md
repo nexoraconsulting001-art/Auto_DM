@@ -12,7 +12,7 @@ memory budget and monitoring. This page holds only what is particular to Bhava.
 | Health | `/readyz` |
 | Data | Docker volumes `bhava_pgdata` and `bhava_files`. Never delete them; an empty volume means stop and restore. |
 | Secrets | `~/bhava/deploy/bhava/.env` on the server only, `chmod 600` |
-| Memory | Postgres 512 MB, web 512 MB, worker 384 MB, sim 128 MB, sim-email 96 MB. The monitoring budget is the `monitor.memory_budget_mb` label on web in `compose.demo.yaml`. |
+| Memory | No hard limit on any container: memory is watched on the server's dashboard. The app's budget there is the `monitor.memory_budget_mb` label on web in `compose.demo.yaml`. |
 
 Every command runs from `~/bhava/deploy/bhava` with the same project and files:
 
