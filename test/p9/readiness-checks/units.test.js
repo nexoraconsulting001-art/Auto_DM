@@ -11,7 +11,9 @@ import { CheckRefused, assertLocalServices, isAllowedHost, makeScrub } from '../
 import { createCleanup } from '../../../tools/prod-checks/cleanup.mjs';
 import { startProxy } from '../../../tools/prod-checks/proxy.mjs';
 import { createReport } from '../../../tools/prod-checks/report.mjs';
-import { compareRuns, counts, failures, gitState, sourceChanges } from '../../../tools/prod-checks/suite.mjs';
+import { aloneFile, compareRuns, counts, failures, gitState, runSplit, sourceChanges } from '../../../tools/prod-checks/suite.mjs';
+import { SHARDS, SOLO_FILES, shardFiles, soloSplit, testCiFiles } from '../../../tools/ci-shard.mjs';
+import { notThereLine } from '../../../tools/readiness/r05.mjs';
 import { ERROR_CHARS, errorLine } from '../../../tools/prod-checks/suite-reporter.mjs';
 import { classifyDifference, compareSnapshots, configDifference } from '../../../tools/readiness/r07.mjs';
 
@@ -195,6 +197,100 @@ test('a failed test keeps its whole assertion message on one line, so R-05 can s
   assert.doesNotMatch(line, /\n/);
   assert.equal(errorLine({ message: 'x'.repeat(ERROR_CHARS + 50) }).length, ERROR_CHARS);
   assert.equal(errorLine(undefined), '');
+});
+
+test('a test that failed on the production drivers and has no result on the simple ones is reported as such, with its note, not as failing there too', () => {
+  // R29-R05-SOLO: C-09's full-volume test is skipped without real Postgres; the report said it failed on the simple drivers too.
+  const production = [row({ name: 'c09', ok: false, error: 'timed out' }), row({ name: 'gone', line: 2, ok: false }), row({ name: 'both', line: 3, ok: false })];
+  const simple = [row({ name: 'c09', skipped: true }), row({ name: 'both', line: 3, ok: false })];
+  const { onlyHere, onBoth, notThere } = compareRuns(production, simple);
+  assert.deepEqual(onlyHere, []);
+  assert.deepEqual(onBoth.map((f) => f.name), ['both']);
+  assert.deepEqual(notThere.map((f) => [f.name, f.note]), [['c09', 'it is skipped on the simple drivers'], ['gone', 'it did not run on the simple drivers']]);
+  const line = notThereLine(notThere, (f) => ` (${f.error})`);
+  assert.match(line, /^2 tests fail on the production drivers and have no result on the simple drivers to compare: /);
+  assert.match(line, /test\/a\.test\.js "c09" \[it is skipped on the simple drivers\] \(timed out\)/);
+  assert.match(line, /"gone" \[it did not run on the simple drivers\]/);
+  assert.doesNotMatch(line, /simple drivers too/);
+});
+
+// ---- files with a wall-clock-limited full-volume test run alone ------------------------------------------------------
+
+/** runSplit with a runner that records each run and answers with one passing row per file. */
+async function recordSplit(files, { concurrency = 4, timeoutMs = 600_000, answer, clock } = {}) {
+  const calls = [];
+  const result = await runSplit({
+    files, resultFile: path.join('w', 'production.jsonl'), concurrency, timeoutMs, cwd: '.', env: {},
+    now: clock,
+    run: async (opts) => {
+      calls.push(opts);
+      return answer ? answer(opts, calls.length) : { code: 0, timedOut: false, rows: opts.patterns.map((f) => row({ file: f, name: f })), stderr: '' };
+    },
+  });
+  return { calls, result };
+}
+
+test('SOLO_FILES holds C-09\'s full-volume test file, and each listed file is a server test file in exactly one shard', () => {
+  assert.ok(SOLO_FILES.includes('test/p1/spec-p1/budgets.test.js'));
+  for (const f of SOLO_FILES) {
+    const shards = Array.from({ length: SHARDS.node }, (_, i) => i + 1).filter((k) => shardFiles('node', `${k}/${SHARDS.node}`).includes(f));
+    assert.equal(shards.length, 1, `${f} is in shards ${shards.join(', ') || 'none'}`);
+  }
+  // Named either way (./ or backslashes), a listed file is still taken out of the shared run.
+  assert.deepEqual(soloSplit(['./test/p1/spec-p1/budgets.test.js', 'test\\p1\\spec-p1\\budgets.test.js', 'test/x.test.js']), { together: ['test/x.test.js'], alone: ['./test/p1/spec-p1/budgets.test.js', 'test\\p1\\spec-p1\\budgets.test.js'] });
+});
+
+test('R-05 runs every file of every shard exactly once, with SOLO_FILES alone at concurrency 1 after the others', async () => {
+  const sets = [...Array.from({ length: SHARDS.node }, (_, i) => shardFiles('node', `${i + 1}/${SHARDS.node}`)), testCiFiles()];
+  for (const files of sets) {
+    const { calls, result } = await recordSplit(files);
+    const ran = calls.flatMap((c) => c.patterns);
+    assert.deepEqual([...ran].sort(), [...files].sort(), 'every file of the shard runs');
+    assert.equal(new Set(ran).size, ran.length, 'no file runs twice');
+    const solo = files.filter((f) => SOLO_FILES.includes(f));
+    for (const c of calls) if (c.patterns.some((f) => SOLO_FILES.includes(f))) assert.equal(c.concurrency, 1, 'a listed file runs alone');
+    if (solo.length) {
+      assert.equal(calls.length, files.length > solo.length ? 2 : 1);
+      assert.deepEqual(calls.at(-1).patterns, solo, 'the listed files run last, on their own');
+      assert.equal(calls.at(-1).resultFile, aloneFile(path.join('w', 'production.jsonl')));
+      assert.notEqual(calls.at(-1).resultFile, calls[0].resultFile);
+    } else {
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].concurrency, 4);
+    }
+    // Both runs' results are counted together.
+    assert.deepEqual(result.rows.map((r) => r.file).sort(), [...files].sort());
+    assert.deepEqual(result.runs.flatMap((r) => r.files).sort(), [...files].sort());
+  }
+  // The whole suite holds every listed file once, and the shards together are exactly the server's files.
+  const all = Array.from({ length: SHARDS.node }, (_, i) => shardFiles('node', `${i + 1}/${SHARDS.node}`)).flat();
+  assert.equal(new Set(all).size, all.length);
+  for (const f of SOLO_FILES) assert.equal(all.filter((g) => g === f).length, 1);
+});
+
+test('runSplit merges the two runs: failures, exit code and output of both, and one deadline for both', async () => {
+  const files = ['test/x.test.js', 'test/p1/spec-p1/budgets.test.js'];
+  // The listed file fails: its failure is in the merged result, with its exit code.
+  const answer = (opts, n) => (n === 1
+    ? { code: 0, timedOut: false, rows: [row({ file: 'test/x.test.js', name: 'x' })], stderr: 'first' }
+    : { code: 1, timedOut: false, rows: [row({ file: 'test/p1/spec-p1/budgets.test.js', name: 'c09', ok: false, error: 'timed out' })], stderr: 'second' });
+  let t = 0;
+  const { calls, result } = await recordSplit(files, { timeoutMs: 1000, answer: (o, n) => { t += 300; return answer(o, n); }, clock: () => t });
+  assert.equal(result.code, 1);
+  assert.equal(result.timedOut, false);
+  assert.deepEqual(failures(result.rows).map((f) => f.name), ['c09']);
+  assert.deepEqual(counts(result.rows), { passed: 1, skipped: 0, failed: 1, files: 2 });
+  assert.equal(result.stderr, 'first\nsecond');
+  assert.equal(calls[1].timeoutMs, 700, 'the second run gets what is left of the deadline');
+  // The first run used the whole deadline: the listed file does not start and the result says the suite timed out.
+  t = 0;
+  const late = await recordSplit(files, { timeoutMs: 1000, answer: (o, n) => { t += 1000; return answer(o, n); }, clock: () => t });
+  assert.equal(late.calls.length, 1);
+  assert.equal(late.result.timedOut, true);
+  // The first run timed out: the second does not start.
+  const cut = await recordSplit(files, { answer: () => ({ code: null, timedOut: true, rows: [], stderr: '' }) });
+  assert.equal(cut.calls.length, 1);
+  assert.equal(cut.result.timedOut, true);
 });
 
 test('the git state sees a changed file, a new file under src and a moved commit, and names them', () => {

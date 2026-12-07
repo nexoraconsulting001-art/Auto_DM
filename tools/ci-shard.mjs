@@ -80,6 +80,28 @@ export const APP_PACKAGE_FILES = Object.freeze([
   'test/p5/app-insights-catalog/app-rules.test.js',
 ]);
 
+/**
+ * Test files that hold a wall-clock-limited full-volume test, so they must run with no other test file beside them, as the
+ * ci.yml jobs run every file (--test-concurrency=1). The one list: R-05 (tools/readiness/r05.mjs) runs the rest of a shard
+ * several files at once and these alone, after it; anything else that runs files side by side reads it from here. A file
+ * still belongs to exactly one shard. A listed file that is not a server test file fails the plan, so the list cannot go stale.
+ *   test/p1/spec-p1/budgets.test.js   C-09's full-volume run: 280 s of wall clock on real Postgres (~120-215 s alone)
+ */
+export const SOLO_FILES = Object.freeze([
+  'test/p1/spec-p1/budgets.test.js',
+]);
+
+/** A file named as the reporters and SOLO_FILES name it: forward slashes, no leading ./ */
+const asListed = (file) => String(file).split('\\').join('/').replace(/^(\.\/)+/, '');
+
+/** Files (in the order given) split into those that may run beside others and those of SOLO_FILES, which run alone. */
+export function soloSplit(files) {
+  const together = [];
+  const alone = [];
+  for (const f of files) (SOLO_FILES.includes(asListed(f)) ? alone : together).push(f);
+  return { together, alone };
+}
+
 /** The server's node:test files: the glob less APP_PACKAGE_FILES. */
 function nodeFiles() {
   return globFiles().filter((f) => !APP_PACKAGE_FILES.includes(f));
@@ -89,6 +111,11 @@ function nodeFiles() {
 function nodeAppFiles() {
   const all = globFiles();
   return APP_PACKAGE_FILES.filter((f) => all.includes(f)).sort(byName);
+}
+
+/** Every file of test:ci's glob: the server's shards and nodeapps together (plan checks they are the same files). */
+export function testCiFiles() {
+  return globFiles();
 }
 
 /** Playwright's files: testDir and testMatch from playwright.config.mjs. */
@@ -215,6 +242,7 @@ async function plan() {
   for (const f of APP_PACKAGE_FILES) if (!appNode.includes(f)) problems.push(`nodeapps: ${f} is listed in APP_PACKAGE_FILES but is not a test:ci file`);
   const server = suiteFiles('node');
   for (const f of appNode) if (server.includes(f)) problems.push(`nodeapps: ${f} is also in a server shard`);
+  for (const f of SOLO_FILES) if (!server.includes(f)) problems.push(`node: ${f} is listed in SOLO_FILES but is not a server test file`);
   console.log(`nodeapps (node:test files needing the app packages, run by apps.yml app-tests): ${appNode.length} files`);
   // node + nodeapps must be test:ci's glob, and match Node's own glob when this Node has it.
   const together = [...server, ...appNode].sort(byName);

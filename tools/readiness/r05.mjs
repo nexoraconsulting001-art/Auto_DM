@@ -5,7 +5,8 @@
  *                            app's settings name the production driver for each (QUEUE_DRIVER, CACHE_DRIVER, ANALYTICS_DRIVER, STORAGE_DRIVER)
  *   no_source_change         git shows the same commit and the same changed files after the run as before it (a checksum of each)
  *   suite_passes             every test passes; a test that fails here is run again on the simple drivers (built-in database,
- *                            memory, local files), and the report names each that passes there and fails here
+ *                            memory, local files), and the report names each that passes there and fails here, each that
+ *                            fails on both, and each that did not run or is skipped there (so where it fails is not known)
  *
  * The suite runs against a bucket, an analytics database and (empty) Redis made for this run, and on the Postgres server at
  * TEST_DATABASE_URL, where the tests make their own databases; the ones this run made are dropped at the end.
@@ -14,20 +15,23 @@
  * together run every file once. The whole suite is ~100+ minutes of work, far more than one runner does in the time limit; the
  * prod.yml job therefore runs r05 as shards, each of which is the full check (drivers, no source change, suite) on its files.
  * READINESS_TEST_FILES (comma separated) names other test files than the whole suite; it is for trying the check itself.
+ * The files run READINESS_TEST_CONCURRENCY (default 4) at a time, except those of SOLO_FILES (tools/ci-shard.mjs): a file with a
+ * wall-clock-limited full-volume test (C-09's) runs after the others, alone, as every file runs in the ci.yml jobs (runSplit in
+ * tools/prod-checks/suite.mjs). It stays in its shard and runs once; the rerun on the simple drivers splits the same way.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { shardFiles } from '../ci-shard.mjs';
+import { shardFiles, testCiFiles } from '../ci-shard.mjs';
 import { STEPS } from '../prod-checks/steps.mjs';
 import { createCleanup } from '../prod-checks/cleanup.mjs';
 import { assertLocalServices, makeScrub } from '../prod-checks/guard.mjs';
 import { createReport, describeProblems } from '../prod-checks/report.mjs';
 import { claimRedis, pingServices, provisionBucket, provisionClickhouse, s3Settings, withClient } from '../prod-checks/services.mjs';
 import { allLoopback } from '../prod-checks/stack.mjs';
-import { compareRuns, counts, failures, gitState, runSuite, sourceChanges } from '../prod-checks/suite.mjs';
+import { compareRuns, counts, failures, gitState, runSplit, sourceChanges } from '../prod-checks/suite.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BASICS = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'LANG', 'COMSPEC', 'ComSpec', 'PG_BIN_DIR'];
@@ -44,6 +48,11 @@ export function productionSettings(env, { bucket, clickhouseDb, reduced }) {
   return settings;
 }
 
+/** The report line for tests that failed on the production drivers and have no result on the simple ones: it says so, with each one's note. */
+export function notThereLine(list, why = () => '') {
+  return `${list.length} tests fail on the production drivers and have no result on the simple drivers to compare: ${describeProblems(list.map((f) => `${f.file} "${f.name}" [${f.note}]${why(f)}`), { limit: 8 })}`;
+}
+
 export async function run({ env = process.env, keep = false, log = () => {} } = {}) {
   assertLocalServices(env);
   const reduced = env.READINESS_ALLOW_SIMPLE_DRIVERS === '1';
@@ -58,7 +67,7 @@ export async function run({ env = process.env, keep = false, log = () => {} } = 
     ? env.READINESS_TEST_FILES.split(',').map((s) => s.trim()).filter(Boolean)
     : env.READINESS_SHARD
       ? shardFiles('node', env.READINESS_SHARD)
-      : ['test/**/*.test.js'];
+      : testCiFiles();
 
   try {
     // The databases the tests make on the server, so the ones this run made can be dropped at the end.
@@ -104,7 +113,7 @@ export async function run({ env = process.env, keep = false, log = () => {} } = 
     await report.step('suite_passes', async () => {
       const concurrency = Number(env.READINESS_TEST_CONCURRENCY) || 4;
       const timeoutMs = Number(env.READINESS_SUITE_TIMEOUT_MS) || 2_400_000;
-      const result = await runSuite({ cwd: ROOT, env: { ...basics(), ...settings, ...passthrough }, patterns, resultFile: path.join(dir, 'production.jsonl'), concurrency, timeoutMs, guard });
+      const result = await runSplit({ cwd: ROOT, env: { ...basics(), ...settings, ...passthrough }, files: patterns, resultFile: path.join(dir, 'production.jsonl'), concurrency, timeoutMs, guard });
       production = result;
       if (result.timedOut) return { problems: [`the suite did not finish in ${Math.round(timeoutMs / 60000)} minutes`] };
       if (!result.rows.length) return { problems: [`no test results were written (node exited ${result.code}): ${scrub(result.stderr.split('\n').filter(Boolean).slice(-2).join(' | '))}`] };
@@ -113,14 +122,15 @@ export async function run({ env = process.env, keep = false, log = () => {} } = 
       if (!failed.length && result.code === 0) return `${total.passed} tests passed in ${total.files} files on the production drivers (${total.skipped} skipped, 0 failed)`;
       // Run the files that failed again on the simple drivers: what passes there and fails here is what the drivers broke.
       const files = [...new Set(failed.map((f) => f.file).filter(Boolean))];
-      const simple = files.length ? await runSuite({ cwd: ROOT, env: { ...basics(), ...passthrough }, patterns: files, resultFile: path.join(dir, 'simple.jsonl'), concurrency: 2, timeoutMs: 1_200_000 }) : { rows: [] };
-      const { onlyHere, onBoth } = compareRuns(result.rows, simple.rows);
+      const simple = files.length ? await runSplit({ cwd: ROOT, env: { ...basics(), ...passthrough }, files, resultFile: path.join(dir, 'simple.jsonl'), concurrency: 2, timeoutMs: 1_200_000 }) : { rows: [] };
+      const { onlyHere, onBoth, notThere } = compareRuns(result.rows, simple.rows);
       const problems = [];
       if (!failed.length) problems.push(`every test passed but node exited ${result.code}`);
       // The error on one line and long enough to hold an assertion's actual and expected values (the first line alone does not say which check failed).
       const why = (f) => (f.error ? ` (${scrub(f.error.replace(/\s+/g, ' ')).slice(0, 600)})` : '');
       if (onlyHere.length) problems.push(`${onlyHere.length} tests pass on the simple drivers and fail on the production ones: ${describeProblems(onlyHere.map((f) => `${f.file} "${f.name}"${why(f)}`), { limit: 8 })}`);
       if (onBoth.length) problems.push(`${onBoth.length} tests fail on the simple drivers too: ${describeProblems(onBoth.map((f) => `${f.file} "${f.name}"${why(f)}`), { limit: 8 })}`);
+      if (notThere.length) problems.push(notThereLine(notThere, why));
       return { problems };
     });
 
