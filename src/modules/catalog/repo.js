@@ -231,7 +231,16 @@ export function catalogRepo(db) {
     return out;
   }
 
-  async function get(id, q = db) {
+  /**
+   * One product with its children and last check, all read from one snapshot (db.snapshot), so they agree with each other:
+   * read statement by statement, a re-check landing in between showed its new check with the price from before it (R26-K25).
+   * `q` is a transaction already open, which reads as that transaction does.
+   */
+  function get(id, q = null) {
+    return q ? readProduct(q, id) : db.snapshot((t) => readProduct(t, id));
+  }
+
+  async function readProduct(q, id) {
     const tid = tenantId();
     const [row] = await q.query(`SELECT ${P_COLS}, p.last_check_error FROM products p WHERE p.tenant_id = $1 AND p.id = $2`, [tid, rowId(id)]);
     if (!row) return null;
@@ -240,6 +249,41 @@ export function catalogRepo(db) {
     const [check] = await q.query('SELECT outcome, http_status, checked_at FROM product_checks WHERE tenant_id = $1 AND product_id = $2 ORDER BY checked_at DESC, id DESC LIMIT 1', [tid, row.id]);
     row.last_check = check ?? null;
     return row;
+  }
+
+  /** One page of the seller's list (see list()), read through `q`. */
+  async function listPage(q, { search = '', status = 'all', category = 0, source = '', cursor = null, limit = 25 } = {}) {
+    const tid = tenantId();
+    const micros = '(extract(epoch FROM p.updated_at) * 1000000)::bigint';
+    const rows = await q.query(
+      `SELECT ${P_COLS}, ${micros} AS at_micros,
+         (SELECT count(*)::int FROM reel_products rp WHERE rp.tenant_id = p.tenant_id AND rp.product_id = p.id) AS reel_count,
+         (SELECT coalesce(array_agg(c.name ORDER BY c.position), '{}') FROM product_categories pc
+            JOIN categories c ON c.tenant_id = pc.tenant_id AND c.id = pc.category_id
+            WHERE pc.tenant_id = p.tenant_id AND pc.product_id = p.id) AS category_names
+       FROM products p
+       WHERE p.tenant_id = $1 AND ($2 = '' OR p.name ILIKE '%' || $2 || '%')
+         AND CASE $3
+               WHEN 'active' THEN p.active
+               WHEN 'archived' THEN NOT p.active
+               WHEN 'featured' THEN p.featured
+               WHEN 'attention' THEN p.fetch_status IN ('broken', 'missing')
+               WHEN 'price_changed' THEN p.price_changed
+               WHEN 'sold_out' THEN (NOT p.in_stock OR p.stock = 0 OR (
+                 EXISTS (SELECT 1 FROM product_variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id)
+                 AND NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.in_stock)))
+               ELSE true
+             END
+         AND ($4::int = 0 OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.tenant_id = p.tenant_id AND pc.product_id = p.id AND pc.category_id = $4))
+         AND ($5 = '' OR p.source = $5 OR ($5 = 'adapter' AND p.source LIKE 'adapter:%'))
+         AND ($6::int IS NULL OR ((NOT p.active)::int, -${micros}, -p.id) > ($6::int, -($7::bigint), -($8::int)))
+       ORDER BY p.active DESC, ${micros} DESC, p.id DESC LIMIT $9`,
+      [tid, escapeLike(String(search).trim()), status, rowId(category), String(source ?? ''), cursor?.[0] ?? null, cursor?.[1] ?? null, cursor?.[2] ?? null, limit + 1],
+    );
+    const shown = rows.slice(0, limit);
+    const parts = await children(q, shown.map((r) => r.id));
+    for (const row of shown) Object.assign(row, parts.get(row.id));
+    return { rows: shown, more: rows.length > limit };
   }
 
   /** Writes the columns in `changes` and nothing else, so a write never puts back a value another write just changed. */
@@ -290,38 +334,9 @@ export function catalogRepo(db) {
      * One page of the seller's list, live products first and the latest change first. `cursor` is the key of the last row
      * shown: [0 or 1, microseconds, id]. Returns { rows, more }, each row with reel_count, category_names, variants and at_micros.
      */
-    async list({ search = '', status = 'all', category = 0, source = '', cursor = null, limit = 25 } = {}) {
-      const tid = tenantId();
-      const micros = '(extract(epoch FROM p.updated_at) * 1000000)::bigint';
-      const rows = await db.query(
-        `SELECT ${P_COLS}, ${micros} AS at_micros,
-           (SELECT count(*)::int FROM reel_products rp WHERE rp.tenant_id = p.tenant_id AND rp.product_id = p.id) AS reel_count,
-           (SELECT coalesce(array_agg(c.name ORDER BY c.position), '{}') FROM product_categories pc
-              JOIN categories c ON c.tenant_id = pc.tenant_id AND c.id = pc.category_id
-              WHERE pc.tenant_id = p.tenant_id AND pc.product_id = p.id) AS category_names
-         FROM products p
-         WHERE p.tenant_id = $1 AND ($2 = '' OR p.name ILIKE '%' || $2 || '%')
-           AND CASE $3
-                 WHEN 'active' THEN p.active
-                 WHEN 'archived' THEN NOT p.active
-                 WHEN 'featured' THEN p.featured
-                 WHEN 'attention' THEN p.fetch_status IN ('broken', 'missing')
-                 WHEN 'price_changed' THEN p.price_changed
-                 WHEN 'sold_out' THEN (NOT p.in_stock OR p.stock = 0 OR (
-                   EXISTS (SELECT 1 FROM product_variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id)
-                   AND NOT EXISTS (SELECT 1 FROM product_variants v WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.in_stock)))
-                 ELSE true
-               END
-           AND ($4::int = 0 OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.tenant_id = p.tenant_id AND pc.product_id = p.id AND pc.category_id = $4))
-           AND ($5 = '' OR p.source = $5 OR ($5 = 'adapter' AND p.source LIKE 'adapter:%'))
-           AND ($6::int IS NULL OR ((NOT p.active)::int, -${micros}, -p.id) > ($6::int, -($7::bigint), -($8::int)))
-         ORDER BY p.active DESC, ${micros} DESC, p.id DESC LIMIT $9`,
-        [tid, escapeLike(String(search).trim()), status, rowId(category), String(source ?? ''), cursor?.[0] ?? null, cursor?.[1] ?? null, cursor?.[2] ?? null, limit + 1],
-      );
-      const shown = rows.slice(0, limit);
-      const parts = await children(db, shown.map((r) => r.id));
-      for (const row of shown) Object.assign(row, parts.get(row.id));
-      return { rows: shown, more: rows.length > limit };
+    async list(options = {}) {
+      // The rows and their children from one snapshot, as in get().
+      return db.snapshot((q) => listPage(q, options));
     },
 
     /**

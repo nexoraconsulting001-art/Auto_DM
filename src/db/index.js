@@ -41,7 +41,7 @@ export const ensureAppRole = (db) => db.exec(ENSURE_APP_ROLE);
  * - `url` empty: embedded Postgres (PGlite) in `dataDir`, or in memory when `dataDir` is omitted.
  *   Only for tests and quick local runs: PGlite can be open in one process at a time, so it cannot
  *   serve a web server and a worker together.
- * Returns { query(sql, params) -> rows, exec(sql), tx(fn), requestTx(fn), afterCommit(hook), close(), kind, logins, platform }.
+ * Returns { query(sql, params) -> rows, exec(sql), tx(fn), snapshot(fn), requestTx(fn), afterCommit(hook), close(), kind, logins, platform }.
  * Inside tx, fn receives { query, exec }. requestTx: see requestTransactions() below.
  *
  * Inside withTenant() every query and transaction runs as APP_ROLE with app.tenant_id set for that transaction, so
@@ -239,8 +239,18 @@ function fenced(app, owner) {
       });
     },
     tx: (fn) => request.businessTx(fn, () => app.tx(fn, fence())),
+    /**
+     * Like tx, for a read made of several statements that must agree: every statement of fn sees the database as it was at
+     * the first one (REPEATABLE READ), not as it is when each runs. Separate statements, each its own snapshot, could show a
+     * product's row from before a write and its last check from after it (R26-K25). Inside a request transaction it is a
+     * savepoint of that transaction, which keeps that transaction's own isolation.
+     */
+    snapshot: (fn) => request.businessTx(fn, () => app.tx(fn, [SNAPSHOT_START, fence()].filter(Boolean).join('; '))),
   };
 }
+
+/** The first statement of a snapshot transaction: allowed only before any query, so it comes before the fence. */
+const SNAPSHOT_START = 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ';
 
 /** Runs the calls given to it one at a time, in the order they were made. */
 function oneAtATime() {
