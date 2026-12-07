@@ -75,7 +75,11 @@ function c09Progress(t, total) {
   };
 }
 
-test('C-09: 3,000 keyword comments in an hour never exceed 600 sends per rolling hour, and all drain in about 5 hours', { timeout: 280_000 }, async (t) => {
+// Real Postgres only (the CI postgres and production-driver jobs, R-05 and the Stryker meta-gates shards; the VM runs Postgres).
+// On the built-in database (PGlite) this full-volume run is CPU-bound and takes ~239 s of its 280 s on a normal runner and more
+// on the slower runner kind (R24-C09), so it measured the runner, not the product. Unchanged otherwise: same 3,000 comments,
+// same limit, same checks. The other C-09 tests below still run everywhere. Decided by the user, 2026-12-07.
+test('C-09: 3,000 keyword comments in an hour never exceed 600 sends per rolling hour, and all drain in about 5 hours', { timeout: 280_000, skip: !process.env.TEST_DATABASE_URL && 'full-volume run on real Postgres only (TEST_DATABASE_URL), decided 2026-12-07' }, async (t) => {
   const progress = c09Progress(t, 3000);
   const world = await openWorld({ clock: true });
   try {
