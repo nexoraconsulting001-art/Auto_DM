@@ -305,12 +305,24 @@ export function asAppLoginOutsideBusiness(db) {
 // ("remaining connection slots are reserved"). Idle test connections go back to the server after a second.
 const TEST_POOL_IDLE_MS = 1000;
 
+/**
+ * The name of a new test database. A run that drops the databases its suite made (check:r05) names itself in TEST_DB_RUN
+ * (8 hex characters), and its suite's databases carry that name, `t_<run>_<id>`; otherwise the name is `t_<id>`. The server is
+ * shared: R-05's cleanup used to drop every test database made on it since the run started, so the R-05 run that
+ * readiness.test.js starts inside the suite dropped, WITH (FORCE), the databases of the test files running beside it (R30-CONN).
+ */
+export function testDatabaseName(run = process.env.TEST_DB_RUN) {
+  if (run && !/^[0-9a-f]{8}$/.test(run)) throw new Error('TEST_DB_RUN must be 8 lowercase hex characters');
+  const id = crypto.randomUUID().replace(/-/g, '');
+  return run ? `t_${run}_${id}` : `t_${id}`;
+}
+
 async function openTestDbOnce({ migrate, logins, poolSize }) {
   const url = process.env.TEST_DATABASE_URL;
   if (logins === 2 && !url) throw new Error('A two-login test database needs TEST_DATABASE_URL');
   if (!url) return openDb({ migrate });
   const admin = await openDb({ url, migrate: false, poolSize: 1 });
-  const name = `t_${crypto.randomUUID().replace(/-/g, '')}`;
+  const name = testDatabaseName();
   // Only a test that wants the migrations applied by the database itself starts from a copy of the migrated template.
   await admin.exec(migrate ? `CREATE DATABASE ${name} TEMPLATE ${await migratedTemplate(url)}` : `CREATE DATABASE ${name}`);
   createdDatabases.add(name);

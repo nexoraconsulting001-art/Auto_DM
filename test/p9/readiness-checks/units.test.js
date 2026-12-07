@@ -13,7 +13,8 @@ import { startProxy } from '../../../tools/prod-checks/proxy.mjs';
 import { createReport } from '../../../tools/prod-checks/report.mjs';
 import { aloneFile, compareRuns, counts, failures, gitState, runSplit, sourceChanges } from '../../../tools/prod-checks/suite.mjs';
 import { SHARDS, SOLO_FILES, shardFiles, soloSplit, testCiFiles } from '../../../tools/ci-shard.mjs';
-import { notThereLine } from '../../../tools/readiness/r05.mjs';
+import { newTestDbRun, notThereLine, productionSettings, runTestDatabases } from '../../../tools/readiness/r05.mjs';
+import { testDatabaseName } from '../../helpers.js';
 import { ERROR_CHARS, errorLine } from '../../../tools/prod-checks/suite-reporter.mjs';
 import { classifyDifference, compareSnapshots, configDifference } from '../../../tools/readiness/r07.mjs';
 
@@ -212,6 +213,26 @@ test('a test that failed on the production drivers and has no result on the simp
   assert.match(line, /test\/a\.test\.js "c09" \[it is skipped on the simple drivers\] \(timed out\)/);
   assert.match(line, /"gone" \[it did not run on the simple drivers\]/);
   assert.doesNotMatch(line, /simple drivers too/);
+});
+
+// ---- R-05 drops only the databases its own suite made ------------------------------------------------------------------
+
+test('R-05 drops only the test databases its own suite made, never those of another process on the same server', () => {
+  // R30-CONN: readiness.test.js runs R-05 inside the suite, on the suite's Postgres server, while other test files run beside it.
+  // Its cleanup dropped every test database made since it started, WITH (FORCE): store.test.js lost its database mid-test (57P01).
+  const run = newTestDbRun();
+  assert.match(run, /^[0-9a-f]{8}$/);
+  const other = newTestDbRun();
+  assert.notEqual(other, run);
+  const settings = productionSettings({ TEST_DATABASE_URL: 'postgres://u@127.0.0.1/x' }, { reduced: true, testDbRun: run });
+  assert.equal(settings.TEST_DB_RUN, run, 'the suite is told the run\'s name');
+  const mine = [testDatabaseName(settings.TEST_DB_RUN), testDatabaseName(settings.TEST_DB_RUN)];
+  const beside = [testDatabaseName(''), testDatabaseName(other), `t_tpl_${'a'.repeat(20)}`, `t_tpl_${'a'.repeat(20)}_wip`, 'bhava_r06_1234abcd', 'postgres'];
+  assert.deepEqual(runTestDatabases([...beside, ...mine], run), mine);
+  assert.deepEqual(runTestDatabases(beside, run), [], 'a database made by another test process (or another run) is left alone');
+  assert.throws(() => runTestDatabases(beside, ''), /8 lowercase hex/);
+  assert.throws(() => testDatabaseName('x; DROP'), /TEST_DB_RUN/);
+  assert.match(testDatabaseName(''), /^t_[0-9a-f]{32}$/);
 });
 
 // ---- files with a wall-clock-limited full-volume test run alone ------------------------------------------------------

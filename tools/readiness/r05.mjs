@@ -19,6 +19,7 @@
  * wall-clock-limited full-volume test (C-09's) runs after the others, alone, as every file runs in the ci.yml jobs (runSplit in
  * tools/prod-checks/suite.mjs). It stays in its shard and runs once; the rerun on the simple drivers splits the same way.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,11 +37,23 @@ import { compareRuns, counts, failures, gitState, runSplit, sourceChanges } from
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BASICS = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'LANG', 'COMSPEC', 'ComSpec', 'PG_BIN_DIR'];
 const basics = () => Object.fromEntries(BASICS.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
-const TEST_DB = /^t_[0-9a-f]{32}$/;
+/** A name for this run, which the databases its suite makes carry (TEST_DB_RUN, test/helpers.js testDatabaseName). */
+export const newTestDbRun = () => crypto.randomBytes(4).toString('hex');
+
+/**
+ * Of the databases on the server, the ones the suite of run `run` made: `t_<run>_<32 hex>`. Never another process's: the
+ * server is shared, and the R-05 run that readiness.test.js starts inside the suite used to drop every test database made
+ * since it began, WITH (FORCE), under the test files running beside it (R30-CONN).
+ */
+export function runTestDatabases(names, run) {
+  if (!/^[0-9a-f]{8}$/.test(run)) throw new Error('a run name is 8 lowercase hex characters');
+  const own = new RegExp(`^t_${run}_[0-9a-f]{32}$`);
+  return names.filter((name) => own.test(name));
+}
 
 /** The environment the suite runs in on the production drivers. Every driver is named, so none can fall back to a simple one. */
-export function productionSettings(env, { bucket, clickhouseDb, reduced }) {
-  const settings = { TEST_DATABASE_URL: env.TEST_DATABASE_URL, TEST_DB_LOGINS: '2' };
+export function productionSettings(env, { bucket, clickhouseDb, reduced, testDbRun }) {
+  const settings = { TEST_DATABASE_URL: env.TEST_DATABASE_URL, TEST_DB_LOGINS: '2', TEST_DB_RUN: testDbRun };
   if (env.REDIS_URL) Object.assign(settings, { QUEUE_DRIVER: 'redis', CACHE_DRIVER: 'redis', REDIS_URL: env.REDIS_URL });
   if (env.CLICKHOUSE_URL) Object.assign(settings, { ANALYTICS_DRIVER: 'clickhouse', CLICKHOUSE_URL: env.CLICKHOUSE_URL, CLICKHOUSE_DB: clickhouseDb });
   if (env.S3_ENDPOINT && bucket) Object.assign(settings, s3Settings(env, bucket));
@@ -63,6 +76,7 @@ export async function run({ env = process.env, keep = false, log = () => {} } = 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bhava-r05-'));
   cleanup.add('work folder', () => fs.rmSync(dir, { recursive: true, force: true }));
   let settings = null;
+  const testDbRun = newTestDbRun();
   const patterns = env.READINESS_TEST_FILES
     ? env.READINESS_TEST_FILES.split(',').map((s) => s.trim()).filter(Boolean)
     : env.READINESS_SHARD
@@ -70,11 +84,10 @@ export async function run({ env = process.env, keep = false, log = () => {} } = 
       : testCiFiles();
 
   try {
-    // The databases the tests make on the server, so the ones this run made can be dropped at the end.
-    const existing = await withClient(env.TEST_DATABASE_URL, async (c) => new Set((await c.query('SELECT datname FROM pg_database')).rows.map((r) => r.datname)));
+    // The databases this run's tests make carry its name, so the ones a test left behind can be dropped at the end, and only those.
     cleanup.add('the tests\' databases', async () => {
       await withClient(env.TEST_DATABASE_URL, async (c) => {
-        const names = (await c.query('SELECT datname FROM pg_database')).rows.map((r) => r.datname).filter((n) => TEST_DB.test(n) && !existing.has(n));
+        const names = runTestDatabases((await c.query('SELECT datname FROM pg_database')).rows.map((r) => r.datname), testDbRun);
         for (const name of names) await c.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
       });
     }, { data: true });
@@ -85,7 +98,7 @@ export async function run({ env = process.env, keep = false, log = () => {} } = 
     if (env.REDIS_URL) redis = await claimRedis({ url: env.REDIS_URL, cleanup });
     if (env.CLICKHOUSE_URL) clickhouse = await provisionClickhouse({ url: env.CLICKHOUSE_URL, cleanup, label: 'r05' });
     if (env.S3_ENDPOINT && env.S3_BUCKET) bucket = await provisionBucket({ env, cleanup, label: 'r05' });
-    settings = productionSettings(env, { bucket: bucket?.bucket, clickhouseDb: clickhouse?.database, reduced });
+    settings = productionSettings(env, { bucket: bucket?.bucket, clickhouseDb: clickhouse?.database, reduced, testDbRun });
     const guard = allLoopback([env.TEST_DATABASE_URL, env.REDIS_URL, env.CLICKHOUSE_URL, env.S3_ENDPOINT]);
 
     // ---- drivers_are_production
