@@ -13,6 +13,10 @@ x-demo: &demo
 services:
   web:
     <<: *demo
+    # The server's monitoring reads this as the whole app's memory budget (Deployment-Guide.md, checklist item 6). The
+    # limits of web, worker, postgres, sim and sim-email add up to about 1.6 GB, over the default 1.5 GB. Nothing is capped.
+    labels:
+      monitor.memory_budget_mb: "2000"
   worker:
     <<: *demo
     network_mode: "service:web"
