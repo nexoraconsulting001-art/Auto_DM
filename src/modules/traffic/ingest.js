@@ -117,15 +117,16 @@ export function createIngest(ctx, tags) {
   async function hit(beacon, request) {
     if (SERVER_ONLY_EVENTS.has(beacon.name)) return { ignored: true };
     const at = new Date(now());
-    const timeZone = await timeZoneOf(db);
-    const local = localParts(at, timeZone);
     const path = storablePath(beacon.path);
     const page = beacon.pageKind === 'other' && !beacon.pageRef ? pageOf(path) : { kind: beacon.pageKind, ref: beacon.pageRef };
     const anon = request.visitorId || !request.anonToken ? null : await platform.cache.get(anonKey(request.anonToken));
     const minted = request.visitorId ? await platform.cache.get(mintKey(request.visitorId)) : null;
     const referrerDomain = referrerDomainOf(beacon.referrer, request.host);
 
+    // The business's time zone is read in the hit's own transaction: on its own it was a transaction more per beacon (on Postgres
+    // its BEGIN with the business fence, the statement and COMMIT) for the request class with the tightest p95 (R27-Q05).
     const result = await db.tx(async (t) => {
+      const local = localParts(at, await timeZoneOf(t));
       const trigger = await triggerFor(t, beacon.utm);
       const source = sessionSource({ utm: beacon.utm, src: beacon.src, referrerDomain, trigger });
       const visitor = request.visitorId ? await upsertVisitor(t, request.visitorId, source, at) : null;

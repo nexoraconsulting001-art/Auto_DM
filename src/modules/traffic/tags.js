@@ -127,9 +127,11 @@ export function createTags(ctx) {
     return row.ga4_api_secret_enc ? { measurementId: row.ga4_measurement_id, apiSecret: platform.secrets.decrypt(row.ga4_api_secret_enc, secretBinding('tag_settings', 'ga4_api_secret_enc', row)) } : null;
   }
 
-  /** What the current business has on. Bhava has no tag of its own: with nothing configured there is nothing here. */
-  async function pageState() {
-    const row = await settings.get();
+  /**
+   * What the current business has on. Bhava has no tag of its own: with nothing configured there is nothing here. A caller that
+   * has read the settings row passes it, so the state and the row it uses (tokens, ids) are one read, not two (R27-Q05).
+   */
+  async function stateOf(row) {
     if (!row?.meta_enabled && !row?.ga4_enabled) return OFF;
     if (!await repos.entitlements.can('tags.pixels')) return OFF;
     return {
@@ -139,6 +141,8 @@ export function createTags(ctx) {
       any: true,
     };
   }
+
+  const pageState = async () => stateOf(await settings.get());
 
   async function granted(visitorId, shopperId) {
     return (await platform.consent.analyticsAndAds({ visitorId, shopperId })).granted === true;
@@ -151,7 +155,7 @@ export function createTags(ctx) {
   /** Puts one event on the outbox for each tag that is on and can send, with the id the browser used, so duplicates can be removed. */
   async function enqueue(tagEvent, { eventId, at, visitorId, sessionId, user, url = '', valuePaise = 0, orderRef = '' }) {
     const row = await settings.get();
-    const state = await pageState();
+    const state = await stateOf(row);
     if (!state.meta.on && !state.ga4.on) return 0;
     const names = TAG_EVENTS[tagEvent];
     if (names.minTier >= 3 && !state.commerce) return 0;
@@ -246,7 +250,7 @@ export function createTags(ctx) {
   /** Sends for one business. Consent is asked again here, because a shopper may have withdrawn since the event was queued. */
   async function sendBatch(claimed) {
     const row = await settings.get();
-    const state = await pageState();
+    const state = await stateOf(row);
     const allowed = [];
     for (const item of claimed) {
       const on = state[item.provider]?.on;
