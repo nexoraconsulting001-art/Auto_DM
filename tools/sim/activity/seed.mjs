@@ -13,6 +13,8 @@ import { bindTenant } from '../../../src/repos/index.js';
 import { withTenant } from '../../../src/tenancy.js';
 import { ACCOUNT_TYPES } from '../../../src/contracts/accounts.js';
 import { png } from '../sites/png.mjs';
+import { PAYMENT_JOBS } from '../../../src/modules/payments/index.js';
+import { SHIPPING_JOBS } from '../../../src/modules/shipping/index.js';
 
 export class SeedError extends Error {}
 
@@ -165,7 +167,9 @@ async function setUpStore(world, { api, seed }, count) {
     await api.post('/payment-account/linked', { legalName: `${owner.name} Traders`, contactName: owner.name, email: owner.email || seed.app.supportEmail, phone: owner.phone, businessType: 'proprietorship' });
     const [row] = await world.sql('SELECT linked_account_id FROM payment_settings WHERE tenant_id = (SELECT id FROM tenants WHERE slug = $1)', [seed.business.slug]);
     await world.sims.razorpay.post('/accounts/kyc', { id: row.linked_account_id, status: 'activated' });
-    const verified = await world.until(async () => (await api.get('/payment-account')).data.kycStatus === 'verified', 8000);
+    // Only the job that hands the provider's webhook to the payment account: loading a business must do the same work whenever it
+    // runs, and the whole schedule would also run what the real clock says is due, such as an account's first insights backfill (R28-SEED).
+    const verified = await world.until(async () => (await api.get('/payment-account')).data.kycStatus === 'verified', 8000, { queues: [PAYMENT_JOBS.webhooks] });
     if (!verified) throw new SeedError('The test-mode payment account did not become verified');
     count.made('paymentAccount');
   } else count.kept('paymentAccount');
@@ -177,13 +181,16 @@ async function setUpStore(world, { api, seed }, count) {
   const pickup = { mode: 'managed', pickupName: `${seed.business.name} Dispatch`, pickupPhone: owner.phone.replace(/^\+91/, ''), pickupLine1: '4 Mill Lane', pickupCity: 'Pune', pickupStateCode: '27', pickupPincode: '411002' };
   const shipping = (await api.get('/shipping-settings')).data;
   if (!(shipping?.pickupRegistered && Object.entries(pickup).every(([key, value]) => shipping[key] === value))) await api.patch('/shipping-settings', pickup);
-  const registered = await world.until(async () => (await api.get('/shipping-settings')).data.pickupRegistered, 15_000);
+  const registered = await world.until(async () => (await api.get('/shipping-settings')).data.pickupRegistered, 15_000, { queues: [SHIPPING_JOBS.webhooks, SHIPPING_JOBS.resume] });
   if (!registered) throw new SeedError('The pickup address did not register with the courier simulator');
   const notice = (await api.get('/consent-notice', { allow: [404] })).data;
   if (!notice?.version) {
     await api.post('/consent-notice', { bodyEn: `${seed.business.name} uses your details to deliver your order.`, bodyHi: `${seed.business.name} आपके विवरण का उपयोग आपका ऑर्डर पहुँचाने के लिए करता है।` });
     count.made('consentNotice');
   } else count.kept('consentNotice');
+  // Its connected account collects insights from now on: the polls are made (once; a second load finds them) as the worker's insights
+  // poll would make them, and none is run here, so a load does the same work whatever the minute (R28-SEED).
+  await world.enrolInsights();
 }
 
 async function ensureFeatures(repos, features) {
