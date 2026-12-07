@@ -360,10 +360,18 @@ export async function startApp({ ig = fakeIg(), overrides = {}, modules, logins 
   const server = app.listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;
   // close() stops the listener, then the app's own background work (its loops stop, its batches are written), before the
-  // file's end drops its databases (R15-BG-1); an app a test leaves open is closed by the file's end first (R25-CH).
+  // file's end drops its databases (R15-BG-1); an app a test leaves open is closed by the file's end first (R25-CH). Then, as the
+  // server's drain (src/server.js), its queue and its cache close: on Redis each holds a connection that keeps the process alive
+  // after its last test (R27-FEO2). The database stays open for the test's own checks after a close; the file's end drops it,
+  // and an idle pool keeps nothing alive.
   const close = closeBeforeDrop(async () => {
     server.close();
-    await endBackgrounds([drivers]);
+    try {
+      await endBackgrounds([drivers]);
+    } finally {
+      await drivers.queue.close();
+      await drivers.cache.close();
+    }
   });
   return { db, repos, platform, tenant, ig, base, port: server.address().port, config: appConfig, ctx: app.locals.ctx, close };
 }
