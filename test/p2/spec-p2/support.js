@@ -551,6 +551,10 @@ export async function addP2Shop(world, { timeZone = 'UTC', followers = 5000, sco
   await world.rawDb.platform.exec(`ALTER TABLE tenants ALTER COLUMN timezone SET DEFAULT '${timeZone.replace(/'/g, '')}'`);
   const shop = await addShop(world, { plan, igConnected: false, slug, name, ...(igUserId ? { igUserId } : {}) });
   const { tenantId: id, sql } = shop;
+  // atClock() puts the app's clock back to a past report moment (the last Monday 09:00, the last 1st), before the day this row
+  // was made; a business made after a report's period ended gets no report for it (REPORT-NEW). So each business here has
+  // been on Bhava since before any moment a test moves the clock to.
+  await sql(`UPDATE tenants SET created_at = now() - interval '90 days' WHERE id = $1`, [id]);
 
   if (igConnected) {
     const { token } = await world.meta.post('/accounts', { igUserId: shop.igUserId, username: `${shop.slug}_ig`, subscribedFields: subscribe ? ALL_FIELDS : [], appRole: true, scopes, followersCount: followers });

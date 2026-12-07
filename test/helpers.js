@@ -156,6 +156,29 @@ export function closeBeforeDrop(close) {
   return once;
 }
 
+// The queue and cache drivers of every app startApp made, closed by the file's end after everything in openWork has ended and
+// before the databases are dropped. On Redis each holds a connection that keeps the process alive after the file's last test,
+// so a file run without --test-force-exit (file-end-order's fixture) never ended (R27-FEO2). They are not closed by the app's
+// own close(): tests close an app without awaiting it (a rejection there is unhandled and fails the file), and some keep using
+// what the app made after its close (R27-FEO3). The file's end awaits each close and reports one that fails.
+const openDrivers = new Set();
+
+async function closeDrivers() {
+  const failures = [];
+  for (const drivers of [...openDrivers].reverse()) {
+    for (const driver of [drivers.queue, drivers.cache]) {
+      try {
+        await driver.close();
+      } catch (err) {
+        failures.push(err);
+      }
+    }
+    openDrivers.delete(drivers);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, `closing the apps' queues and caches failed ${failures.length} times`);
+}
+
 async function endTestFile() {
   const failures = [];
   const attempt = async (step) => {
@@ -166,6 +189,7 @@ async function endTestFile() {
     }
   };
   for (const close of [...openWork].reverse()) await attempt(close);
+  await attempt(closeDrivers);
   if (process.env.TEST_DATABASE_URL) await attempt(dropCreatedDatabases);
   if (process.env.CLICKHOUSE_URL) await attempt(dropAnalyticsDatabases);
   if (process.env.REDIS_URL) await attempt(dropRedisKeys);
@@ -360,19 +384,13 @@ export async function startApp({ ig = fakeIg(), overrides = {}, modules, logins 
   const server = app.listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;
   // close() stops the listener, then the app's own background work (its loops stop, its batches are written), before the
-  // file's end drops its databases (R15-BG-1); an app a test leaves open is closed by the file's end first (R25-CH). Then, as the
-  // server's drain (src/server.js), its queue and its cache close: on Redis each holds a connection that keeps the process alive
-  // after its last test (R27-FEO2). The database stays open for the test's own checks after a close; the file's end drops it,
-  // and an idle pool keeps nothing alive.
+  // file's end drops its databases (R15-BG-1); an app a test leaves open is closed by the file's end first (R25-CH). Its queue
+  // and cache close at the file's end, after every close (closeDrivers, R27-FEO2/R27-FEO3).
   const close = closeBeforeDrop(async () => {
     server.close();
-    try {
-      await endBackgrounds([drivers]);
-    } finally {
-      await drivers.queue.close();
-      await drivers.cache.close();
-    }
+    await endBackgrounds([drivers]);
   });
+  openDrivers.add(drivers);
   return { db, repos, platform, tenant, ig, base, port: server.address().port, config: appConfig, ctx: app.locals.ctx, close };
 }
 

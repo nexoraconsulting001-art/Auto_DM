@@ -24,6 +24,7 @@ import { config as baseConfig } from '../../../src/config.js';
 import { secretBinding } from '../../../src/contracts/secrets.js';
 import { STORE_PROVIDER_PATHS } from '../../../src/contracts/store-routes.js';
 import { createInstagram } from '../../../src/instagram.js';
+import { createInsightsPoller } from '../../../src/modules/insights/poller.js';
 import { endBackgrounds } from '../../../src/platform/background.js';
 import { createPlatform } from '../../../src/platform/index.js';
 import { createSecrets } from '../../../src/platform/secrets.js';
@@ -269,10 +270,19 @@ export async function openShowcaseWorld({ db, env = process.env, overrides = {},
   const sql = (text, params = []) => db.platform.query(text, params);
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  /** Runs every periodic job now, whatever its interval, by clearing the marks that say it already ran this interval. */
-  async function tick() {
-    await sql(`DELETE FROM jobs WHERE dedupe_key LIKE 'every:%' AND status NOT IN ('queued', 'running')`);
-    for (const w of workers) await w.schedule();
+  /**
+   * Runs every periodic job now, whatever its interval, by clearing the marks that say it already ran this interval. With
+   * `queues`, only those periodic jobs: the rest of the schedule (insights polls, reports, sweeps) does whatever the real clock
+   * says is due, so a wait that runs all of it does different work depending on the minute it runs in (R28-SEED).
+   */
+  async function tick({ queues = null } = {}) {
+    if (!queues) {
+      await sql(`DELETE FROM jobs WHERE dedupe_key LIKE 'every:%' AND status NOT IN ('queued', 'running')`);
+      for (const w of workers) await w.schedule();
+      return;
+    }
+    await sql(`DELETE FROM jobs WHERE dedupe_key LIKE 'every:%' AND status NOT IN ('queued', 'running') AND queue = ANY($1::text[])`, [queues]);
+    for (const w of workers) for (const queue of queues) await w.drivers.queue.every(queue, 60_000);
   }
 
   async function pending() {
@@ -312,12 +322,26 @@ export async function openShowcaseWorld({ db, env = process.env, overrides = {},
     }
   }
 
-  /** Waits (running the worker) until `check` answers something, or `ms` pass. The last answer either way. */
-  async function until(check, ms = 9000) {
+  /**
+   * Starts insights collection for every connected Instagram account not collecting yet, as the worker's insights poll does first,
+   * without running any poll the clock says is due (R28-SEED).
+   */
+  async function enrolInsights() {
+    for (const w of workers) {
+      const context = w.schedule.context;
+      await createInsightsPoller(context).enrolNew((context.config?.complianceNow ?? Date.now)());
+    }
+  }
+
+  /**
+   * Waits (running the worker) until `check` answers something, or `ms` pass. The last answer either way. `queues` names the
+   * periodic jobs the wait needs; without it every periodic job runs (tick).
+   */
+  async function until(check, ms = 9000, { queues = null } = {}) {
     const end = Date.now() + ms;
     let value;
     for (;;) {
-      await tick();
+      await tick({ queues });
       value = await check();
       if (value || Date.now() > end) return value;
       await pause(60);
@@ -355,7 +379,7 @@ export async function openShowcaseWorld({ db, env = process.env, overrides = {},
 
   let closed = false;
   const world = {
-    db, platform, config, base, port, sims, ctx: app.locals.ctx, secrets, ig, sql, hit, tick, settle, until, travel, pause, appSecret, verifyToken,
+    db, platform, config, base, port, sims, ctx: app.locals.ctx, secrets, ig, sql, hit, tick, settle, until, enrolInsights, travel, pause, appSecret, verifyToken,
     async close() {
       if (closed) return;
       closed = true;

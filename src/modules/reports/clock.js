@@ -46,25 +46,36 @@ export const firstOfMonth = (day) => `${day.slice(0, 7)}-01`;
 export const previousMonthStart = (day) => firstOfMonth(addDays(firstOfMonth(day), -1));
 
 /**
- * The weekly report due at `at`: Monday 09:00 on the business's clock, for the Monday to Sunday before it. Null outside the
- * window that starts at that moment, so 08:59 is too early and Tuesday 09:00 is too late.
+ * PROVISIONAL (REPORT-NEW): a business made after a period ended was not there for any of it, so it gets no report for it
+ * (a business made on Monday at 10:00 was sent "your weekly report is ready" for the week before it signed up). The period
+ * ends at midnight on the business's clock, the start of the day the report goes; one made at any moment before that was
+ * there for part of the period and gets its report. A business with no known creation time is not held back.
  */
-export function weeklyDue(at, timeZone) {
+const existedDuring = (createdAt, periodEndsAt) => createdAt == null || +new Date(createdAt) < periodEndsAt;
+
+/**
+ * The weekly report due at `at`: Monday 09:00 on the business's clock, for the Monday to Sunday before it. Null outside the
+ * window that starts at that moment, so 08:59 is too early and Tuesday 09:00 is too late, and null for a business made
+ * after that Sunday ended (`createdAt`).
+ */
+export function weeklyDue(at, timeZone, { createdAt = null } = {}) {
   const zone = safeZone(timeZone);
   const today = localParts(new Date(at), zone).day;
   const monday = addDays(today, -((weekdayOf(today) + 6) % 7));
   const moment = zonedMoment(monday, REPORT_HOUR, 0, zone);
   if (at < moment || at >= moment + CATCH_UP_MS) return null;
+  if (!existedDuring(createdAt, zonedMoment(monday, 0, 0, zone))) return null;
   return { periodStart: addDays(monday, -7), periodEnd: addDays(monday, -1), moment };
 }
 
-/** The monthly report due at `at`: the 1st at 09:00 on the business's clock, for the calendar month before. */
-export function monthlyDue(at, timeZone) {
+/** The monthly report due at `at`: the 1st at 09:00 on the business's clock, for the calendar month before; null for a business made after that month ended. */
+export function monthlyDue(at, timeZone, { createdAt = null } = {}) {
   const zone = safeZone(timeZone);
   const today = localParts(new Date(at), zone).day;
   const first = firstOfMonth(today);
   const moment = zonedMoment(first, REPORT_HOUR, 0, zone);
   if (at < moment || at >= moment + CATCH_UP_MS) return null;
+  if (!existedDuring(createdAt, zonedMoment(first, 0, 0, zone))) return null;
   return { periodStart: previousMonthStart(first), periodEnd: addDays(first, -1), moment };
 }
 

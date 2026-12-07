@@ -1,11 +1,13 @@
-// R27-FEO2: a test app's close (test/helpers.js startApp) ended its listener and its background work but left its queue and its
-// cache open. On Redis each holds a connection, so a test file run without --test-force-exit (file-end-order's fixture, on the
-// CI production profile) never ended: the fixture's test passed in 310 ms and its process ran into the parent's 120 s limit.
-// Here the app runs on a stand-in Redis that answers the few commands the drivers send, on every profile: after close() no
-// connection to it may be left open.
+// R27-FEO2: nothing closed a test app's queue and cache (test/helpers.js startApp). On Redis each holds a connection, so a test
+// file run without --test-force-exit (file-end-order's fixture, on the CI production profile) never ended: the fixture's test
+// passed in 310 ms and its process ran into the parent's 120 s limit. The file's end now closes them, after every app's own
+// close (R27-FEO3: closing them in close() itself broke files that close an app without awaiting it). Here the app runs on a
+// stand-in Redis that answers the few commands the drivers send, on every profile: once the file's end has run, no connection
+// to it may be left open. node:test runs a file's after() hooks in the order they were registered, and helpers.js registers
+// the file's end as it loads, so this file's own after() below runs after it.
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { startApp } from '../../helpers.js';
 
 /** A Redis stand-in: RESP commands in, the minimal answers ioredis needs out. Records the commands and keeps the open sockets. */
@@ -56,9 +58,10 @@ async function standInRedis() {
   };
 }
 
-test('a test app on the Redis queue and cache leaves no connection open after its close', async (t) => {
-  const redis = await standInRedis();
-  t.after(() => redis.close());
+let redis;
+
+test('a test app on the Redis queue and cache is connected while it runs', async () => {
+  redis = await standInRedis();
   const app = await startApp({ overrides: { queueDriver: 'redis', cacheDriver: 'redis', redisUrl: redis.url } });
   // The app declares its queues as it starts (a registry connection); the cache connects on its first use.
   await redis.received('SADD');
@@ -67,11 +70,17 @@ test('a test app on the Redis queue and cache leaves no connection open after it
   assert.ok(redis.open.size >= 2, `the queue and the cache are connected (${redis.open.size} open)`);
 
   await app.close();
+});
+
+after(async () => {
+  if (!redis) return; // the test failed before it started one
   // Each socket's end reaches the stand-in a moment after the client's close resolves; a socket still open then never ends.
   const ended = Promise.all([...redis.open].map((sock) => new Promise((resolve) => (sock.destroyed ? resolve() : sock.once('close', resolve)))));
   let timer;
   const still = new Promise((resolve) => { timer = setTimeout(() => resolve('open'), 5000); });
   const outcome = await Promise.race([ended.then(() => 'closed'), still]);
   clearTimeout(timer);
-  assert.equal(outcome, 'closed', `${redis.open.size} connection(s) to Redis still open after close(); commands: ${redis.commands.join(' ')}`);
+  const open = redis.open.size;
+  await redis.close();
+  assert.equal(outcome, 'closed', `${open} connection(s) to Redis still open after the file's end; commands: ${redis.commands.join(' ')}`);
 });
