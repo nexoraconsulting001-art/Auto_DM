@@ -37,6 +37,11 @@ export function usersRepo(db) {
   // Memberships are about one person across businesses, so these lookups can't be inside one business's fence.
   const platform = db.platform ?? db;
 
+  /** Ends every session of this account in the current business, on `t` (an open transaction): cookie, bearer and access. */
+  const endSessions = (t, id) => t.query('UPDATE sessions SET revoked_at = now() WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL', [
+    tenantId(), Number(id),
+  ]);
+
   /**
    * Sign-in with a password proves this account is yours. The same phone on an account at another business proves
    * nothing, because owners type in staff phone numbers unverified. So the two are linked only when this password
@@ -109,18 +114,24 @@ export function usersRepo(db) {
       await db.tx(async (t) => {
         await t.query('UPDATE users SET password_hash = $3 WHERE tenant_id = $1 AND id = $2', [tenantId(), Number(id), hashed]);
         // A new password logs the account out everywhere.
-        await t.query('UPDATE sessions SET revoked_at = now() WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL', [
-          tenantId(), Number(id),
-        ]);
+        await endSessions(t, id);
       });
     },
-    /** Only the server command (scripts/role.js) and ensureOwner change roles; signup always makes customers. */
+    /**
+     * Only the server command (scripts/role.js), the review business and ensureOwner change roles here; signup always makes
+     * customers. A changed role ends the account's sessions, as taking an account into the team does (team/invites.js): the
+     * role is read on every request, so a session opened as a customer would otherwise carry the new role (PROMOTE-SESSIONS).
+     */
     async setRole(id, role) {
       if (!BUSINESS_ROLES.includes(role)) throw new ValidationError('Role must be manager, owner, staff or customer');
-      await db.query(
-        `UPDATE users SET role = $3, permissions = CASE WHEN $3 = 'staff' THEN permissions ELSE '{}' END WHERE tenant_id = $1 AND id = $2`,
-        [tenantId(), Number(id), role],
-      );
+      await db.tx(async (t) => {
+        const [changed] = await t.query(
+          `UPDATE users SET role = $3, permissions = CASE WHEN $3 = 'staff' THEN permissions ELSE '{}' END
+           WHERE tenant_id = $1 AND id = $2 AND role IS DISTINCT FROM $3 RETURNING id`,
+          [tenantId(), Number(id), role],
+        );
+        if (changed) await endSessions(t, id);
+      });
       return this.get(id);
     },
     /** What a staff member may use: replaces the whole list. Owners and managers don't need one. */
@@ -177,14 +188,21 @@ export function usersRepo(db) {
     },
     /**
      * Makes sure the owner account from .env exists and has the owner role.
-     * An existing account with that phone is promoted; its password is reset to the .env one.
+     * An existing account with that phone is promoted; its password is reset to the .env one. Either change ends the
+     * account's sessions (PROMOTE-SESSIONS): a session opened as a customer, or with the old password, must not carry on as
+     * the owner. It runs at every start, so an owner whose password already matches is left as it is, still signed in.
      */
     async ensureOwner({ phone, password, name = 'Store owner' }) {
       const p = normalizePhone(phone);
       if (!p || !password) return null;
-      const [row] = await db.query('SELECT id FROM users WHERE tenant_id = $1 AND phone = $2', [tenantId(), p]);
+      const [row] = await db.query('SELECT id, role, password_hash FROM users WHERE tenant_id = $1 AND phone = $2', [tenantId(), p]);
       if (row) {
-        await db.query("UPDATE users SET role = 'owner', password_hash = $3 WHERE tenant_id = $1 AND id = $2", [tenantId(), row.id, await hashPassword(password)]);
+        if (row.role === 'owner' && (await checkPassword(password, row.password_hash))) return this.get(row.id);
+        const hashed = await hashPassword(password);
+        await db.tx(async (t) => {
+          await t.query("UPDATE users SET role = 'owner', password_hash = $3 WHERE tenant_id = $1 AND id = $2", [tenantId(), row.id, hashed]);
+          await endSessions(t, row.id);
+        });
         return this.get(row.id);
       }
       return this.create({ name, phone: p, password, role: 'owner' });

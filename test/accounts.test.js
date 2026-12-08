@@ -110,12 +110,17 @@ test('owner rights come only from the role command; signups are customers', asyn
     assert.equal((await sellerApi(cookie)).status, 403);
 
     assert.match(await changeRole(app.repos, { phone: '9988776655', role: 'owner', ownerPhone: OWNER.phone }), /is now an owner/);
-    assert.equal((await sellerApi(cookie)).status, 200);
+    // The promotion ends the sessions the customer account had (PROMOTE-SESSIONS): owner rights need a new sign-in.
+    assert.equal((await sellerApi(cookie)).status, 401, 'the customer session does not carry over to the owner');
+    const asOwner = (await login(app.base, { phone: '9988776655', password: 'secret1' })).cookie;
+    assert.equal((await sellerApi(asOwner)).status, 200);
     // Owners other than the .env owner manage their own password.
-    assert.match(await (await fetch(`${app.base}/account`, { headers: { cookie } })).text(), /Change password/);
+    assert.match(await (await fetch(`${app.base}/account`, { headers: { cookie: asOwner } })).text(), /Change password/);
 
     assert.match(await changeRole(app.repos, { phone: '9988776655', role: 'customer', ownerPhone: OWNER.phone }), /is now a customer/);
-    assert.equal((await sellerApi(cookie)).status, 403);
+    assert.equal((await sellerApi(asOwner)).status, 401, 'the owner session ends with the role');
+    const asCustomer = (await login(app.base, { phone: '9988776655', password: 'secret1' })).cookie;
+    assert.equal((await sellerApi(asCustomer)).status, 403);
 
     await assert.rejects(changeRole(app.repos, { phone: OWNER.phone, role: 'customer', ownerPhone: OWNER.phone }), /ADMIN_PHONE/);
     await assert.rejects(changeRole(app.repos, { phone: '9000011111', role: 'owner' }), /sign up on the website first/);

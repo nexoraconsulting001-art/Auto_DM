@@ -1,6 +1,6 @@
 import os from 'node:os';
 import { withTenant } from '../tenancy.js';
-import { reportError } from './log.js';
+import { log, reportError } from './log.js';
 
 /**
  * Background jobs. One interface, two drivers (QUEUE_DRIVER):
@@ -202,19 +202,28 @@ function pgQueue(db, config) {
     );
   }
 
+  /**
+   * Writes a run's result, only while the job is still held by the claim that ran it. Every claim adds one to attempts, so
+   * (id, attempts, status 'running') names one claim; locked_by can't, since the loops of one process share it. A claim
+   * whose lease ran out may still be in its handler when the stale sweep hands the job on (or marks it unknown, or a
+   * shutdown releases it): its late result must not overwrite the claim that holds the job now, or put an unknown job
+   * back in the queue (LEASE-FENCE). Such a result is dropped and logged.
+   */
   async function finish(row, err) {
-    if (!err) {
-      await db.query(`UPDATE jobs SET status = 'done', finished_at = now(), lease_until = NULL WHERE id = $1`, [row.id]);
-      return;
-    }
-    const retry = row.attempts < row.max_attempts;
-    await db.query(
-      `UPDATE jobs SET status = $2, last_error = $3, lease_until = NULL, locked_by = NULL,
-         run_at = CASE WHEN $2 = 'queued' THEN now() + make_interval(secs => $4::float / 1000) ELSE run_at END,
-         finished_at = CASE WHEN $2 = 'failed' THEN now() ELSE NULL END
-       WHERE id = $1`,
-      [row.id, retry ? 'queued' : 'failed', String(err?.message || err).slice(0, 1000), backoffMs(row.attempts)],
-    );
+    const written = !err
+      ? await db.query(
+        `UPDATE jobs SET status = 'done', finished_at = now(), lease_until = NULL
+         WHERE id = $1 AND attempts = $2 AND status = 'running' RETURNING id`,
+        [row.id, row.attempts],
+      )
+      : await db.query(
+        `UPDATE jobs SET status = $3, last_error = $4, lease_until = NULL, locked_by = NULL,
+           run_at = CASE WHEN $3 = 'queued' THEN now() + make_interval(secs => $5::float / 1000) ELSE run_at END,
+           finished_at = CASE WHEN $3 = 'failed' THEN now() ELSE NULL END
+         WHERE id = $1 AND attempts = $2 AND status = 'running' RETURNING id`,
+        [row.id, row.attempts, row.attempts < row.max_attempts ? 'queued' : 'failed', String(err?.message || err).slice(0, 1000), backoffMs(row.attempts)],
+      );
+    if (!written.length) log.warn('queue.lease_lost', { queue: row.queue, jobId: String(row.id), attempt: row.attempts, result: err ? 'failed' : 'done' });
   }
 
   return {
