@@ -44,8 +44,11 @@ test('Q-05: the limits are data and are the QA server\'s: memory, Postgres setti
   assert.equal(b.failedRequests, 0, 'not one failed request');
   assert.deepEqual(b.mix.map((m) => m.class).sort(), Object.keys(b.p95Ms).sort(), 'a target for each class in the mix');
   assert.equal(b.mix.reduce((n, m) => n + m.weight, 0), 100);
-  const compose = read('deploy/bhava/compose.yaml');
-  for (const [name, mb] of Object.entries(b.memoryMb)) assert.match(compose, new RegExp(`${mb}\\s*[mM]`), `${name}: ${mb} MB is in compose.yaml`);
+  // The QA server's containers have no hard memory limit (the user's decision, 2026-12-07: memory is watched on the
+  // server's dashboard, never capped). The load drill still holds each role to its memory budget above.
+  for (const file of ['deploy/bhava/compose.yaml', 'deploy/bhava/compose.demo.yaml']) {
+    assert.doesNotMatch(read(file), /^\s*(mem_limit|memory):/m, `${file}: no hard memory limit`);
+  }
   assert.deepEqual(PARTS, ['mix', 'storm', 'restart']);
   assert.deepEqual(PART_REQUIREMENTS, { mix: 'Q-05', storm: 'Q-06', restart: 'Q-07' });
   for (const file of filesUnder('tools/load')) if (file.endsWith('.mjs') || file.endsWith('.json')) assert.doesNotMatch(read(file), SECRET, file);
