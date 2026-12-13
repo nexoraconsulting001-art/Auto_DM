@@ -6,8 +6,8 @@ import { ensureAppRole, openDb } from './db/index.js';
 import { createStorage } from './platform/storage.js';
 
 /**
- * Nightly database backup, stored off the server (BACKUP_STORAGE_DRIVER: s3 for Oracle Object Storage
- * or any S3-compatible store; local for tests). Each backup is named after the day of the month, so
+ * Nightly database backup, stored off the server (BACKUP_STORAGE_DRIVER: s3 for Cloudflare R2, Oracle
+ * Object Storage or any S3-compatible store; local for tests). Each backup is named after the day of the month, so
  * about 30 days are kept and the oldest is overwritten. Needs pg_dump and pg_restore (in the Docker image).
  */
 export function backupStorage(config) {
