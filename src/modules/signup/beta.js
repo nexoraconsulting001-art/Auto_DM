@@ -1,6 +1,6 @@
 import { toE164 } from '../../contracts/accounts.js';
 import { ApiError } from '../../contracts/api/index.js';
-import { log } from '../../platform/log.js';
+import { log, reportError } from '../../platform/log.js';
 import { currentTenant } from '../../tenancy.js';
 import { toCsv } from '../reports/table.js';
 
@@ -59,7 +59,8 @@ export function betaStore(db) {
 
     /**
      * Records (or updates) the business's request. Consent is its own value with its own time: ticked now keeps the first
-     * time it was given; unticked clears it. A request already marked tester_added keeps that status when it is sent again
+     * time it was given; unticked clears it and, when it had been given, records when it was withdrawn
+     * (marketing_consent_withdrawn_at). A request already marked tester_added keeps that status when it is sent again
      * with the same username; a new username starts it again at requested.
      */
     async save(tenantId, personId, { igUsername, phone, marketingConsent }) {
@@ -71,6 +72,8 @@ export function betaStore(db) {
              person_id = EXCLUDED.person_id, phone = EXCLUDED.phone,
              marketing_consent = EXCLUDED.marketing_consent,
              marketing_consent_at = CASE WHEN EXCLUDED.marketing_consent THEN coalesce(instagram_beta_requests.marketing_consent_at, now()) END,
+             marketing_consent_withdrawn_at = CASE WHEN instagram_beta_requests.marketing_consent AND NOT EXCLUDED.marketing_consent THEN now()
+               ELSE instagram_beta_requests.marketing_consent_withdrawn_at END,
              status = CASE WHEN instagram_beta_requests.ig_username = EXCLUDED.ig_username THEN instagram_beta_requests.status ELSE 'requested' END,
              tester_added_at = CASE WHEN instagram_beta_requests.ig_username = EXCLUDED.ig_username THEN instagram_beta_requests.tester_added_at END,
              tester_added_by = CASE WHEN instagram_beta_requests.ig_username = EXCLUDED.ig_username THEN instagram_beta_requests.tester_added_by ELSE '' END,
@@ -110,13 +113,16 @@ export function betaStore(db) {
       return { fileName: `beta-requests-${new Date().toISOString().slice(0, 10)}.csv`, csv: toCsv(table).toString('utf8') };
     },
 
-    /** Marks the request tester_added (once; again is a no-op that keeps the first time), audited with the reason. */
+    /**
+     * Marks the request tester_added (once; again keeps the first time), audited with the reason. `unnotified` when the
+     * owner is still to be told: never tried, or the last try failed (the console's Send again is this same mark).
+     */
     async markTesterAdded(id, { actor, reason }) {
       return p.tx(async (t) => {
         const [row] = await t.query(
           `UPDATE instagram_beta_requests SET status = 'tester_added', tester_added_at = coalesce(tester_added_at, now()),
              tester_added_by = CASE WHEN tester_added_at IS NULL THEN $2 ELSE tester_added_by END, updated_at = now()
-           WHERE id = $1 RETURNING id, tenant_id, (notified = '') AS unnotified`,
+           WHERE id = $1 RETURNING id, tenant_id, (notified IN ('', 'failed')) AS unnotified`,
           [Number(id), actor],
         );
         if (!row) return null;
@@ -141,11 +147,17 @@ export function betaStore(db) {
 /**
  * Tells the business's owner that their account was added (the beta.tester_added kind, by email and in-app), through the
  * notifications service, the one path to Bhava's own email sender. Only when that email is set up; otherwise the mark is
- * only recorded. What happened is kept on the request (`notified`).
+ * only recorded. What happened is kept on the request (`notified`): a failure after the mark was saved is 'failed', never
+ * lost, and the mark still stands; marking again (Send again) tries once more.
  */
 async function notifyTesterAdded(ctx, store, { id, tenantId }) {
   if (!ctx.notify?.channels?.().email) return store.setNotified(id, 'not_configured');
-  await ctx.notify.emit({ event: 'beta.tester_added', tenantId, audience: 'owner', key: `beta:${id}`, data: { requestId: id }, link: '/connect', channels: ['email', 'inapp'] });
+  try {
+    await ctx.notify.emit({ event: 'beta.tester_added', tenantId, audience: 'owner', key: `beta:${id}`, data: { requestId: id }, link: '/connect', channels: ['email', 'inapp'] });
+  } catch (err) {
+    reportError(err, { msg: 'signup.beta_notify_failed', requestId: id });
+    return store.setNotified(id, 'failed');
+  }
   return store.setNotified(id, 'queued');
 }
 

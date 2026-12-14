@@ -66,6 +66,8 @@ function RequestRow({ request, onMark }) {
       <span className="pc-badges">
         <Badge tone={status.tone}>{status.label}</Badge>
         {request.status === 'requested' && <Button variant="soft" onClick={() => onMark(request)}>Mark tester added</Button>}
+        {/* The "you were added" notification failed after the mark was saved: marking again sends it again. */}
+        {request.status === 'tester_added' && request.notified === 'failed' && <Button variant="soft" onClick={() => onMark(request)}>Send again</Button>}
       </span>
     </div>
   );
@@ -75,6 +77,7 @@ export function BetaRequestsPage() {
   const act = useAct();
   const [status, setStatus] = useState('');
   const [marking, setMarking] = useState(null);
+  const resend = marking?.status === 'tester_added';
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const filters = status ? { status } : {};
@@ -108,11 +111,11 @@ export function BetaRequestsPage() {
       </PagedRows>
       <ActionSheet
         open={Boolean(marking)}
-        title={marking ? `Mark @${marking.igUsername} as tester added` : 'Mark tester added'}
-        intro="Only after adding the account in Meta. The owner is emailed the next steps when Bhava’s email is set up; otherwise this is only recorded."
-        submitLabel="Mark tester added"
+        title={!marking ? 'Mark tester added' : resend ? `Send @${marking.igUsername}’s notice again` : `Mark @${marking.igUsername} as tester added`}
+        intro={resend ? 'Sending the "you were added" notice failed last time. This tries it again.' : 'Only after adding the account in Meta. The owner is emailed the next steps when Bhava’s email is set up; otherwise this is only recorded.'}
+        submitLabel={resend ? 'Send again' : 'Mark tester added'}
         onClose={() => setMarking(null)}
-        onSubmit={(reason) => act(() => api.markBetaTesterAdded({ params: { id: marking.id }, body: { reason } }), 'Marked as tester added.')}
+        onSubmit={(reason) => act(() => api.markBetaTesterAdded({ params: { id: marking.id }, body: { reason } }), resend ? 'Sent again.' : 'Marked as tester added.')}
       />
     </div>
   );

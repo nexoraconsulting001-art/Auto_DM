@@ -21,12 +21,15 @@ CREATE TABLE instagram_beta_requests (
   phone                text NOT NULL DEFAULT '' CHECK (phone = '' OR phone ~ '^\+[1-9][0-9]{7,14}$'),
   marketing_consent    boolean NOT NULL DEFAULT false,
   marketing_consent_at timestamptz,
+  -- When the consent was last withdrawn (ticked, then sent again unticked): a withdrawal leaves this trace, never silence.
+  marketing_consent_withdrawn_at timestamptz,
   status               text NOT NULL DEFAULT 'requested' CHECK (status IN ('requested', 'tester_added')),
   tester_added_at      timestamptz,
   tester_added_by      text NOT NULL DEFAULT '',
   -- The "you were added" email: '' not yet, queued (handed to the notifications service, ctx.notify), or not_configured
-  -- (Bhava's email is not set up, so the mark is only recorded).
-  notified             text NOT NULL DEFAULT '' CHECK (notified IN ('', 'queued', 'not_configured')),
+  -- (Bhava's email is not set up, so the mark is only recorded), or failed (handing it over failed after the mark was saved;
+  -- the console's Send again tries it again).
+  notified             text NOT NULL DEFAULT '' CHECK (notified IN ('', 'queued', 'not_configured', 'failed')),
   created_at           timestamptz NOT NULL DEFAULT now(),
   updated_at           timestamptz NOT NULL DEFAULT now(),
   CHECK (marketing_consent = (marketing_consent_at IS NOT NULL)),

@@ -156,6 +156,57 @@ test('Mark tester added records it with a reason; the owner is emailed only when
   }
 });
 
+// REVIEW-FIX-PIECE-C-2026-12-14: a notification that fails after the mark was saved is recorded (notified = 'failed'),
+// the mark answers as saved, and the console's Send again (the same mark, asked again) tries the notification again.
+test('a failed "you were added" notification is recorded, and Send again retries it', async () => {
+  const notify = w.ctx.notify;
+  const { channels, emit } = notify;
+  notify.channels = () => ({ ...channels(), email: true });
+  try {
+    const neha = await owner({ name: 'Neha' });
+    await join(neha, { igUsername: 'neha.prints' });
+    const [{ id }] = await w.sql('SELECT id FROM instagram_beta_requests WHERE tenant_id = $1', [neha.tenantId]);
+    notify.emit = async () => { throw new Error('outbox down'); };
+    const marked = await w.console('POST', `/signup/beta-requests/${id}/tester-added`, { reason: 'Added in Meta' });
+    assert.equal(marked.status, 200, JSON.stringify(marked.json));
+    assert.deepEqual([marked.json.status, marked.json.notified], ['tester_added', 'failed'], 'the mark stands and the failure is on record');
+    notify.emit = emit;
+    const again = await w.console('POST', `/signup/beta-requests/${id}/tester-added`, { reason: 'Send again' });
+    assert.deepEqual([again.status, again.json.notified, again.json.testerAddedAt], [200, 'queued', marked.json.testerAddedAt]);
+    assert.equal((await w.sql(`SELECT count(*)::int AS n FROM notification_events WHERE tenant_id = $1 AND kind = 'beta.tester_added'`, [neha.tenantId]))[0].n, 1);
+    // Sent once: asking again sends nothing more.
+    await w.console('POST', `/signup/beta-requests/${id}/tester-added`, { reason: 'Again' });
+    assert.equal((await w.sql(`SELECT count(*)::int AS n FROM notification_events WHERE tenant_id = $1 AND kind = 'beta.tester_added'`, [neha.tenantId]))[0].n, 1);
+  } finally {
+    notify.channels = channels;
+    notify.emit = emit;
+  }
+  // A request that doesn't exist is 404, by any id.
+  for (const missing of ['999999', '0', 'abc']) assert.equal((await w.console('POST', `/signup/beta-requests/${missing}/tester-added`, { reason: 'x' })).status, 404, missing);
+  // The console offers Send again on a request whose notification failed.
+  const page = read('console/src/platform/features/signup/beta.jsx');
+  assert.match(page, /request\.notified === 'failed'/);
+  assert.match(page, /Send again/);
+});
+
+test('withdrawing the marketing consent keeps a trace: when it was withdrawn', async () => {
+  const om = await owner({ name: 'Om' });
+  await join(om, { igUsername: 'om.decor', marketingConsent: true });
+  const read1 = async () => (await w.sql('SELECT marketing_consent, marketing_consent_at, marketing_consent_withdrawn_at FROM instagram_beta_requests WHERE tenant_id = $1', [om.tenantId]))[0];
+  const given = await read1();
+  assert.deepEqual([given.marketing_consent, Boolean(given.marketing_consent_at), given.marketing_consent_withdrawn_at], [true, true, null]);
+  await join(om, { igUsername: 'om.decor', marketingConsent: false });
+  const withdrawn = await read1();
+  assert.deepEqual([withdrawn.marketing_consent, withdrawn.marketing_consent_at], [false, null]);
+  assert.ok(withdrawn.marketing_consent_withdrawn_at, 'the withdrawal is on record');
+  // Sent again unticked, the first withdrawal time is kept; never given, nothing is withdrawn.
+  await join(om, { igUsername: 'om.decor', marketingConsent: false });
+  assert.equal(+(await read1()).marketing_consent_withdrawn_at, +withdrawn.marketing_consent_withdrawn_at);
+  const pia = await owner({ name: 'Pia' });
+  await join(pia, { igUsername: 'pia.home' });
+  assert.equal((await w.sql('SELECT marketing_consent_withdrawn_at FROM instagram_beta_requests WHERE tenant_id = $1', [pia.tenantId]))[0].marketing_consent_withdrawn_at, null);
+});
+
 test('turning the setting off makes Connect Instagram work for everyone, with no other change', async () => {
   const sam = await owner({ name: 'Sam' });
   const before = await w.signup(sam, 'POST', '/instagram/connect', {});
