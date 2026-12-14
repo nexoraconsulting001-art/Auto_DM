@@ -17,6 +17,9 @@ const UNIQUE = '23505';
  * The empty Free business a first sign-in made for this person (F-109, the accounts module), held or not (auth-2),
  * which this sign-up becomes instead of making a second one: theirs alone, on Free, with no sign-up run, no Instagram account, no automation and no
  * product. Null otherwise. Sign-up takes it with the row locked; the sign-in host's pages (held-page.js) only read it.
+ * Only self-serve made it: a held place (`signup_held`) or a first sign-in's working business (`signup_opened_at`, migration
+ * 931). A business we onboarded from the console, a seed or the demo has neither, and stays a real business however empty it
+ * is (CI-6AAE145: such an owner was sent to the sign-up screen on every console page load).
  */
 export async function adoptableBusiness(t, personId, { lock = false } = {}) {
   const session = currentTenant();
@@ -24,6 +27,7 @@ export async function adoptableBusiness(t, personId, { lock = false } = {}) {
   const [row] = await t.query(
     `SELECT t.id FROM tenants t
      WHERE t.id = $1 AND t.plan = 'free' AND t.status NOT IN ('suspended', 'closed', 'killed')
+       AND (t.signup_held OR t.signup_opened_at IS NOT NULL)
        AND EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND u.person_id = $2 AND u.role = 'owner' AND u.removed_at IS NULL)
        AND NOT EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND u.person_id IS DISTINCT FROM $2)
        AND NOT EXISTS (SELECT 1 FROM signup_runs r WHERE r.tenant_id = t.id)

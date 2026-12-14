@@ -8,7 +8,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { call, codeSignIn, random10, world } from '../../p7/signup-plans/support.js';
-import { OWNER } from '../../p5/accounts/support.js';
+import { OWNER, otherBusiness, typedAccount } from '../../p5/accounts/support.js';
 import { addBusiness, startWorld } from '../../p5/notifications/support.js';
 
 const SIGNUP = '/admin/signup';
@@ -100,6 +100,19 @@ describe('console page loads for a person without a finished sign-up', () => {
     const s = await signIn(OWNER.phone);
     assert.notEqual((await page('/admin', s.cookie)).status, 303);
     assert.notEqual((await page('/admin/orders', s.cookie)).status, 303);
+  });
+
+  test('the owner of an empty Free business we onboarded (no sign-up run, nothing in it yet) keeps the dashboard', async () => {
+    // CI-6AAE145: adoptableBusiness took any empty Free business as the first sign-in's, so this owner went to sign-up.
+    await w.setMode('public');
+    const phone = random10();
+    const tenant = await otherBusiness(w, `Onboarded ${random10()}`);
+    await typedAccount(w, tenant, { name: 'Onboarded Owner', phone, role: 'owner' });
+    const s = await codeSignIn(w, { phone, transport: 'cookie', tenantId: tenant.id });
+    for (const where of ['/admin', '/admin/settings']) assert.notEqual((await page(where, s.cookie)).status, 303, where);
+    const res = await page(SIGNUP, s.cookie);
+    assert.equal(res.status, 303, 'the sign-up screen sends them to their console');
+    assert.equal(res.headers.get('location'), '/admin');
   });
 
   test('a held person is still kept to the sign-up or waiting page, as before', async () => {
