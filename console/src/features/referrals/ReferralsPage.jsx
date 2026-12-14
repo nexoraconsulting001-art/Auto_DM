@@ -37,7 +37,7 @@ export default function ReferralsPage() {
                 <p className="p7-code" data-testid="referral-link">{data.link}</p>
                 <div className="p7-row"><CopyButton text={data.link} label="Copy link" /><span className="p7-meta">Code {data.code}</span></div>
                 {dmReward && (
-                  <p className="p7-meta">The free DMs are added to your allowance for {monthsText(dmReward.months)}, once for each seller, for up to {dmReward.monthlyCap} sellers a month.</p>
+                  <p className="p7-meta">You can use the free DMs until the end of {monthsText(dmReward.months)}: what you don't use this month carries over, then they expire. Once for each seller, for up to {dmReward.monthlyCap} sellers a month.</p>
                 )}
                 <p className="p7-meta">When a seller you invite signs up and pays, you also earn {formatPaise(data.rewardPaise)} in credit.</p>
                 <p className="p7-meta">Share it in a message or your bio. It is never put inside a DM to your buyers.</p>

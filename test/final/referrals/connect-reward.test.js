@@ -1,6 +1,7 @@
 // REFERRAL-AND-GUARDS (2026-12-14, migration 1070): a business that signed up through a seller's referral link connects
-// Instagram, and the referrer gets free DMs (billing_settings.referral_dm_reward_dms, 10,000), added to their allowance for
-// the month it lands in and the next (referral_dm_reward_months, 2), like a running Extra DMs pack. Once per referred
+// Instagram, and the referrer gets free DMs (billing_settings.referral_dm_reward_dms, 10,000 in total), usable from then
+// until the end of the next month (referral_dm_reward_months, 2): what this month leaves carries into the next, then
+// expires, and the DMs count like a running Extra DMs pack's units. Once per referred
 // business, never twice for one Instagram account (a reconnect, a second business with the same account: the one-Free-per-
 // Instagram-account rule of migration 741), at most referral_dm_reward_monthly_cap (5) a referrer a month, nothing without
 // the referral link or with the setting off, and the referrer is told in-app. The money credit on the first paid plan is
@@ -11,6 +12,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { usageFor } from '../../../src/modules/usage/index.js';
+import { createMeter } from '../../../src/modules/usage/meter.js';
 import { claimConnection } from '../../../src/modules/ig-accounts/claim.js';
 import { REWARD_NOTIFY_JOB, notifyReferralRewards, referrals as referralsModule } from '../../../src/modules/referrals/index.js';
 import { withTenant } from '../../../src/tenancy.js';
@@ -120,6 +122,63 @@ test('a referred business connecting Instagram gives the referrer 10,000 free DM
   await w.changePlan(friend, 't1', { source: 'billing', actor: 'billing' });
   assert.deepEqual([(await referralOf(friend)).state, Number((await referralOf(friend)).reward_paise)], ['credited', 50000]);
   assert.equal((await rewardsOf(ravi.tenantId)).length, 1, 'paying adds no DMs');
+});
+
+test('10,000 DMs in total: given on the 28th, 6,000 used over plan this month leave 4,000 for next month, then none', async () => {
+  const shop = await referrer();
+  const friend = await referred(shop.code);
+  await connect(friend, ig());
+  // As if given on 28 October 2026 (in India): usable until the end of November.
+  await w.sql(
+    `UPDATE referral_dm_rewards SET month = '2026-10-01', starts_at = '2026-10-28T12:00:00+05:30', ends_at = '2026-12-01T00:00:00+05:30' WHERE tenant_id = $1`,
+    [shop.tenantId],
+  );
+  let clock = +new Date('2026-10-29T12:00:00+05:30');
+  const meter = createMeter({ db: w.ctx.db, config: { usageNow: () => clock } });
+  const asShop = (fn) => withTenant({ id: shop.tenantId }, fn);
+  let n = 0;
+  // One accepted send of `quantity` DMs, counted and the month's row kept current, as accepted() and checkAlerts() do.
+  const send = (quantity) => asShop(async () => {
+    assert.equal(await meter.record({ meter: 'dms', quantity, key: `dm-test:${shop.tenantId}:${++n}`, at: new Date(clock) }), true);
+    return (await meter.dmsNow(new Date(clock))).meter;
+  });
+  const meterNow = () => asShop(async () => (await meter.dmsNow(new Date(clock))).meter);
+  const mayOneMore = () => asShop(() => meter.hasDmsLeft());
+
+  // October, after the reward: the plan's DMs plus all 10,000.
+  let october = await meterNow();
+  const plan = october.included;
+  assert.equal(typeof plan, 'number', 'the referrer is on a plan with a DM limit');
+  assert.deepEqual([october.packUnits, october.allowance], [10000, plan + 10000]);
+  // The plan's DMs and 6,000 over them: 4,000 left this month.
+  october = await send(plan + 6000);
+  assert.deepEqual([october.left, await mayOneMore()], [4000, true]);
+
+  // November: what October left, 4,000, and no more.
+  clock = +new Date('2026-11-10T12:00:00+05:30');
+  let november = await meterNow();
+  assert.deepEqual([november.used, november.packUnits, november.allowance], [0, 4000, plan + 4000]);
+  november = await send(plan + 3999);
+  assert.equal(await mayOneMore(), true, 'the 4,000th over-plan DM may go');
+  november = await send(1);
+  assert.deepEqual([november.left, november.over], [0, true]);
+  assert.equal(await mayOneMore(), false, 'the 4,001st over-plan DM is refused, as at any limit');
+
+  // December: the reward has ended; nothing is left of it.
+  clock = +new Date('2026-12-05T12:00:00+05:30');
+  const december = await meterNow();
+  assert.deepEqual([december.packUnits, december.allowance], [0, plan]);
+
+  // Never more than its 10,000 in all: unused in October, November gets the 10,000 and not 20,000.
+  const other = await referrer();
+  await connect(await referred(other.code), ig());
+  await w.sql(
+    `UPDATE referral_dm_rewards SET month = '2026-10-01', starts_at = '2026-10-28T12:00:00+05:30', ends_at = '2026-12-01T00:00:00+05:30' WHERE tenant_id = $1`,
+    [other.tenantId],
+  );
+  clock = +new Date('2026-11-10T12:00:00+05:30');
+  const quiet = await withTenant({ id: other.tenantId }, async () => (await meter.dmsNow(new Date(clock))).meter);
+  assert.equal(quiet.packUnits, 10000);
 });
 
 test('no second reward: a reconnect, a disconnect and reconnect, a second account, or a second business with the same account', async () => {
