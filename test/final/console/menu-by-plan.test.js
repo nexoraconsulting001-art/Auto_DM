@@ -293,3 +293,12 @@ test('the WhatsApp switch: off for everyone, read by the console and the server 
   assert.match(routes, /import \{ switchedOn \} from '\.\.\/\.\.\/contracts\/api\/switches\.js';/);
   assert.match(routes, /switchedOn\('whatsapp', config\.switches\) && repos\.entitlements\.can\('whatsapp_order'\)/, 'the buyer page draws the button only with the switch on');
 });
+
+test('the menu names the plan the way the seller knows it, never by its code', async () => {
+  const { planName } = await import('../../../console/src/lib/plan.js');
+  assert.deepEqual(['free', 't1', 't2', 't3'].map(planName), ['Free', 'Automation', 'Catalog', 'Store']);
+  assert.equal(planName('nope'), '');
+  const shell = fs.readFileSync(path.join(repoRoot, "console/src/shell/AppShell.jsx"), 'utf8');
+  assert.match(shell, /planName\(business\.plan\)/);
+  assert.doesNotMatch(shell, /\{business\.plan\}/);
+});

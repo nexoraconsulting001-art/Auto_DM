@@ -27,3 +27,7 @@ export function limit(planFeatures, feature) {
   if (!entry?.on) return 0;
   return Number.isInteger(entry.limit) ? entry.limit : null;
 }
+
+/** The name a seller knows a plan by (the plans table's names), never its code: "Store", not "t3". */
+const PLAN_NAMES = Object.freeze({ free: 'Free', t1: 'Automation', t2: 'Catalog', t3: 'Store', t4: 'Android app', t5: 'iOS app' });
+export const planName = (code) => PLAN_NAMES[code] ?? '';

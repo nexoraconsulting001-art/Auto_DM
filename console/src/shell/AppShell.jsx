@@ -9,6 +9,7 @@ import { features } from '../features/index.js';
 import { progress } from '../features/setup/model.js';
 import { api } from '../lib/api/index.js';
 import { useSession } from '../lib/session.jsx';
+import { planName } from '../lib/plan.js';
 import { usePlanFeatures } from '../lib/usePlan.js';
 import { buildMenu, entryOf } from './menu.js';
 import { OperatorBanner } from './OperatorBanner.jsx';
@@ -24,7 +25,7 @@ function Workspace({ business, plan = true }) {
       <Avatar name={business.name} src={business.logoUrl} />
       <span className="workspace-text">
         <span className="workspace-name">{business.name}</span>
-        {plan && <span className="workspace-plan">{business.plan}</span>}
+        {plan && planName(business.plan) && <span className="workspace-plan">{planName(business.plan)}</span>}
       </span>
     </div>
   );
