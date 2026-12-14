@@ -13,6 +13,29 @@ import { signupStore } from './store.js';
 const UNIQUE = '23505';
 
 /**
+ * The empty Free business a first sign-in made for this person (F-109, the accounts module), held or not (auth-2),
+ * which this sign-up becomes instead of making a second one: theirs alone, on Free, with no sign-up run, no Instagram account, no automation and no
+ * product. Null otherwise. Sign-up takes it with the row locked; the sign-in host's pages (held-page.js) only read it.
+ */
+export async function adoptableBusiness(t, personId, { lock = false } = {}) {
+  const session = currentTenant();
+  if (!session?.id) return null;
+  const [row] = await t.query(
+    `SELECT t.id FROM tenants t
+     WHERE t.id = $1 AND t.plan = 'free' AND t.status NOT IN ('suspended', 'closed', 'killed')
+       AND EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND u.person_id = $2 AND u.role = 'owner' AND u.removed_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND u.person_id IS DISTINCT FROM $2)
+       AND NOT EXISTS (SELECT 1 FROM signup_runs r WHERE r.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM ig_accounts a WHERE a.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM automations a WHERE a.tenant_id = t.id)
+       AND NOT EXISTS (SELECT 1 FROM products p WHERE p.tenant_id = t.id)
+     ${lock ? 'FOR UPDATE OF t' : ''}`,
+    [Number(session.id), personId],
+  );
+  return row ? Number(row.id) : null;
+}
+
+/**
  * The four sign-up routes (PRD 5.20), PUBLIC and answered with no business on PLATFORM_APP_HOST. The person has signed in
  * there with Google or a WhatsApp code (the accounts module); each handler finds that person from the session and answers
  * 401 without one. Nothing is read from ctx until a handler runs.
@@ -65,28 +88,7 @@ export function signupApi(ctx) {
     return true;
   }
 
-  /**
-   * The empty Free business a first sign-in made for this person (F-109, the accounts module), held or not (auth-2),
-   * which this sign-up becomes instead of making a second one: theirs alone, on Free, with no sign-up run, no Instagram account, no automation and no
-   * product. Null otherwise.
-   */
-  async function adoptable(t, personId) {
-    const session = currentTenant();
-    if (!session?.id) return null;
-    const [row] = await t.query(
-      `SELECT t.id FROM tenants t
-       WHERE t.id = $1 AND t.plan = 'free' AND t.status NOT IN ('suspended', 'closed', 'killed')
-         AND EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND u.person_id = $2 AND u.role = 'owner' AND u.removed_at IS NULL)
-         AND NOT EXISTS (SELECT 1 FROM users u WHERE u.tenant_id = t.id AND u.person_id IS DISTINCT FROM $2)
-         AND NOT EXISTS (SELECT 1 FROM signup_runs r WHERE r.tenant_id = t.id)
-         AND NOT EXISTS (SELECT 1 FROM ig_accounts a WHERE a.tenant_id = t.id)
-         AND NOT EXISTS (SELECT 1 FROM automations a WHERE a.tenant_id = t.id)
-         AND NOT EXISTS (SELECT 1 FROM products p WHERE p.tenant_id = t.id)
-       FOR UPDATE OF t`,
-      [Number(session.id), personId],
-    );
-    return row ? Number(row.id) : null;
-  }
+  const adoptable = (t, personId) => adoptableBusiness(t, personId, { lock: true });
 
   /**
    * Whether the day's cap (signup_settings.daily_cap, PRD 5.20) refuses this person's sign-up. It counts every working

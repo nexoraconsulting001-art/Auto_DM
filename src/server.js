@@ -23,7 +23,8 @@ import { wireOrderEvents } from './modules/orders/events.js';
 import { createNotify } from './modules/notifications/index.js';
 import { createShopperMessages } from './modules/shopper-messages/index.js';
 import { createSignupGuard } from './modules/signup/guard.js';
-import { heldPages } from './modules/signup/held-page.js';
+import { adoptableBusiness } from './modules/signup/api.js';
+import { heldPages, signInHostEntry } from './modules/signup/held-page.js';
 import { adminRoutes, baseUrlFor, buyerBaseUrl } from './routes/admin.js';
 import { ApiError, isApiV1Url } from './contracts/api/index.js';
 import { PROVIDER_PATHS } from './contracts/api/provider.js';
@@ -246,6 +247,12 @@ export function createApp({ db, config = defaultConfig, modules = MODULES, metaC
   app.use('/media', (req, res, next) => (currentTenant() ? next() : res.sendStatus(404)), mediaRoutes({ repos }));
   // Everything below knows who is logged in, and POSTs from a cookie session need its CSRF token.
   app.use(auth.load, auth.checkCsrf);
+  // The sign-in host's root and its sign-up screen: where "Start free" leads (signInHostEntry).
+  const entry = signInHostEntry({
+    held: () => Boolean(currentTenant()?.signup_held),
+    freshBusiness: (req) => db.tx((t) => adoptableBusiness(t, Number(req.user?.person_id) || 0)).then(Boolean),
+  });
+  app.use((req, res, next) => (req.appHost ? entry(req, res, next) : next()));
 
   // On the sign-in host, before anyone is signed in, there is no business. Only two things are served there: the API
   // (its router answers the routes marked noBusiness and refuses the rest) and the console's shell, which holds no data.

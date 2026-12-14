@@ -82,7 +82,8 @@ export function googleWebRoutes(app, ctx, { people, handoffs, opener }) {
 
   r.get(AUTH_PATHS.signIn, (req, res) => {
     res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; frame-ancestors 'none'" });
-    res.type('html').send(signInPage({ google: google().configured, error: typeof req.query.error === 'string' ? req.query.error : '' }));
+    const text = (value) => (typeof value === 'string' ? value : '');
+    res.type('html').send(signInPage({ google: google().configured, error: text(req.query.error), next: text(req.query.next) }));
   });
 
   r.get(AUTH_PATHS.googleStart, (req, res) => {

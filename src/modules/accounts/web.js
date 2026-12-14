@@ -6,16 +6,24 @@ const ERRORS = Object.freeze({
   expired: 'That sign-in took too long. Start again.',
 });
 
+/** Where to go after signing in: a path on this site only (the same rule as Google's `next`), else the console. */
+const LOCAL_PATH = /^\/(?!\/)[\w\-./?=&%#]*$/;
+export const nextAfterSignIn = (next) => (typeof next === 'string' && next.length <= 500 && LOCAL_PATH.test(next) ? next : '/admin');
+
 // Bhava's mark (the logo's two shapes); the word beside it is set in the display font.
 const MARK = '<svg viewBox="7 7 50 52" width="34" height="34" aria-hidden="true"><path fill="#3B2FC9" d="M8 12a4 4 0 0 1 4-4h22.3a4 4 0 0 1 2.9 1.2l19.6 19.6a4 4 0 0 1 0 5.7L34.5 56.8a4 4 0 0 1-5.7 0L9.2 37.2A4 4 0 0 1 8 34.3z"/><path fill="#F5B83D" d="M18.5 13.5h8.5a5 5 0 0 1 5 5v4.5a5 5 0 0 1-5 5h-5.5l-5 5v-5.1a5 5 0 0 1-3-4.9v-4.5a5 5 0 0 1 5-5z"/></svg>';
 
 /**
  * The web sign-in page on the sign-in host (AUTH_PATHS.signIn): Bhava's, in the Neel and Haldi system. Continue with
  * Google, or a 6-digit code on WhatsApp. There is no password field and no SMS (P-11). The page holds no data: it calls
- * auth.start and auth.verify with transport "cookie" and then opens the console.
+ * auth.start and auth.verify with transport "cookie" and then opens `next` (a local path, the console by default): the
+ * website's "Start free" sends next=/admin/signup, so a new person goes straight on to sign up. Either way in, Google or
+ * the code, goes to the same place.
  */
-export function signInPage({ google = true, error = '' } = {}) {
+export function signInPage({ google = true, error = '', next } = {}) {
   const notice = ERRORS[error] ?? '';
+  const after = nextAfterSignIn(next);
+  const googleHref = `${AUTH_PATHS.googleStart}?target=web${after === '/admin' ? '' : `&amp;next=${encodeURIComponent(after)}`}`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -53,7 +61,7 @@ export function signInPage({ google = true, error = '' } = {}) {
   <h1>Sign in to your business</h1>
   <p>Use Google, or get a 6-digit code on WhatsApp.</p>
   <div class="notice" id="notice" role="alert"${notice ? '' : ' hidden'}>${notice}</div>
-  ${google ? `<a class="google" href="${AUTH_PATHS.googleStart}?target=web">Continue with Google</a><div class="or">or</div>` : ''}
+  ${google ? `<a class="google" href="${googleHref}">Continue with Google</a><div class="or">or</div>` : ''}
   <form id="phone-form">
     <label for="phone">WhatsApp number</label>
     <input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="98765 43210" required>
@@ -72,6 +80,7 @@ export function signInPage({ google = true, error = '' } = {}) {
   var phoneForm = document.getElementById('phone-form');
   var codeForm = document.getElementById('code-form');
   var phone = '';
+  var after = ${JSON.stringify(after)};
   function say(text) { notice.textContent = text; notice.hidden = !text; }
   function post(path, body) {
     return fetch('/api/v1' + path, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
@@ -98,7 +107,7 @@ export function signInPage({ google = true, error = '' } = {}) {
     post('/auth/verify', { phone: phone, code: document.getElementById('code').value, transport: 'cookie' }).then(function (answer) {
       button.disabled = false;
       if (!answer.ok) return say(answer.json.error || 'Something went wrong. Try again.');
-      window.location.assign('/admin');
+      window.location.assign(after);
     }, function () { button.disabled = false; say('You seem to be offline. Try again.'); });
   });
 })();

@@ -22,6 +22,27 @@ const waitingHtml = () => `<!doctype html>
  * the routes after this; the API refuses every business route with 403 signup.pending.
  * `held()` says whether this request's session is in a held place; `mode()` reads signup_settings.mode.
  */
+/**
+ * The two pages of the sign-in host that "Start free" leads to (SIGNUP-ENTRY, 2026-12-14). Its root has no page of its own:
+ * a visitor goes to sign-in and on to sign-up, a signed-in person to the console (where heldPages takes a held one on to
+ * sign-up). The sign-up screen is for a person who has no working business yet: a held place or the empty first business
+ * that sign-up adopts. A seller whose business already works goes to their console instead of starting a second business by
+ * accident; an invite link (`invite`) or a run to resume (`run`) still opens it.
+ * `freshBusiness(req)` says whether the session's business is one sign-up would adopt (signup/api.js adoptableBusiness).
+ */
+export function signInHostEntry({ held, freshBusiness }) {
+  return async (req, res, next) => {
+    try {
+      if (!['GET', 'HEAD'].includes(req.method)) return next();
+      if (req.path === '/') return res.redirect(303, req.user ? '/admin' : `/signin?next=${encodeURIComponent(SIGNUP_PATH)}`);
+      if (req.path !== SIGNUP_PATH || !req.user || held() || req.query.invite || req.query.run) return next();
+      return (await freshBusiness(req)) ? next() : res.redirect(303, '/admin');
+    } catch (err) {
+      return next(err);
+    }
+  };
+}
+
 export function heldPages({ held, mode }) {
   return async (req, res, next) => {
     try {

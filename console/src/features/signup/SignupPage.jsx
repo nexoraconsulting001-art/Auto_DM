@@ -65,6 +65,29 @@ function StartForm({ status, onStarted, initial }) {
   );
 }
 
+/** Sign-up by invite only, and no code yet: say so plainly, and take the code here (it is checked by signup.status). */
+function InviteOnly({ code, onCode }) {
+  const form = useForm({ inviteCode: code });
+  const tried = Boolean(code);
+  function submit(event) {
+    event.preventDefault();
+    const value = form.values.inviteCode.trim();
+    if (!value) return form.reject({ inviteCode: 'Enter your invite code.' });
+    return onCode(value);
+  }
+  return (
+    <Panel title="Bhava is invite-only for now">
+      <form className="p7-stack" onSubmit={submit} noValidate>
+        <p className="p7-meta">You are signed in. To set up your business, enter the invite code the Bhava team sent you.</p>
+        {tried && <Banner tone="bad">That invite code can’t be used. Check it, or ask the Bhava team for a new one.</Banner>}
+        <TextField label="Invite code" autoComplete="off" {...form.field('inviteCode')} />
+        <Button type="submit" size="large" block>Continue</Button>
+        <p className="p7-meta">No code yet? Sign-up opens to everyone soon. Nothing is lost: sign in again then.</p>
+      </form>
+    </Panel>
+  );
+}
+
 function InstagramStep({ onContinue, run }) {
   const connection = useQuery({ queryKey: ['signup', 'instagram'], queryFn: () => api.instagram.connection() });
   const connect = useMutation({
@@ -173,7 +196,7 @@ export default function SignupPage() {
   const [finished, setFinished] = useState(null);
   const [instagramDone, setInstagramDone] = useState(false);
   const status = useQuery({
-    queryKey: ['signup', 'status', run],
+    queryKey: ['signup', 'status', run, initial.invite],
     queryFn: () => api.signup.status({ ...(run ? { runToken: run } : {}), ...(initial.invite ? { inviteCode: initial.invite } : {}), ...(initial.ref ? { ref: initial.ref } : {}) }),
   });
   const refresh = () => queries.invalidateQueries({ queryKey: ['signup'] });
@@ -187,7 +210,8 @@ export default function SignupPage() {
             <>
               <Progress screen={screen} />
               {screen === 'signin' && <EmptyState title="Sign in first">Sign in with your WhatsApp number or Google, then come back here.</EmptyState>}
-              {screen === 'closed' && <EmptyState title="Sign-up is closed right now">{data.mode === 'invite' ? 'Sign-up is by invite. Ask the Bhava team for your invite code.' : 'Please check back soon.'}</EmptyState>}
+              {screen === 'closed' && <EmptyState title="Sign-up is closed right now">Bhava is invite-only for now, and new sign-ups are paused. Please check back soon.</EmptyState>}
+              {screen === 'invite' && <InviteOnly key={initial.invite} code={initial.invite} onCode={(code) => setParams((current) => { const next = new URLSearchParams(current); next.set('invite', code); return next; }, { replace: true })} />}
               {screen === 'type' && <StartForm status={data} initial={initial} onStarted={(started) => { setParams((current) => { const next = new URLSearchParams(current); next.set('run', started.runToken); return next; }, { replace: true }); refresh(); }} />}
               {screen === 'instagram' && <InstagramStep run={run} onContinue={() => setInstagramDone(true)} />}
               {screen === 'automation' && <AutomationStep runToken={data.runToken} onDone={refresh} />}

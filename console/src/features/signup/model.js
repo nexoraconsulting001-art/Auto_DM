@@ -7,11 +7,14 @@ export const TYPE_COPY = Object.freeze({
   seller: { title: 'Seller', text: 'Sell from your reels with a shop, orders and shipping, as well as the DMs.' },
 });
 
-/** Which screen to show: the server's `next` step decides, and a finished run shows the end. */
+/**
+ * Which screen to show: the server's `next` step decides, and a finished run shows the end. Sign-up that is not open to
+ * this person yet is 'invite' (by invite: ask for the code) or 'closed'.
+ */
 export function screenFor(status) {
   if (!status) return 'loading';
   if (!status.signedIn) return 'signin';
-  if (!status.open && !status.tenantId) return 'closed';
+  if (!status.open && !status.tenantId) return status.mode === 'invite' ? 'invite' : 'closed';
   const done = new Set(status.steps.map((entry) => entry.step));
   if (done.has('finished')) return 'done';
   if (!status.tenantId || !done.has('account_type')) return 'type';
