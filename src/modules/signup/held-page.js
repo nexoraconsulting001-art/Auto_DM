@@ -15,6 +15,33 @@ const waitingHtml = () => `<!doctype html>
 </main></body></html>`;
 
 /**
+ * The sign-in host's root and console pages for a signed-in person (SIGNUP-ENTRY and SIGNUP-SAME-PERSON, 2026-12-14). Its
+ * root has no page of its own: a visitor goes to sign-in and on to sign-up, a signed-in person to the console. On every
+ * console page load the server, not `next`, decides: a person whose sign-up isn't finished (the empty first business sign-up
+ * adopts, or a sign-up of theirs that made the business and hasn't finished) goes to the sign-up screen, which records the
+ * run; a seller whose business is set up (a finished sign-up, or a real business) goes to their console, and the sign-up
+ * screen sends them there instead of starting a second business by accident. An invite link (`invite`) or a run to resume
+ * (`run`) still opens the sign-up screen. A held place is heldPages' (below). The console's files and the API pass.
+ * `unfinished(req)` is signup/api.js signupUnfinished for the session's person and business.
+ */
+export function signInHostEntry({ held, unfinished }) {
+  return async (req, res, next) => {
+    try {
+      if (!['GET', 'HEAD'].includes(req.method)) return next();
+      if (req.path === '/') return res.redirect(303, req.user ? '/admin' : `/signin?next=${encodeURIComponent(SIGNUP_PATH)}`);
+      const consolePage = req.path === '/admin' || (req.path.startsWith('/admin/') && !path.extname(req.path));
+      if (!consolePage || !req.user || held()) return next();
+      if (req.path === SIGNUP_PATH && (req.query.invite || req.query.run)) return next();
+      const notFinished = await unfinished(req);
+      if (req.path === SIGNUP_PATH) return notFinished ? next() : res.redirect(303, '/admin');
+      return notFinished ? res.redirect(303, SIGNUP_PATH) : next();
+    } catch (err) {
+      return next(err);
+    }
+  };
+}
+
+/**
  * A session in a held sign-up place (auth-2, PRD 5.20) never gets the console shell for a business page (user decision
  * 2026-11-26, B-AUTH-4). While sign-up is closed every page answers with a redirect to the "waiting for approval" page,
  * which holds no data; while it is open (public or by invite) every page goes to the console's sign-up screen, the one
@@ -22,27 +49,6 @@ const waitingHtml = () => `<!doctype html>
  * the routes after this; the API refuses every business route with 403 signup.pending.
  * `held()` says whether this request's session is in a held place; `mode()` reads signup_settings.mode.
  */
-/**
- * The two pages of the sign-in host that "Start free" leads to (SIGNUP-ENTRY, 2026-12-14). Its root has no page of its own:
- * a visitor goes to sign-in and on to sign-up, a signed-in person to the console (where heldPages takes a held one on to
- * sign-up). The sign-up screen is for a person who has no working business yet: a held place or the empty first business
- * that sign-up adopts. A seller whose business already works goes to their console instead of starting a second business by
- * accident; an invite link (`invite`) or a run to resume (`run`) still opens it.
- * `freshBusiness(req)` says whether the session's business is one sign-up would adopt (signup/api.js adoptableBusiness).
- */
-export function signInHostEntry({ held, freshBusiness }) {
-  return async (req, res, next) => {
-    try {
-      if (!['GET', 'HEAD'].includes(req.method)) return next();
-      if (req.path === '/') return res.redirect(303, req.user ? '/admin' : `/signin?next=${encodeURIComponent(SIGNUP_PATH)}`);
-      if (req.path !== SIGNUP_PATH || !req.user || held() || req.query.invite || req.query.run) return next();
-      return (await freshBusiness(req)) ? next() : res.redirect(303, '/admin');
-    } catch (err) {
-      return next(err);
-    }
-  };
-}
-
 export function heldPages({ held, mode }) {
   return async (req, res, next) => {
     try {

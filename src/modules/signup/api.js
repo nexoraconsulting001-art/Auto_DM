@@ -37,6 +37,33 @@ export async function adoptableBusiness(t, personId, { lock = false } = {}) {
 }
 
 /**
+ * The id of this person's sign-up run that has made the session's business and is not finished, or null
+ * (SIGNUP-SAME-PERSON). A business with any finished run is set up, whoever finished it.
+ */
+export async function unfinishedRun(t, personId) {
+  const session = currentTenant();
+  if (!session?.id || !personId) return null;
+  const [row] = await t.query(
+    `SELECT r.id FROM signup_runs r
+     WHERE r.tenant_id = $1 AND r.person_id = $2 AND r.finished_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM signup_runs f WHERE f.tenant_id = r.tenant_id AND f.finished_at IS NOT NULL)
+     ORDER BY r.id DESC LIMIT 1`,
+    [Number(session.id), personId],
+  );
+  return row ? Number(row.id) : null;
+}
+
+/**
+ * Whether the signed-in person's sign-up isn't finished: the session's business is the empty first place sign-up would
+ * adopt, or a sign-up of theirs made it and hasn't finished. Every console page load on the sign-in host asks this
+ * (held-page.js signInHostEntry), so such a person is on the sign-up screen whatever the mode and whatever `next` said.
+ */
+export async function signupUnfinished(t, personId) {
+  if (!personId) return false;
+  return Boolean((await adoptableBusiness(t, personId)) || (await unfinishedRun(t, personId)));
+}
+
+/**
  * The four sign-up routes (PRD 5.20), PUBLIC and answered with no business on PLATFORM_APP_HOST. The person has signed in
  * there with Google or a WhatsApp code (the accounts module); each handler finds that person from the session and answers
  * 401 without one. Nothing is read from ctx until a handler runs.
@@ -190,6 +217,14 @@ export function signupApi(ctx) {
       if (run && personId && !(await store.claimRun(run, personId))) run = null;
       if (run && !personId && run.personId !== null) run = null;
       const ref = normalizeReferralCode(query.ref);
+      if (!run && personId) {
+        // No token in the page (a plain page load sent them here): resume the sign-up that made their business.
+        const id = await services().db.tx((t) => unfinishedRun(t, personId));
+        if (id) {
+          token = newRunToken();
+          run = await store.reissue(await store.runById(id), token);
+        }
+      }
       if (!run) {
         await limit(SIGNUP_LIMITS.runsPerAddress, req?.ip);
         token = newRunToken();

@@ -14,6 +14,7 @@ before(async () => {
 after(() => w?.close());
 
 const REEL = '17900000000000501';
+const finishRuns = (personId) => w.sql('UPDATE signup_runs SET finished_at = now() WHERE person_id = $1 AND tenant_id IS NOT NULL AND finished_at IS NULL', [personId]);
 const tenantsOf = async (personId) => (await w.sql(`SELECT DISTINCT tenant_id FROM users WHERE person_id = $1 AND role = 'owner'`, [personId])).map((r) => r.tenant_id);
 
 test('sign-up needs a signed-in person, and the mode is the server’s: closed refuses, invite needs a code that works once', async () => {
@@ -71,7 +72,9 @@ test('F-122: a person signed in with a WhatsApp code gets one Free business of t
   const audit = await w.sql(`SELECT details FROM audit_log WHERE tenant_id = $1 AND action = 'business.created' ORDER BY id DESC LIMIT 1`, [started.json.tenantId]);
   assert.equal(audit[0].details.via, 'signup');
 
-  // A second sign-up by the same person makes a second business (their first is no longer empty of a run).
+  // A second sign-up by the same person makes a second business once the first is finished (their first is no longer
+  // empty of a run). While it is unfinished, sign-up resumes it instead (SIGNUP-SAME-PERSON).
+  await finishRuns(priya.personId);
   const second = await w.signUp(priya, { name: 'Priya Two' });
   assert.equal(second.started.status, 201);
   assert.notEqual(second.started.json.tenantId, started.json.tenantId);
@@ -82,7 +85,10 @@ test('sign-up is limited per person and per address', async () => {
   await w.setMode('public');
   const busy = await w.person();
   const answers = [];
-  for (let i = 0; i < 6; i++) answers.push((await w.signUp(busy, { name: `Busy ${i}` })).started.status);
+  for (let i = 0; i < 6; i++) {
+    answers.push((await w.signUp(busy, { name: `Busy ${i}` })).started.status);
+    await finishRuns(busy.personId); // each one finished, so the next is a new business and not a resume (SIGNUP-SAME-PERSON)
+  }
   assert.deepEqual(answers, [201, 201, 201, 201, 201, 429], 'five a day per person');
 
   const ip = '10.250.0.9';

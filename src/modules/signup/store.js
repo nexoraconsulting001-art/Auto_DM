@@ -140,6 +140,15 @@ export function signupStore(db) {
       return toRun(row) ?? null;
     },
 
+    /**
+     * Gives an unfinished run a new token, for its own person resuming it without the old one (SIGNUP-SAME-PERSON): only
+     * the hash is stored, so the old token can't be handed back. The old token stops working.
+     */
+    async reissue(run, token) {
+      await p.query('UPDATE signup_runs SET token_hash = $2 WHERE id = $1 AND finished_at IS NULL', [run.id, sha256(token)]);
+      return run;
+    },
+
     async runById(id, t = p) {
       const [row] = await t.query('SELECT * FROM signup_runs WHERE id = $1', [id]);
       return toRun(row) ?? null;
