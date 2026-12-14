@@ -96,6 +96,15 @@ export async function categoryProducts(db, categoryId, { limit = 24 } = {}) {
   return withVariants(db, rows);
 }
 
+/** The business's products a page may show, featured first: the creator page's cards when the plan has no shop page. */
+export async function liveProducts(db, { limit = 24 } = {}) {
+  const rows = await db.query(
+    `SELECT ${PRODUCT_COLS} FROM products p WHERE p.tenant_id = $1 AND ${LIVE_PRODUCT_SQL} ORDER BY p.featured DESC, p.id DESC LIMIT $2`,
+    [tenantId(), Math.min(Math.max(limit, 1), 200)],
+  );
+  return withVariants(db, rows);
+}
+
 /** Products found by every word of a search, in their name or tags: this business's only (K-60). */
 export async function searchProducts(db, terms, { limit = 24 } = {}) {
   if (!terms.length) return [];
@@ -118,10 +127,13 @@ export function searchTerms(q) {
   return String(q ?? '').replace(/[\0-\x1f\x7f]/g, ' ').trim().slice(0, 80).split(/\s+/).filter(Boolean).slice(0, 5).map((w) => w.slice(0, 40));
 }
 
-/** A product's card: its own page, or the seller's site or marketplace opened directly (K-63). */
-export function productTile(row, { eager = false } = {}) {
+/**
+ * A product's card: its own page, or the seller's site or marketplace opened directly (K-63). Without the in-Bhava product
+ * page (`productPage` false: the plan has no `product_page`, migration 1080) a product with no link of its own has no button.
+ */
+export function productTile(row, { eager = false, productPage = true } = {}) {
   const external = safeHref(row.external_url);
-  const href = external || `/p/${encodeURIComponent(row.slug)}`;
+  const href = external || (productPage ? `/p/${encodeURIComponent(row.slug)}` : '');
   return productCard({
     name: row.name,
     imageUrl: row.image ?? '',
@@ -134,4 +146,4 @@ export function productTile(row, { eager = false } = {}) {
   });
 }
 
-export const productList = (rows) => html`<div class="cards">${rows.map((row) => productTile(row))}</div>`;
+export const productList = (rows, { productPage = true } = {}) => html`<div class="cards">${rows.map((row) => productTile(row, { productPage }))}</div>`;

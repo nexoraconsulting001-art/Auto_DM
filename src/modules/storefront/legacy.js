@@ -3,6 +3,7 @@ import { PRICE_BANDS } from '../../util.js';
 import { SORTS } from '../../repos/products.js';
 import { buyerSettings } from '../brand/index.js';
 import { log } from '../../platform/log.js';
+import { productPageOff } from './http.js';
 import {
   HOME_PAGE_SIZE, aboutPage, homePage, notFoundPage, productForClient, productPage, reelForClient, reelStorePage, reelsFeedPage, shopPage,
 } from '../../views/store.js';
@@ -81,6 +82,10 @@ export function legacyStorePages({ repos, ig }) {
   });
 
   r.get('/p/:productSlug', async (req, res) => {
+    // No product page of ours below Catalog (migration 1080): the creator page, or the 404.
+    const instead = await productPageOff(repos);
+    if (instead) return res.redirect(302, instead);
+    if (instead === null) return notFound(req, res, 'This product isn’t available.');
     const product = await repos.products.getActiveBySlug(req.params.productSlug);
     if (!product) return notFound(req, res, 'This product isn’t available.');
     const [settings, categories, related] = await Promise.all([

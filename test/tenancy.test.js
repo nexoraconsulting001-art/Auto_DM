@@ -236,6 +236,8 @@ test('bigint comes back as a number when it fits exactly, and as a BigInt when i
 test('each site shows only its own business, and a login works only on its own site', async () => {
   const app = await startApp();
   try {
+    // The store's product page is Catalog and up (product_page, migration 1080); the default business starts on Free.
+    await app.db.platform.query("UPDATE tenants SET plan = 't2' WHERE id = $1", [app.tenant.id]);
     const other = await app.platform.tenants.create({ slug: 'leaf', name: 'Leaf and Clay' });
     const b = bindTenant(app.platform, other);
     await b.settings.update({ store_name: 'Leaf and Clay' });

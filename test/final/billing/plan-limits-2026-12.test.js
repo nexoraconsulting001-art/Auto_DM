@@ -43,10 +43,12 @@ test('each offered plan has the approved limits, and Free and t1 have the catalo
     assert.deepEqual(f.catalog, { on: true, limit: null }, `catalog on ${plan}, unlimited products`);
     assert.deepEqual(f['catalog.import'], { on: true, limit: null }, `catalog.import on ${plan}`);
   }
-  // What stays Catalog and up: the shop page, landing pages, link in bio and the lead form are not on Free or t1.
+  // What stays Catalog and up: the shop page, landing pages, the in-Bhava product page and the lead form are not on Free or
+  // t1. The link-in-bio page is (migration 1080, BUYER-PAGES-2026-12-14): it is the creator page, which every plan has.
   for (const plan of ['free', 't1']) {
     const rows = (await w.sql('SELECT feature FROM plan_features WHERE plan_code = $1', [plan])).map((r) => r.feature);
-    for (const t2Only of ['shop_page', 'landing_pages', 'link_in_bio', 'lead_form', 'report.monthly']) assert.equal(rows.includes(t2Only), false, `${t2Only} is not on ${plan}`);
+    for (const t2Only of ['shop_page', 'landing_pages', 'product_page', 'lead_form', 'report.monthly']) assert.equal(rows.includes(t2Only), false, `${t2Only} is not on ${plan}`);
+    assert.equal(rows.includes('link_in_bio'), true, `link_in_bio is on ${plan}`);
   }
   // Prices are unchanged.
   const prices = Object.fromEntries((await w.sql(`SELECT plan_code, amount_paise FROM plan_prices WHERE cycle = 'monthly'`)).map((r) => [r.plan_code, Number(r.amount_paise)]));

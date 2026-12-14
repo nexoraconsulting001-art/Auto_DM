@@ -4,7 +4,7 @@ import { BUYER_ROUTES, DEFAULT_BLOCKS, isReservedPath } from '../../contracts/bu
 import { whatsappDigits } from '../../contracts/catalog.js';
 import { sealBadge, buyerPage, gzipOnEnd, loadBuyerLayout, notFoundPage, safeHref, section, sendBuyerPage, ticker } from '../../views/buyer/index.js';
 import { html, raw } from '../../views/html.js';
-import { absolute, categoryProducts, chipRow, likeText, nowOf, pageBase, productList, reelTile, searchProducts, searchTerms, tileStyles } from '../categories/buyer.js';
+import { absolute, categoryProducts, chipRow, likeText, liveProducts, nowOf, pageBase, productList, reelTile, searchProducts, searchTerms, tileStyles } from '../categories/buyer.js';
 import { tileImage } from '../categories/repo.js';
 import { leadFormFor } from '../leads/form.js';
 import { createSharePreviews } from '../pages/share.js';
@@ -19,13 +19,19 @@ import { CREATOR_SLUG } from './repo.js';
  * reels in no category come last, newest first.
  *
  * Every link is direct: a tile opens its landing page with the bio UTM, so the visit counts as source bio (K-51), and a
- * product opens its own page or the seller's site (K-63). The page is indexable, unlike the others. It wears the seller's
+ * product opens its own page or the seller's site (K-63). The page is indexable, unlike the others.
+ *
+ * A plan without the shop page (`shop_page`: Free and Automation) has this page as its shop: the business's products as cards
+ * at the top, in the business's look. Without the in-Bhava product page (`product_page`, migration 1080) a card opens the
+ * product's own link, and a product with no link shows no button. Nothing here reads `link_in_bio`. It wears the seller's
  * brand only; the one exception is the small badge in the footer of a Free plan page (K-64), which opens the sign-up page
  * with this business's referral code (5.20). How it all looks is look.js.
  *
  * /<slug> is a wildcard, so anything that isn't this business's saved, switched-on page goes on to the next route untouched.
  */
 export const FIRST_TILES = 12;
+/** Product cards on the page of a plan with no shop page. */
+export const PRODUCT_CARDS = 24;
 const ALL_TILES = 120;
 const MORE_SHELF = '_more';
 const CATEGORY_SLUG = /^[a-z0-9-]{1,80}$/;
@@ -60,11 +66,13 @@ ${more ? html`<div class="more-tiles" data-more="${more.url}" data-grid="${id}">
 
   /** What every view of the page shares: the layout, the page's name and photo, and the parts around the shelves. */
   async function frame(req, page) {
-    const [{ theme, business, settings }, blocks, badge, whatsappAllowed] = await Promise.all([
+    const [{ theme, business, settings }, blocks, badge, whatsappAllowed, productPage, shopPage] = await Promise.all([
       loadBuyerLayout(repos),
       repos.creatorPages.blocks(),
       repos.entitlements.can('badge.made_with'),
       repos.entitlements.can('whatsapp_order'),
+      repos.entitlements.can('product_page'),
+      repos.entitlements.can('shop_page'),
     ]);
     const name = page.display_name || business.name;
     const photo = page.photo_media_id ? `/media/${page.photo_media_id}` : safeHref(theme.logoUrl);
@@ -86,7 +94,7 @@ ${more ? html`<div class="more-tiles" data-more="${more.url}" data-grid="${id}">
     }
 
     const footer = badge ? { extra: madeWithBadge(await badgeLink()) } : {};
-    return { theme, business, name, photo, body, footer, base: pageBase(req, config) };
+    return { theme, business, name, photo, body, footer, base: pageBase(req, config), productPage, shopPage };
   }
 
   /**
@@ -156,7 +164,7 @@ ${more ? html`<div class="more-tiles" data-more="${more.url}" data-grid="${id}">
         const reels = await repos.categorySequences.searchLive(terms.map(likeText), { productIds: products.map((p) => p.id), limit: 24 });
         const results = html`${searchBox(page.slug, q)}
 ${reels.length ? section({ theme, id: 'found-reels-h', kicker: 'Search', title: 'Reels', body: shelfGrid({ id: 'grid-found', rows: reels, now, eagerFirst: true }) }) : ''}
-${products.length ? section({ theme, id: 'found-products-h', kicker: 'Search', title: 'Products', body: productList(products) }) : ''}
+${products.length ? section({ theme, id: 'found-products-h', kicker: 'Search', title: 'Products', body: productList(products, { productPage: view.productPage }) }) : ''}
 ${!reels.length && !products.length ? section({ theme, id: 'found-none-h', kicker: 'Search', title: 'Nothing found', body: html`<p class="empty">Nothing matched your search. Try another word.</p><a class="shelf-link" href="/${page.slug}">See everything</a>` }) : ''}`;
         const doc = buyerPage({
           theme,
@@ -171,9 +179,10 @@ ${!reels.length && !products.length ? section({ theme, id: 'found-none-h', kicke
       }
 
       const showAllMore = req.query.more === 'all';
-      const [shelves, uncategorized] = await Promise.all([
+      const [shelves, uncategorized, cards] = await Promise.all([
         repos.categorySequences.liveShelves({ now, perCategory: FIRST_TILES }),
         repos.categorySequences.liveUncategorized({ limit: showAllMore ? ALL_TILES : FIRST_TILES + 1 }),
+        view.shopPage ? [] : liveProducts(db, { limit: PRODUCT_CARDS }),
       ]);
       // The first 12 tiles are in the page; the rest of each shelf load as it scrolls into view.
       let budget = FIRST_TILES;
@@ -203,7 +212,9 @@ ${!reels.length && !products.length ? section({ theme, id: 'found-none-h', kicke
       }
       const chips = [{ href: `/${page.slug}`, label: 'All' }, ...shelves.map((s) => ({ href: `/${page.slug}/${s.category.slug}`, label: s.category.name }))];
       const first = shelves[0]?.items[0] ?? uncategorized[0];
+      const productsBlock = cards.length ? section({ theme, id: 'creator-products-h', kicker: 'Shop', title: 'Products', body: productList(cards, { productPage: view.productPage }) }) : '';
       const shelvesBlock = html`${searchBox(page.slug)}
+${productsBlock}
 ${chipRow(chips, `/${page.slug}`, 'Shelves')}
 ${sections.length ? sections : section({ theme, id: 'shelf-none-h', kicker: 'Reels', title: 'Coming soon', body: html`<p class="empty">No reels yet. Check back soon.</p>` })}
 <script>${raw(TILES_SCRIPT)}</script>`;
@@ -257,7 +268,7 @@ ${sections.length ? sections : section({ theme, id: 'shelf-none-h', kicker: 'Ree
 ${chipRow(chips, href, 'Shelves')}
 ${section({ theme, id: 'shelf-h', kicker: 'Shelf', title: category.name, body: html`${category.description ? html`<p>${category.description}</p>` : ''}
 ${shown.length ? shelfGrid({ id: `grid-${category.id}`, rows: shown, now, more, eagerFirst: true }) : html`<p class="empty">No reels here yet. Check back soon.</p>`}` })}
-${products.length ? section({ theme, id: 'shelf-products-h', kicker: 'Shop', title: 'Products', body: productList(products) }) : ''}
+${products.length ? section({ theme, id: 'shelf-products-h', kicker: 'Shop', title: 'Products', body: productList(products, { productPage: view.productPage }) }) : ''}
 ${more ? html`<script>${raw(TILES_SCRIPT)}</script>` : ''}`;
       const doc = buyerPage({
         theme,

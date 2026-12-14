@@ -42,12 +42,14 @@ function cardPrice(product) {
 
 /**
  * Where a product's button goes, straight there with no hop in between (K-32): the seller's or another site's own address with
- * the tags of 6.6, or this page's product page when the product is sold here.
+ * the tags of 6.6, or this page's product page when the product is sold here and the plan has the in-Bhava product page
+ * (`product_page`, migration 1080). Without it a product with no link of its own has no button: '' (never a broken one).
  */
-export function productHref(product, page, { utmEnabled = true, campaign = '' } = {}) {
+export function productHref(product, page, { utmEnabled = true, campaign = '', productPage = true } = {}) {
   if (product.external_url) {
     return directLink({ url: product.external_url, linkType: 'seller_site', channel: page.channel, automationSlug: campaign || page.slug, mediaId: page.ig_media_id, utmEnabled });
   }
+  if (!productPage) return '';
   return `/r/${encodeURIComponent(page.slug)}/p/${encodeURIComponent(product.slug)}`;
 }
 
@@ -83,12 +85,14 @@ function moreReelsBlock({ theme, more }) {
  *   blocks     the "landing" layout's blocks, in order
  *   pageUrl    this page's own address, with no query string
  *   preview    { url, width, height } of the share image, or null
- *   options    { settings: page settings, whatsappAllowed, utmEnabled, campaign, more, extraBlocks: { lead_form: html }, trustItems, now }
+ *   options    { settings: page settings, whatsappAllowed, utmEnabled, campaign, more, extraBlocks: { lead_form: html }, trustItems, now,
+ *                productPage: the plan has the in-Bhava product page, productLimit: how many of the page's products the plan shows }
  */
 export function landingPageView({ page, layout, blocks, pageUrl, preview = null, options = {} }) {
   const { theme, business, settings } = layout;
-  const { settings: pageSettings, whatsappAllowed = false, utmEnabled = true, campaign = '', more = null, extraBlocks = {}, trustItems = [], now = new Date() } = options;
-  const products = page.products;
+  const { settings: pageSettings, whatsappAllowed = false, utmEnabled = true, campaign = '', more = null, extraBlocks = {}, trustItems = [], now = new Date(), productPage = true, productLimit = Infinity } = options;
+  // A page keeps its linked products through a move down (migration 1053); it shows as many as the plan's reel.products.
+  const products = Number.isFinite(productLimit) ? page.products.slice(0, Math.max(0, productLimit)) : page.products;
   const number = whatsappDigits(settings.support_whatsapp);
   const whatsapp = {
     forProduct(product) {
@@ -107,7 +111,7 @@ export function landingPageView({ page, layout, blocks, pageUrl, preview = null,
 
   const draw = {
     hero: () => html`${hero({ theme, eyebrow: `From the ${word}`, title, highlight, media: { ...media, imageUrl: sized(media.imageUrl, 'hero'), alt: headline, width: 290, height: 380 }, tags })}${page.description ? html`<p class="lede">${page.description}</p>` : ''}`,
-    products: () => productsBlock({ theme, page, products, links: { utmEnabled, campaign }, whatsapp, firstEager: !(media.imageUrl && !media.videoUrl) }),
+    products: () => productsBlock({ theme, page, products, links: { utmEnabled, campaign, productPage }, whatsapp, firstEager: !(media.imageUrl && !media.videoUrl) }),
     more_reels: () => (pageSettings.more_reels ? moreReelsBlock({ theme, more }) : ''),
     lead_form: () => extraBlocks.lead_form ?? '',
     whatsapp: () => '', // the chat button sits in the footer, below

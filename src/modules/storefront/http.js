@@ -19,6 +19,17 @@ import { OrderStateError } from '../orders/state.js';
  */
 export const STORE_FEATURE = 'store.checkout';
 
+/**
+ * Where a shopper goes instead of the in-Bhava product page when the plan does not have it (`product_page`, Catalog and up,
+ * migration 1080): the business's live creator page, or null for the branded 404. Undefined when the plan has the page.
+ */
+export async function productPageOff(repos) {
+  if (await repos.entitlements.can('product_page')) return undefined;
+  const page = await repos.creatorPages.get();
+  if (page?.enabled && page.slug && (await repos.entitlements.can('creator_page'))) return `/${encodeURIComponent(page.slug)}`;
+  return null;
+}
+
 /** True when this business has the Phase 4 store. Read per request: a plan change applies at once. */
 export async function storeOn(repos) {
   try {

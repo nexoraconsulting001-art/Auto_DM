@@ -40,6 +40,8 @@ test('shop filters: category, price band, search and sort', async () => {
 test('home shows categories, featured deals and price chips; product pages show related items', async () => {
   const app = await startApp();
   try {
+    // The store's product page is Catalog and up (product_page, migration 1080); the default business starts on Free.
+    await app.db.platform.query("UPDATE tenants SET plan = 't2' WHERE id = $1", [app.tenant.id]);
     const { pan, knife } = await catalog(app.repos);
     const home = await (await fetch(`${app.base}/`)).text();
     assert.match(home, /href="\/c\/kitchen"/);

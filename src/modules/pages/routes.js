@@ -71,13 +71,16 @@ export function mountBuyerRoutes(app, ctx) {
       return sendBuyerPage(res, notFoundPage({ theme: layout.theme, business: layout.business, message: 'This page isn’t open right now.' }), { status: 404 });
     }
 
-    const [pageSettings, blocks, whatsappAllowed, utmEnabled, sellsHere] = await Promise.all([
+    const [pageSettings, blocks, whatsappAllowed, utmEnabled, sellsHere, productPage, productLimit] = await Promise.all([
       repos.pageSettings.get(),
       repos.pageBlocks.layout('landing'),
       // The Order on WhatsApp button needs the plan and the WhatsApp switch, off for every business (contracts/api/switches.js).
       switchedOn('whatsapp', config.switches) && repos.entitlements.can('whatsapp_order'),
       repos.landingPages.utmEnabled(),
       repos.entitlements.can('store.checkout'),
+      // Below Catalog there is no product page of ours: a product opens its own link or shows no button (migration 1080).
+      repos.entitlements.can('product_page'),
+      repos.entitlements.limit('reel.products'),
     ]);
     const shown = new Set(blocks.blocks.filter((b) => b.visible !== false).map((b) => b.block));
     const [more, preview, leadForm] = await Promise.all([
@@ -104,7 +107,7 @@ export function mountBuyerRoutes(app, ctx) {
       blocks: blocks.blocks,
       pageUrl: `${base}/r/${encodeURIComponent(page.slug)}`,
       preview: preview ? { url: `${base}/media/${preview.media_id}`, width: preview.width, height: preview.height } : null,
-      options: { settings: pageSettings, whatsappAllowed, utmEnabled, campaign, more, extraBlocks: { lead_form: leadForm }, trustItems },
+      options: { settings: pageSettings, whatsappAllowed, utmEnabled, campaign, more, extraBlocks: { lead_form: leadForm }, trustItems, productPage, productLimit },
     });
     if (pageSettings.landing_noindex) res.set('X-Robots-Tag', 'noindex');
     gzipOnEnd(req, res);
@@ -112,10 +115,15 @@ export function mountBuyerRoutes(app, ctx) {
   });
 
   // A product inside a landing page is still drawn by the store. This only makes sure the product is one this page may show:
-  // another business's product, or one that is off, broken or gone, is the branded 404 (K-33).
+  // another business's product, or one that is off, broken or gone, is the branded 404 (K-33). A plan without the in-Bhava
+  // product page (`product_page`, Catalog and up) never shows it: the shopper goes back to the reel's page, or the 404.
   app.get(BUYER_ROUTES.landingProduct.path, async (req, res, next) => {
     const slug = String(req.params.slug);
     const page = SLUG.test(slug) ? await repos.landingPages.getBySlug(slug) : null;
+    if (!(await repos.entitlements.can('product_page'))) {
+      if (page?.active) return res.redirect(302, `/r/${encodeURIComponent(page.slug)}`);
+      return notFound(req, res, 'This product isn’t available.');
+    }
     const product = page?.active ? page.products.find((p) => p.slug === req.params.productSlug) : null;
     if (!product) return notFound(req, res, 'This product isn’t available.');
     return next();

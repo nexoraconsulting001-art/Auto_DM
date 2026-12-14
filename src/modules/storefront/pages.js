@@ -8,7 +8,7 @@ import { html, raw } from '../../views/html.js';
 import { tenantId } from '../../tenancy.js';
 import { BAG_JS, SERVICE_WORKER_JS, manifestFor } from './assets.js';
 import { SORTS, bandOf, searchTerms, sortOf, storeCatalog } from './catalog.js';
-import { shopperFrom, storeCall, storeOn } from './http.js';
+import { productPageOff, shopperFrom, storeCall, storeOn } from './http.js';
 import { BAG_SCRIPT, baseOf, sendStoreNotFound, sendStorePage } from './shell.js';
 
 /**
@@ -147,6 +147,10 @@ ${q ? html`<p class="muted small">${found.total} found</p>${found.products.lengt
   }));
 
   async function productPage(req, res, fromPage) {
+    // A plan without the in-Bhava product page (`product_page`, migration 1080) never shows it.
+    const instead = await productPageOff(repos);
+    if (instead) return res.redirect(302, fromPage ? `/r/${encodeURIComponent(fromPage)}` : instead);
+    if (instead === null) return sendStoreNotFound(ctx, req, res, 'This product isn’t available.');
     const product = await catalog.bySlug(req.params.productSlug);
     if (!product) return sendStoreNotFound(ctx, req, res, 'This product isn’t available.');
     const related = await catalog.related(product, 4);
