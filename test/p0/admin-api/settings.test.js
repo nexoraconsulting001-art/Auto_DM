@@ -60,7 +60,9 @@ test('one business\'s settings never show up in another\'s', withApp(async (app)
   assert.equal((await ok(await leaf.api('GET', '/settings'))).storeName, 'Theirs');
 }));
 
-test('the setup status follows the business as it sets up, step by step', withApp(async ({ api, repos }) => {
+test('the setup status follows the business as it sets up, step by step', withApp(async ({ api, repos, db, tenant }) => {
+  // The six steps are a store's (the checklist follows the plan, PAGE-SWEEP-2026-12-14); the default business starts on Free.
+  await db.platform.query("UPDATE tenants SET plan = 't3' WHERE id = $1", [tenant.id]);
   const done = async () => Object.fromEntries((await ok(await api('GET', '/settings/setup'))).checklist.steps.map((s) => [s.key, s.done]));
   const status = await ok(await api('GET', '/settings/setup'));
   assert.equal(status.storeUrl, 'https://shop.test');
@@ -82,7 +84,9 @@ test('the setup status follows the business as it sets up, step by step', withAp
   assert.equal((await ok(await api('GET', '/settings/setup'))).checklist.dismissed, true);
 }));
 
-test('a logo alone counts as store details, and test mode is reported', withApp({ overrides: { dryRun: true } }, async ({ api }) => {
+test('a logo alone counts as store details, and test mode is reported', withApp({ overrides: { dryRun: true } }, async ({ api, db, tenant }) => {
+  // Store details are a store's step (the checklist follows the plan, PAGE-SWEEP-2026-12-14); the default business starts on Free.
+  await db.platform.query("UPDATE tenants SET plan = 't3' WHERE id = $1", [tenant.id]);
   await ok(await api('PATCH', '/brand-kit', { logoUrl: 'https://cdn.example/logo.png' }));
   const status = await ok(await api('GET', '/settings/setup'));
   assert.equal(status.testMode, true);

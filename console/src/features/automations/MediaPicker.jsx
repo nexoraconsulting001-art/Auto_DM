@@ -1,15 +1,14 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { Check, X } from 'lucide-react';
-import { Badge, Banner, Button, Chip, ChipRow, EmptyState, Loadable, LoadMore, Panel, Thumb } from '../../design/index.jsx';
+import { Badge, Banner, Button, Chip, ChipRow, EmptyState, Loadable, LoadMore, Panel, Spinner, Thumb } from '../../design/index.jsx';
 import { api } from '../../lib/api/index.js';
 import { usePagedList } from '../../lib/query.js';
+import { useInstagramLookup } from '../../lib/useInstagramLookup.js';
 import { toggleMedia } from './form.js';
 
 const FILTERS = Object.freeze([['all', 'All'], ['reel', 'Reels'], ['post', 'Posts'], ['story', 'Stories']]);
 const TYPE_LABEL = Object.freeze({ reel: 'Reel', post: 'Post', story: 'Story' });
-const LOST = new Set(['reconnect_needed', 'deauthorized']);
 const RECONNECT_REASON = 'paused.reconnect';
 
 function Tile({ media, picked, takenElsewhere, onToggle }) {
@@ -81,22 +80,22 @@ function Grid({ form, automationId, type }) {
   );
 }
 
+/** The posts are asked for only once Instagram is connected (lib/useInstagramLookup.js), never while that is still loading. */
 export function MediaPicker({ form, automationId }) {
   const [type, setType] = useState('all');
-  const connection = useQuery({ queryKey: ['instagram-connection'], queryFn: () => api.instagram.connection() });
-  const status = connection.data?.status;
+  const lookup = useInstagramLookup();
+  let body = <Spinner label="Checking your Instagram" />;
+  if (lookup === 'connect' || lookup === 'reconnect') body = <ConnectPrompt reconnect={lookup === 'reconnect'} />;
   return (
     <Panel title="Pick a reel, post or story">
-      {status === 'not_connected' || LOST.has(status)
-        ? <ConnectPrompt reconnect={LOST.has(status)} />
-        : (
-          <>
-            <ChipRow label="Filter posts">
-              {FILTERS.map(([value, label]) => <Chip key={value} pressed={type === value} onClick={() => setType(value)}>{label}</Chip>)}
-            </ChipRow>
-            <Grid form={form} automationId={automationId} type={type} />
-          </>
-        )}
+      {lookup === 'load' ? (
+        <>
+          <ChipRow label="Filter posts">
+            {FILTERS.map(([value, label]) => <Chip key={value} pressed={type === value} onClick={() => setType(value)}>{label}</Chip>)}
+          </ChipRow>
+          <Grid form={form} automationId={automationId} type={type} />
+        </>
+      ) : body}
       <Picked form={form} />
       {form.errors.triggers && <span className="field-error">{form.errors.triggers}</span>}
     </Panel>

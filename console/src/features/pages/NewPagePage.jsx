@@ -8,14 +8,29 @@ import { api } from '../../lib/api/index.js';
 import { formatDate } from '../../lib/format.js';
 import { useForm } from '../../lib/forms.js';
 import { fetchAll, usePagedList, useRefresh } from '../../lib/query.js';
+import { InstagramConnectNote } from '../../components/InstagramConnectNote.jsx';
+import { useInstagramLookup } from '../../lib/useInstagramLookup.js';
 import { PlanState, Screen, isPlanRefusal } from '../catalog/shared/ui.jsx';
 import { PageFields } from './PageFields.jsx';
 import { EMPTY_PAGE, KIND_TABS, RENAME, kindText, newPageBody } from './form.js';
 
-/** The account's reels, posts and live stories. One that already has a page links to it and can't be picked again. */
+/**
+ * The account's reels, posts and live stories. One that already has a page links to it and can't be picked again. Asked for
+ * only once Instagram is connected (lib/useInstagramLookup.js): with nothing connected the server refuses page-media (409), so
+ * the picker says how to connect instead.
+ */
 function MediaPicker({ picked, onPick, error }) {
   const [kind, setKind] = useState('all');
-  const media = usePagedList('page-media', api.pages.media, { kind });
+  const lookup = useInstagramLookup();
+  const media = usePagedList('page-media', api.pages.media, { kind }, { retry: false, enabled: lookup === 'load' });
+  if (lookup === 'connect' || lookup === 'reconnect') {
+    return (
+      <Panel title="Which post is this page for?">
+        <InstagramConnectNote lookup={lookup} what="to pick a post for this page" />
+        {error && <p className="field-error" role="alert">{error}</p>}
+      </Panel>
+    );
+  }
   return (
     <Panel title="Which post is this page for?">
       <ChipRow label="Filter your posts">

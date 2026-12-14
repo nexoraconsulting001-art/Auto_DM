@@ -88,7 +88,9 @@ export function settingsApi({ repos, config }, setup) {
       const [settings, kit, stats, reels, instagram] = await Promise.all([
         repos.settings.getAll(), repos.brandKit.get(), repos.stats.dashboard(), repos.reels.list(), setup.instagramStatus(),
       ]);
-      const checklist = await setup.setupChecklist(settings, kit, stats, reels);
+      // The steps follow the plan (CHECKLIST_FEATURES in setup.js): no store steps for a business without a store.
+      const can = repos.entitlements ? (feature) => repos.entitlements.can(feature) : null;
+      const checklist = await setup.setupChecklist(settings, kit, stats, reels, can);
       return { storeUrl: storeBaseUrl(req, config), testMode: config.dryRun, instagram, checklist };
     },
 

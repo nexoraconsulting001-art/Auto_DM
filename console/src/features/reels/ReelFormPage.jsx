@@ -8,6 +8,8 @@ import { useForm } from '../../lib/forms.js';
 import { isWebLink } from '../../lib/images.js';
 import { fetchAll, useRefresh } from '../../lib/query.js';
 import { useSession } from '../../lib/session.jsx';
+import { useInstagramLookup } from '../../lib/useInstagramLookup.js';
+import { InstagramConnectNote } from '../../components/InstagramConnectNote.jsx';
 import { MAX_REEL_PRODUCTS, NEW_REEL, RENAME, formToReel, legacyDm, previewMessage, reelToForm } from './form.js';
 import { ProductPicker } from './ProductPicker.jsx';
 
@@ -137,9 +139,11 @@ export default function ReelFormPage() {
   const reel = useQuery({ queryKey: ['reels', id], queryFn: () => api.reels.get(id), enabled: hasStore });
   // reels.products, not products.list: reels are for staff with automations, who may not read the catalog itself.
   const catalog = useQuery({ queryKey: ['reels', 'products'], queryFn: () => fetchAll(api.reels.products) });
-  // The list hands over the post it came from. A reloaded page or a shared link looks it up instead.
+  // The list hands over the post it came from. A reloaded page or a shared link looks it up instead, once Instagram is
+  // connected (lib/useInstagramLookup.js): with nothing connected the server refuses the posts call (409).
   const needsLookup = stores.isSuccess && !hasStore && !state?.post;
-  const posts = useQuery({ queryKey: ['instagram-posts', 'first'], queryFn: () => api.reels.instagramPosts({ limit: 50 }), enabled: needsLookup, retry: false });
+  const lookup = useInstagramLookup();
+  const posts = useQuery({ queryKey: ['instagram-posts', 'first'], queryFn: () => api.reels.instagramPosts({ limit: 50 }), enabled: needsLookup && lookup === 'load', retry: false });
 
   return (
     <Loadable query={stores} label="Loading this reel" errorTitle="We couldn’t load this reel">
@@ -151,7 +155,8 @@ export default function ReelFormPage() {
             </Loadable>
           );
         }
-        if (needsLookup && posts.isPending) return <Spinner label="Looking up this post" />;
+        if (needsLookup && (lookup === 'connect' || lookup === 'reconnect')) return <InstagramConnectNote lookup={lookup} what="to set up a store for this reel" />;
+        if (needsLookup && (lookup === 'wait' || posts.isPending)) return <Spinner label="Looking up this post" />;
         const post = state?.post ?? posts.data?.items.find((item) => item.id === id);
         if (!post) return <NotFoundState />;
         return <ReelEditor key={id} id={id} post={post} catalog={catalog} />;

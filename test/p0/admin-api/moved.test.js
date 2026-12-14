@@ -56,6 +56,8 @@ test('the checklist has the six steps the dashboard shows, with what the old pag
 test('the setup checklist and settings come from /api/v1, now the old dashboard is gone', async () => {
   const app = await startApp();
   try {
+    // The six steps are a store's (the checklist follows the plan, PAGE-SWEEP-2026-12-14); the default business starts on Free.
+    await app.db.platform.query("UPDATE tenants SET plan = 't3' WHERE id = $1", [app.tenant.id]);
     const { cookie } = await login(app.base, { ...OWNER, csrfPage: '/admin' });
     const setup = await fetch(`${app.base}/api/v1/settings/setup`, { headers: { cookie } });
     assert.equal(setup.status, 200);

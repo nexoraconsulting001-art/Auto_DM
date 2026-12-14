@@ -5,7 +5,8 @@ import { api } from '../../lib/api/index.js';
 import { plural } from '../../lib/format.js';
 import { fetchAll, usePagedList } from '../../lib/query.js';
 import { mergeReelCards } from './form.js';
-import { postsLookup } from './lookup.js';
+import { InstagramConnectNote } from '../../components/InstagramConnectNote.jsx';
+import { useInstagramLookup } from '../../lib/useInstagramLookup.js';
 
 function ReelCard({ card }) {
   const { reel } = card;
@@ -28,9 +29,8 @@ function ReelCard({ card }) {
 
 export default function ReelsPage() {
   const reels = useQuery({ queryKey: ['reels', 'all'], queryFn: () => fetchAll(api.reels.list) });
-  // Posts are asked for only once Instagram is connected (lookup.js): with nothing connected there are none to list.
-  const connection = useQuery({ queryKey: ['instagram-connection'], queryFn: () => api.instagram.connection(), retry: false });
-  const lookup = postsLookup(connection.isPending ? undefined : connection.isError ? null : connection.data);
+  // Posts are asked for only once Instagram is connected (lib/instagram-lookup.js): with nothing connected there are none to list.
+  const lookup = useInstagramLookup();
   // Instagram being down must not hide the reels already set up, so this one fails on its own.
   const posts = usePagedList('instagram-posts', api.reels.instagramPosts, { limit: 50 }, { retry: false, enabled: lookup === 'load' });
   const asking = lookup === 'wait' || (lookup === 'load' && posts.isPending);
@@ -39,12 +39,7 @@ export default function ReelsPage() {
     <>
       <PageHeader title="Reels" />
       <p className="lead">Each reel gets its own store with 1 to 20 products. Send its link in a comment DM set up in Automations.</p>
-      {(lookup === 'connect' || lookup === 'reconnect') && (
-        <Banner tone="warn">
-          {lookup === 'connect' ? 'Connect your Instagram account to see your reels here.' : 'Instagram stopped accepting your connection, so we can’t show your reels.'}
-          {' '}<Link to="/connect">{lookup === 'connect' ? 'Connect Instagram' : 'Reconnect Instagram'}</Link>
-        </Banner>
-      )}
+      <InstagramConnectNote lookup={lookup} what="to see your reels here" />
       {lookup === 'load' && posts.isError && <Banner tone="warn">We couldn’t load your Instagram posts: {posts.error.message} Reels you already set up are still listed.</Banner>}
       <Loadable query={reels} label="Loading your reels" errorTitle="We couldn’t load your reels">
         {(configured) => {

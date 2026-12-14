@@ -21,7 +21,7 @@ function StepAction({ step }) {
   return <Button as={Link} variant={variant} to={step.to}>{step.action}</Button>;
 }
 
-function Checklist({ checklist }) {
+function Checklist({ checklist, planFeatures }) {
   const { toast } = useFeedback();
   const refresh = useRefresh();
   const hide = useMutation({
@@ -37,7 +37,7 @@ function Checklist({ checklist }) {
       <div className="setup-head">
         <Ring done={view.done} total={view.total} label={`${view.done} of ${view.total} steps done`} />
         <div className="setup-head-text">
-          <h2 id="setup-title">Set up your store</h2>
+          <h2 id="setup-title">{hasStore(planFeatures) ? 'Set up your store' : 'Get set up'}</h2>
           <p className="muted">{view.done} of {view.total} done. Steps tick themselves off as you go.</p>
         </div>
       </div>
@@ -58,7 +58,7 @@ function Checklist({ checklist }) {
   );
 }
 
-function SetupPanel() {
+function SetupPanel({ planFeatures }) {
   const setup = useQuery({ queryKey: SETTINGS_SETUP_KEY, queryFn: api.settings.setup });
   return (
     <Loadable query={setup} label="Checking your setup" errorTitle="We couldn’t check your setup">
@@ -66,7 +66,7 @@ function SetupPanel() {
         <>
           {status.testMode && <Banner tone="warn">Test mode is on: DMs are logged, not sent.</Banner>}
           {!status.instagram.connected && <Banner tone="warn">Instagram isn’t connected yet, so DMs can’t be sent.</Banner>}
-          <Checklist checklist={status.checklist} />
+          <Checklist checklist={status.checklist} planFeatures={planFeatures} />
         </>
       )}
     </Loadable>

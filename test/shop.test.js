@@ -21,6 +21,11 @@ const names = (page) => [...page.matchAll(/class="card-name"[^>]*>([^<]+)</g)].m
 test('shop filters: category, price band, search and sort', async () => {
   const app = await startApp();
   try {
+    // The shop page and its categories are Catalog and up (shop_page, PAGE-SWEEP-2026-12-14); the default business starts on Free.
+    await app.db.platform.query("UPDATE tenants SET plan = 't2' WHERE id = $1", [app.tenant.id]);
+    // Catalog's own category page (category_sequences, src/modules/categories/pages.js) answers /c/ first; switched off for this
+    // business, the Phase 0 category list this test is about answers it.
+    await app.db.platform.query("INSERT INTO tenant_features (tenant_id, feature, enabled) VALUES ($1, 'category_sequences', false)", [app.tenant.id]);
     await catalog(app.repos);
     const get = async (path) => (await fetch(`${app.base}${path}`)).text();
     assert.deepEqual(names(await get('/c/kitchen')).sort(), ['Knife', 'Pan']);
@@ -83,6 +88,8 @@ test('/api/reels pages through live reels, newest first', async () => {
 test('the setup checklist ticks steps off and can be hidden', async () => {
   const app = await startApp({ modules: withConsoleApi() });
   try {
+    // All six steps are a store's (the checklist follows the plan, PAGE-SWEEP-2026-12-14); the default business starts on Free.
+    await app.db.platform.query("UPDATE tenants SET plan = 't3' WHERE id = $1", [app.tenant.id]);
     const { cookie, csrf } = await login(app.base);
     const checklist = async () => (await (await fetch(`${app.base}/api/v1/settings/setup`, { headers: { cookie } })).json()).checklist;
     const done = (list) => list.steps.filter((step) => step.done).length;
