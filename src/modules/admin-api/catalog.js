@@ -3,6 +3,7 @@ import { IMAGE_UPLOAD } from '../../contracts/api/media.js';
 import { sniffImageType } from '../../platform/safe-fetch.js';
 import { invalidField, refusedByState, retryOnRace } from './errors.js';
 import { mapPage, pageOf } from './paging.js';
+import { withProductCap } from '../catalog/product-cap.js';
 
 const millis = (time) => new Date(time).getTime();
 
@@ -79,7 +80,7 @@ export function catalogApi({ repos }) {
     },
 
     'products.create': async ({ body }) => {
-      const created = await retryOnRace(() => repos.products.create(productInput({ ...NEW_PRODUCT, ...body }, body.categoryIds)));
+      const created = await withProductCap(() => retryOnRace(() => repos.products.create(productInput({ ...NEW_PRODUCT, ...body }, body.categoryIds))));
       return toProductDetail(await repos.products.get(created.id));
     },
 

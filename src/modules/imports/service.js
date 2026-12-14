@@ -9,6 +9,7 @@ import { ValidationError } from '../../util.js';
 import { invalidField } from '../admin-api/errors.js';
 import { isRowId, readCursor, writeCursor } from '../admin-api/paging.js';
 import { applyImport, createFromDraft } from '../catalog/imported.js';
+import { PRODUCT_CAP_REASON, isProductCap, productCapMessage, productCapRefusal } from '../catalog/product-cap.js';
 import { violated } from '../catalog/repo.js';
 import { checkOptionsAndVariants } from '../catalog/rules.js';
 import { createAdapterRegistry } from './adapters.js';
@@ -231,7 +232,8 @@ export function createImports(ctx) {
       // Every item leaves here settled, so a run can never go round the same one twice.
       await imports.setItem(item.id, fields?.status && fields.status !== 'pending' ? fields : { status: 'failed', reason: 'bad_row' });
     } catch (err) {
-      if (err instanceof CatalogRuleError) await imports.setItem(item.id, { status: 'refused', reason: err.code });
+      if (isProductCap(err)) await imports.setItem(item.id, { status: 'refused', reason: PRODUCT_CAP_REASON, message: productCapMessage(Number.parseInt(err.hint, 10)) });
+      else if (err instanceof CatalogRuleError) await imports.setItem(item.id, { status: 'refused', reason: err.code });
       else if (err instanceof ValidationError) await imports.setItem(item.id, { status: 'refused', reason: 'bad_row', message: err.message });
       else if (violated(err, 'products_external_url_idx') || violated(err, 'products_source_ref_idx') || violated(err, 'product_variants_sku_idx')) await imports.setItem(item.id, { status: 'refused', reason: 'duplicate' });
       else {
@@ -522,7 +524,7 @@ export function createImports(ctx) {
         const clash = violated(err, 'products_external_url_idx') ? await catalog.idByExternalUrl(externalUrl) : violated(err, 'products_source_ref_idx') ? await catalog.idBySourceRef(source, read.sourceRef) : null;
         if (clash) return done(clash, 'existing');
         if (violated(err, 'product_variants_sku_idx')) throw invalidField('variants', 'That SKU is already used by another product');
-        throw err;
+        throw productCapRefusal(err) ?? err;
       }
       const extra = {};
       if (edited.length) extra.owner_edited = edited;
