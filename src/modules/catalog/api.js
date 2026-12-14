@@ -3,6 +3,7 @@ import { IMPORT_REASONS, canonicalProductUrl } from '../../contracts/catalog.js'
 import { tenantId } from '../../tenancy.js';
 import { invalidField, refusedByState, retryOnRace } from '../admin-api/errors.js';
 import { isRowId, readCursor, writeCursor } from '../admin-api/paging.js';
+import { productCapRefusal } from './product-cap.js';
 import { violated } from './repo.js';
 import { cardPrice, checkOptionsAndVariants, isInStock, legacyOption } from './rules.js';
 
@@ -78,6 +79,8 @@ async function saving(write) {
   try {
     return await write();
   } catch (err) {
+    const capped = productCapRefusal(err);
+    if (capped) throw capped;
     if (violated(err, 'products_external_url_idx')) throw invalidField('externalUrl', IMPORT_REASONS.duplicate);
     if (violated(err, 'product_variants_sku_idx')) throw invalidField('variants', 'That SKU is already used by another product');
     throw err;

@@ -107,7 +107,7 @@ export function registerBusinessRoutes(router, ctx) {
           imported++;
         } catch (err) {
           // Whatever is odd about one product on someone's site costs that product only.
-          if (!(err instanceof ValidationError)) reportError(err, { msg: 'platform.draft_product_failed', tenant: tenant.id });
+          if (!(err instanceof ValidationError) && err?.detail !== 'catalog.products') reportError(err, { msg: 'platform.draft_product_failed', tenant: tenant.id });
         }
       }
       return { draftKit, imported };

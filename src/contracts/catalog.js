@@ -80,6 +80,7 @@ export const IMPORT_REASONS = Object.freeze({
   too_many_rows: `Upload up to ${CATALOG_LIMITS.csvRows} rows at a time.`,
   file_too_large: 'Upload a file of 2 MB or less.',
   not_utf8: 'Save the file as UTF-8 and upload it again.',
+  product_cap: 'The free plan’s fair-use limit of products is reached. Move up a plan for more.', // the item's own message carries the number (src/modules/catalog/product-cap.js)
 });
 export const IMPORT_REASON_CODES = Object.freeze(Object.keys(IMPORT_REASONS));
 
