@@ -332,3 +332,162 @@ test('a business sees only its own rewards', async () => {
   // Business code may mark a reward told, and change nothing else of it.
   await assert.rejects(withTenant({ id: shop.tenantId }, () => w.db.query('UPDATE referral_dm_rewards SET dms = 99999')), /permission denied/);
 });
+
+// REVIEW-FIX-PIECE-C-2026-12-14. What a month draws from a reward is written on the reward when the DMs are counted
+// (referral_dm_reward_draws), from the plan and packs the business had then: a later plan change, or a month row whose
+// plan figures were never brought up to date, can never give used DMs back, and the draws never add up to more than the
+// reward's DMs. A reward is taken back when its referral turns out to be a self-referral. The fact that an Instagram
+// account earned a reward outlives the businesses. A failure deciding the reward never fails the Instagram connect.
+
+/** A meter whose clock the test sets, for the business `id`: what the month shows, and sends counted at that time. */
+function clocked(id, at) {
+  let clock = +new Date(at);
+  const meter = createMeter({ db: w.ctx.db, config: { usageNow: () => clock } });
+  const inside = (fn) => withTenant({ id }, fn);
+  let n = 0;
+  return {
+    at: (when) => { clock = +new Date(when); },
+    meterNow: () => inside(async () => (await meter.dmsNow(new Date(clock))).meter),
+    /** Counted only, as the reconcile job or a send whose alert check never ran: the month's plan figures stay unset. */
+    count: (quantity) => inside(async () => assert.equal(await meter.record({ meter: 'dms', quantity, key: `dm-rf:${id}:${++n}`, at: new Date(clock) }), true)),
+    send: (quantity) => inside(async () => {
+      assert.equal(await meter.record({ meter: 'dms', quantity, key: `dm-rf:${id}:${++n}`, at: new Date(clock) }), true);
+      return (await meter.dmsNow(new Date(clock))).meter;
+    }),
+    mayOneMore: () => inside(() => meter.hasDmsLeft()),
+  };
+}
+/** The referrer's reward, as if given on 1 December 2026: usable in December and January. */
+const decemberReward = (referrerId) => w.sql(
+  `UPDATE referral_dm_rewards SET month = '2026-12-01', starts_at = '2026-12-01T00:00:00+05:30', ends_at = '2027-02-01T00:00:00+05:30' WHERE tenant_id = $1`,
+  [referrerId],
+);
+const drawnOf = async (referrerId) => Number((await w.sql(
+  'SELECT COALESCE(sum(d.used), 0)::bigint AS n FROM referral_dm_reward_draws d JOIN referral_dm_rewards r ON r.id = d.reward_id WHERE r.tenant_id = $1',
+  [referrerId],
+))[0].n);
+
+test('an upgrade after a month that drew on the reward does not give those DMs back next month', async () => {
+  const shop = await referrer();
+  await connect(await referred(shop.code), ig());
+  await decemberReward(shop.tenantId);
+  const m = clocked(shop.tenantId, '2026-12-10T12:00:00+05:30');
+  const free = (await m.meterNow()).included;
+  // On Free: the plan's DMs and 5,000 more, from the reward.
+  await m.send(free + 5000);
+  // Upgraded on 20 December: the month's row now shows the bigger plan.
+  m.at('2026-12-20T12:00:00+05:30');
+  await w.changePlan(shop.tenantId, 't1', { source: 'console' });
+  const upgraded = await m.meterNow();
+  assert.ok(upgraded.included > free + 5000, 'December is now within the new plan');
+  // January: 5,000 left, not the full 10,000 again.
+  m.at('2027-01-10T12:00:00+05:30');
+  assert.equal((await m.meterNow()).packUnits, 5000);
+  assert.equal(await drawnOf(shop.tenantId), 5000);
+});
+
+test('a downgrade draws what the smaller plan leaves uncovered, and the reward never gives more than its DMs', async () => {
+  const shop = await referrer();
+  await w.changePlan(shop.tenantId, 't1', { source: 'console' });
+  await connect(await referred(shop.code), ig());
+  await decemberReward(shop.tenantId);
+  const m = clocked(shop.tenantId, '2026-12-10T12:00:00+05:30');
+  await m.send(8000); // within Automation's DMs: nothing drawn
+  assert.equal(await drawnOf(shop.tenantId), 0);
+  m.at('2026-12-20T12:00:00+05:30');
+  await w.changePlan(shop.tenantId, 'free', { source: 'console' });
+  const free = (await m.meterNow()).included;
+  // On Free the month's allowance is Free's DMs and the reward's 10,000: what is left of it is what December may still send.
+  const left = free + 10000 - 8000;
+  const december = await m.send(left);
+  assert.deepEqual([december.left, await m.mayOneMore()], [0, false]);
+  assert.equal(await drawnOf(shop.tenantId), 10000, 'all of it, and no more');
+  m.at('2027-01-10T12:00:00+05:30');
+  assert.equal((await m.meterNow()).packUnits, 0);
+  // Upgraded again in January: still nothing comes back.
+  await w.changePlan(shop.tenantId, 't1', { source: 'console' });
+  assert.equal((await m.meterNow()).packUnits, 0);
+});
+
+test('a month whose plan figures were never kept current still draws on the reward', async () => {
+  const shop = await referrer();
+  await connect(await referred(shop.code), ig());
+  await decemberReward(shop.tenantId);
+  const m = clocked(shop.tenantId, '2026-12-10T12:00:00+05:30');
+  const free = (await m.meterNow()).included;
+  await w.sql(`DELETE FROM usage_months WHERE tenant_id = $1 AND meter = 'dms'`, [shop.tenantId]);
+  await m.count(free + 3000);
+  const [row] = await w.sql(`SELECT used, included FROM usage_months WHERE tenant_id = $1 AND meter = 'dms' AND month = '2026-12-01'`, [shop.tenantId]);
+  assert.deepEqual([Number(row.used), row.included], [free + 3000, null], 'the month row never had its plan figures written');
+  m.at('2027-01-10T12:00:00+05:30');
+  assert.equal((await m.meterNow()).packUnits, 7000);
+});
+
+test('a referral blocked after it was rewarded takes the reward back, and says why', async () => {
+  // The referrer had no Instagram yet; the referred business connects X and the referrer is rewarded.
+  const ana = await referrer();
+  await w.changePlan(ana.tenantId, 't1', { source: 'console' });
+  const friend = await referred(ana.code);
+  const account = ig();
+  await connect(friend, account);
+  assert.equal((await rewardsOf(ana.tenantId)).length, 1);
+  assert.equal((await dmsOf(ana.tenantId)).packUnits, 10000);
+  // Then the referrer connects X too: a self-referral, blocked by migration 741, and the reward goes with it.
+  await disconnect(friend, account);
+  assert.ok(await connect(ana.tenantId, account));
+  assert.equal((await referralOf(friend)).state, 'blocked');
+  const [reward] = await rewardsOf(ana.tenantId);
+  assert.ok(reward.voided_at, 'voided');
+  assert.match(reward.void_reason, /^referral_blocked/);
+  assert.ok(+new Date(reward.ends_at) <= Date.now(), 'it no longer counts');
+  assert.equal((await dmsOf(ana.tenantId)).packUnits, 0, 'its unused DMs are gone');
+  const seen = await ana.get();
+  assert.deepEqual([seen.stages.rewarded, seen.rewardedDms], [0, 0]);
+  // And the referrer is never told of a reward taken back before the notice went out.
+  await notifyReferralRewards(w.ctx);
+  assert.equal((await rewardsOf(ana.tenantId))[0].notified_at, null);
+  assert.equal((await w.sql(`SELECT count(*)::int AS n FROM notification_events WHERE tenant_id = $1 AND kind = 'referral.rewarded'`, [ana.tenantId]))[0].n, 0);
+});
+
+test('deleting the referred business, or the referrer, keeps the account from earning a second reward', async () => {
+  const ravi = await referrer();
+  const first = await referred(ravi.code);
+  const account = ig();
+  await connect(first, account);
+  await w.sql('DELETE FROM tenants WHERE id = $1', [first]);
+  const [kept] = await rewardsOf(ravi.tenantId);
+  assert.deepEqual([kept?.ig_user_id, kept?.referred_tenant_id, kept?.referral_id], [account, null, null], 'the reward row stays');
+  assert.equal((await dmsOf(ravi.tenantId)).packUnits, 10000, 'and still counts for the referrer');
+
+  const second = await referred(ravi.code);
+  assert.ok(await connect(second, account));
+  assert.deepEqual([(await referralOf(second)).connect_reward, (await rewardsOf(ravi.tenantId)).length], ['instagram_used', 1]);
+
+  // The referrer goes too: the account has still earned its one reward.
+  await w.sql('DELETE FROM tenants WHERE id = ANY($1::int[])', [[ravi.tenantId, second]]);
+  const kiran = await referrer();
+  const third = await referred(kiran.code);
+  assert.ok(await connect(third, account));
+  assert.deepEqual([(await referralOf(third)).connect_reward, (await rewardsOf(kiran.tenantId)).length], ['instagram_used', 0]);
+});
+
+test('a failure deciding the reward never fails the Instagram connect; the next connect decides it again', async () => {
+  const shop = await referrer();
+  const friend = await referred(shop.code);
+  const account = ig();
+  await w.sql(`CREATE FUNCTION test_reward_fails() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced reward failure'; END $$`);
+  await w.sql('CREATE TRIGGER test_reward_fails BEFORE INSERT ON referral_dm_rewards FOR EACH ROW EXECUTE FUNCTION test_reward_fails()');
+  try {
+    assert.ok(await connect(friend, account), 'the connect succeeds');
+  } finally {
+    await w.sql('DROP TRIGGER test_reward_fails ON referral_dm_rewards');
+    await w.sql('DROP FUNCTION test_reward_fails()');
+  }
+  const [saved] = await w.sql('SELECT status, access_token_enc <> $2 AS has_token FROM ig_accounts WHERE tenant_id = $1 AND ig_user_id = $3', [friend, '', account]);
+  assert.deepEqual([saved?.status, saved?.has_token], ['active', true], 'the token is saved');
+  assert.equal((await referralOf(friend)).connect_reward, 'error', 'the failure is on record');
+  assert.equal((await rewardsOf(shop.tenantId)).length, 0);
+  // The next connect of the same account decides it again.
+  await connect(friend, account);
+  assert.deepEqual([(await referralOf(friend)).connect_reward, (await rewardsOf(shop.tenantId)).length], ['rewarded', 1]);
+});

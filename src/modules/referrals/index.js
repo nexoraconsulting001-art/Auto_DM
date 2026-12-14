@@ -41,7 +41,7 @@ export const referrals = {
   name: 'referrals',
   owns: {
     migrations: ['741_signup_referrals.sql', '1046_payment_mark_key.sql', '1070_referral_connect_reward.sql'],
-    tables: ['seller_referral_codes', 'seller_referrals', 'seller_payment_marks', 'payment_mark_keys', 'referral_dm_rewards'],
+    tables: ['seller_referral_codes', 'seller_referrals', 'seller_payment_marks', 'payment_mark_keys', 'referral_dm_rewards', 'referral_dm_reward_draws', 'referral_rewarded_instagram'],
     api: API, store: [], platform: [], jobs: [REWARD_NOTIFY_JOB],
   },
   repos: (db) => ({ referralCodes: referralCodesRepo(db) }),
@@ -64,9 +64,10 @@ export const referrals = {
         creditedPaise += Number(row.credited);
       }
       // Each referral by its stage (signed up, connected Instagram, rewarded): dates, the stage and the DMs only, newest first.
+      // A reward taken back (its referral blocked later, migration 1070) no longer counts: the referral shows as connected.
       const list = await db.query(
         `SELECT r.created_at, r.connected_at, d.dms, d.created_at AS rewarded_at
-         FROM seller_referrals r LEFT JOIN referral_dm_rewards d ON d.referral_id = r.id
+         FROM seller_referrals r LEFT JOIN referral_dm_rewards d ON d.referral_id = r.id AND d.voided_at IS NULL
          WHERE r.tenant_id = $1 ORDER BY r.id DESC`,
         [tenantId()],
       );

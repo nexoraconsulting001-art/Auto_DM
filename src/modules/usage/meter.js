@@ -14,10 +14,11 @@ import { tenantId } from '../../tenancy.js';
  *
  * The allowance is read from data on every ask: the plan's dms.monthly (or the business's override), plus the units of
  * every DM pack running this month, plus what is left of the business's referral DMs (migration 1070,
- * referral_dm_reward_left: a reward's DMs in total, usable this month and the next; what earlier months used over plan and
- * packs is taken off). They count like a pack's units, never as a pack bought. usage_months.pack_units keeps the packs'
- * units only, so a closed month says what it used of the referral DMs. A plan change, a pack bought, a reward given or the
- * month turning applies to the very next send.
+ * referral_dm_reward_left: a reward's DMs in total, usable this month and the next, less what earlier months drew from it).
+ * They count like a pack's units, never as a pack bought. What a month draws from a reward is written by the database when
+ * the DMs are counted (referral_dm_reward_draws, from the plan and packs of that moment), never worked out later from
+ * usage_months, whose plan figures follow the current plan. A plan change, a pack bought, a reward given or the month
+ * turning applies to the very next send.
  *
  * Holding at 100%. hasDmsLeft is asked by the gate at send time, in one statement that reads the month's count and every
  * DM already on its way (claimed by a worker, being sent, or accepted and not yet counted). A worker claims its job
@@ -180,7 +181,7 @@ export function createMeter({ db, config = {}, notify = null, compliance = null 
     if (!row) return null;
     const meter = dmMeter(row);
     const included = meter.included;
-    // The packs' units only (not the referral DMs): referral_dm_reward_left reads a closed month's row to see what it used of them.
+    // The packs' units only (not the referral DMs). For display: what a month drew from a reward is kept on the reward.
     const packUnits = included === null ? 0 : Number(row.pack_units);
     if (row.has_row && (String(row.row_included) !== String(included) || Number(row.row_pack_units) !== packUnits || Number(row.row_packs) !== Number(row.packs))) {
       await db.query(

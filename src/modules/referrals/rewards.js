@@ -19,14 +19,14 @@ const BATCH = 100;
 export async function notifyReferralRewards({ db, notify }) {
   if (!notify?.emit) return 0;
   const platformDb = db.platform ?? db;
-  const due = await platformDb.query(`SELECT id, tenant_id FROM referral_dm_rewards WHERE notified_at IS NULL ORDER BY id LIMIT ${BATCH}`);
+  const due = await platformDb.query(`SELECT id, tenant_id FROM referral_dm_rewards WHERE notified_at IS NULL AND voided_at IS NULL ORDER BY id LIMIT ${BATCH}`);
   let told = 0;
   for (const row of due) {
     const business = Number(row.tenant_id);
     try {
       const done = await withTenant({ id: business }, () => db.tx(async (t) => {
         const [reward] = await t.query(
-          'UPDATE referral_dm_rewards SET notified_at = now() WHERE tenant_id = $1 AND id = $2 AND notified_at IS NULL RETURNING id, dms',
+          'UPDATE referral_dm_rewards SET notified_at = now() WHERE tenant_id = $1 AND id = $2 AND notified_at IS NULL AND voided_at IS NULL RETURNING id, dms',
           [business, row.id],
         );
         if (!reward) return false;
