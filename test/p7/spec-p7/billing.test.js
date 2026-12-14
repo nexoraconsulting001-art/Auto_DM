@@ -7,7 +7,7 @@ import { taxFor } from '../../../src/contracts/billing.js';
 import {
   BILLING_SECRET, billingHook, change, charge, chargedEntities, invoicesOf, issueInvoice, json, key, linesOf, need, one, paymentsOf, planOf, refusal, setSetting, shopOn, sql,
   subscribe, subscriptionOf, tenantStatus, unique, useBillingWorld, authorize, ownGateway, hit, setDmUsed, DAY, pause, buyer, addStaff, consoleUser, opCall, clearFaults,
-  buyItem,
+  buyItem, offerForTest,
 } from './support.js';
 
 // M-1, M-2 (user decision 2026-11-30): an add-on, pack or setup is charged when bought, on its own bill and its own invoice, and
@@ -376,7 +376,8 @@ test('F-33: an upgrade and a downgrade at the same moment, and one racing a char
   assert.equal(new Set(invoices.map((i) => i.number)).size, invoices.length);
 });
 
-test('F-33: a downgrade waits for the end of the period and a second one replaces it; upgrading cancels a waiting downgrade', async () => {
+test('F-33: a downgrade waits for the end of the period and a second one replaces it; upgrading cancels a waiting downgrade', async (t) => {
+  await offerForTest(world, t, { plans: ['t4'] });
   const shop = await freeShop();
   await subscribe(world, shop, 't3');
   const down = json(need(await change(shop, 't1', 'monthly'), 200, 'Downgrading'));
@@ -434,7 +435,8 @@ test('F-81: a pack bought twice is two on the invoice; a pack for a plan that ca
   if (item) assert.equal(Number(item.unit_price_paise), 29_900);
 });
 
-test('F-85: a WhatsApp add-on and reel management bought mid-month are each charged as their own line', async () => {
+test('F-85: a WhatsApp add-on and reel management bought mid-month are each charged as their own line', async (t) => {
+  await offerForTest(world, t, { addons: ['whatsapp', 'reel_management'] });
   const shop = await freeShop();
   await subscribe(world, shop, 't1');
   await buyItem(world, shop, { code: 'whatsapp', requestKey: key() }, 'Buying WhatsApp');
@@ -462,7 +464,8 @@ test('F-85: a WhatsApp add-on and reel management bought mid-month are each char
   assert.ok(await world.until(async () => (await featureOn()) === 0), 'once the paid period ends the feature is off');
 });
 
-test('F-116: done-for-you setup is its own line, charged when bought', async () => {
+test('F-116: done-for-you setup is its own line, charged when bought', async (t) => {
+  await offerForTest(world, t, { addons: ['setup_automation'] });
   const shop = await freeShop();
   await subscribe(world, shop, 't1');
   await buyItem(world, shop, { code: 'setup_automation', requestKey: key() }, 'Buying setup');
@@ -478,7 +481,8 @@ test('F-116: done-for-you setup is its own line, charged when bought', async () 
   assert.equal((await linesOf(world, later.id)).filter((l) => l.kind === 'setup').length, 0, 'a one-time item is billed once');
 });
 
-test('F-84: a seller on their own gateway and courier gets no gateway or shipping lines; the invoice still lists plan and add-ons', async () => {
+test('F-84: a seller on their own gateway and courier gets no gateway or shipping lines; the invoice still lists plan and add-ons', async (t) => {
+  await offerForTest(world, t, { plans: ['t4'], addons: ['whatsapp'] });
   const shop = await shopOn(world, 't3');
   await ownGateway(world, shop);
   await subscribe(world, shop, 't4');
@@ -573,7 +577,8 @@ test('F-83: a statement lists every line type, adds up, has no commission, and i
   await assert.rejects(row(shop.tenantId, '2030-03-01').then(() => sql(world, `UPDATE settlement_statements SET closing_balance_paise = 1 WHERE tenant_id = $1 AND month = '2030-03-01'`, [shop.tenantId])), /check|violates/i, 'a balance that does not add up');
 });
 
-test('F-33: an owner of one business cannot read or buy anything of another; invoices, files and items answer 404', async () => {
+test('F-33: an owner of one business cannot read or buy anything of another; invoices, files and items answer 404', async (t) => {
+  await offerForTest(world, t, { addons: ['whatsapp'] });
   const a = await freeShop();
   const b = await freeShop();
   await subscribe(world, b, 't1');

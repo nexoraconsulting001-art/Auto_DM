@@ -9,6 +9,7 @@ import { openBilling } from '../../p7/billing/support.js';
 
 test('money-10: a paid add-on ends with the subscription that paid for it; its feature is not kept on Free', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'lead_form'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const bought = await shop.buy('whatsapp'); // the add-on is paid for when bought
@@ -34,6 +35,7 @@ test('money-10: a paid add-on ends with the subscription that paid for it; its f
 
 test('money-10: cancelled mid-period, a paid add-on runs to the end of the paid period and then ends; a paid one-time purchase stays', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'lead_form'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const wa = await shop.buy('whatsapp');

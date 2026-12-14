@@ -182,7 +182,9 @@ test('a running app: the router answers for the plan before the handler, from th
     const off = await call('POST', '/coupons', { nonsense: true });
     assert.deepEqual([off.status, off.json.code, off.json.feature, off.json.plan, off.json.reason], [403, 'plan.feature_off', 'store.coupons', 't3', 'plan'], 'the plan is answered before the input is read');
     assert.match(off.json.error, /Store plan/);
-    assert.deepEqual((({ status, json }) => [status, json.code, json.plan])(await call('GET', '/loyalty/settings')), [403, 'plan.feature_off', 't4'], 'loyalty is in the plans from tier 4');
+    // Loyalty is only on tiers 4 and 5, which are not offered (migration 1053): the prompt names no plan and says it isn't
+    // available yet (REFERRAL-AND-GUARDS; test/final/billing/offered-guards.test.js).
+    assert.deepEqual((({ status, json }) => [status, json.code, json.plan, json.error])(await call('GET', '/loyalty/settings')), [403, 'plan.feature_off', undefined, 'This isn’t available yet'], 'loyalty is only in the plans from tier 4, not offered');
     // Importing is on Free since the approved pricing (migration 1053); the lead form is still Catalog and up, and its screen
     // looks for the Phase 3 reason.
     assert.deepEqual((({ status, json }) => [status, json.code, json.plan, json.reason])(await call('PATCH', '/lead-forms', { nonsense: true })), [403, 'plan.feature_off', 't2', 'plan.not_included']);

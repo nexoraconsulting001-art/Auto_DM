@@ -185,6 +185,7 @@ export function BillingSettingsPage() {
                 ['Proration', settings.proration === 'daily' ? 'By the day' : 'Whole months'],
                 ['Free can buy packs', settings.freeCanBuyPacks ? 'Yes' : 'No'],
                 ['Referral reward', formatPaise(settings.referralRewardPaise)],
+                ['Referral DMs on connect', settings.referralDmRewardOn ? `${settings.referralDmRewardDms} DMs, ${settings.referralDmRewardMonths} months, at most ${settings.referralDmRewardMonthlyCap} a month` : 'Off'],
               ]}
               />
             </Panel>

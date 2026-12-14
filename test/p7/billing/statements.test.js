@@ -92,6 +92,9 @@ test('F-83 and F-113: the statement shows every line type and no commission; fee
 
 test('F-84: on its own gateway and courier a seller gets no statement and no gateway or shipping lines; its invoice still lists plan and add-ons', async (t) => {
   const w = await openBilling(t);
+  // Not offered since migration 1053; offered again here, as the Platform Console can, because this test is about how billing
+  // handles it once bought, not about what is offered (test/final/billing/offered-guards.test.js).
+  await w.offer({ addons: ['loyalty'] });
   const shop = await w.business({ state: '29', plan: 't3' });
   await w.sql(`INSERT INTO payment_settings (tenant_id, mode) VALUES ($1, 'own') ON CONFLICT (tenant_id) DO UPDATE SET mode = 'own'`, [shop.tenant.id]);
   await w.sql(`INSERT INTO shipping_settings (tenant_id, mode) VALUES ($1, 'own') ON CONFLICT (tenant_id) DO UPDATE SET mode = 'own'`, [shop.tenant.id]);

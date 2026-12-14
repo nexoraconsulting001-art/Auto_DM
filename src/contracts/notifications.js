@@ -70,8 +70,8 @@ export const DELIVERY_REASONS = Object.freeze({
  */
 export const NOTIFY_AUDIENCES = Object.freeze(['owner', 'managers', 'catalog', 'orders', 'automations', 'analytics', 'customers', 'inbox']);
 
-/** The only values wording may carry. None can hold anything about a shopper: counts, the order's number, and the workspace's own name. */
-export const WORDING_PLACEHOLDERS = Object.freeze(['count', 'business', 'orderNumber', 'percent', 'days', 'account']);
+/** The only values wording may carry. None can hold anything about a shopper: counts, the order's number, a number of DMs, and the workspace's own name. */
+export const WORDING_PLACEHOLDERS = Object.freeze(['count', 'business', 'orderNumber', 'percent', 'days', 'account', 'dms']);
 
 /** Email layouts (src/modules/notifications renders them). Every one is Bhava's: its logo, its sender, its footer. */
 export const EMAIL_LAYOUTS = Object.freeze(['alert', 'security', 'report', 'account']);
@@ -227,6 +227,14 @@ export const NOTIFY_EVENTS = Object.freeze({
     one: { title: 'You’re in the Instagram beta', body: 'In Instagram, open Settings, then Apps and websites, then Tester invites, and accept Bhava. Then tap Connect Instagram.' },
     many: { title: 'You’re in the Instagram beta', body: 'In Instagram, open Settings, then Apps and websites, then Tester invites, and accept Bhava. Then tap Connect Instagram.' },
     email: 'account', whatsapp: '', link: '/connect',
+  }),
+  // REFERRAL-AND-GUARDS: a business that signed up through the owner's referral link connected Instagram, and the free
+  // DMs were added to the owner's allowance (migration 1070; told by the referrals module's job).
+  'referral.rewarded': event({
+    label: 'Referral rewards', audience: 'owner', channels: ['inapp'],
+    one: { title: 'You got {dms} free DMs', body: 'A seller you invited connected Instagram. The DMs are added to your monthly allowance.' },
+    many: { title: '{count} referral rewards', body: 'Sellers you invited connected Instagram. Free DMs are added to your monthly allowance.' },
+    email: 'account', whatsapp: '', link: '/referrals',
   }),
 });
 

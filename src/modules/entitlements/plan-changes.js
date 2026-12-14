@@ -25,7 +25,7 @@ export async function automationLimitHook(automation, ctx) {
   const plan = await repos.entitlements.lowestPlan(['automations'], { moreThan: limit });
   throw new ApiError(
     'plan.limit_reached',
-    planLimitMessage(limit, plan?.name),
+    planLimitMessage(limit, plan),
     { reason: 'plan', feature: 'automations', limit, used, plan: plan?.code },
   );
 }

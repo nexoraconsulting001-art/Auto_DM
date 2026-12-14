@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ACCOUNT_TYPES, BILLING_CYCLES, ITEM_CYCLES, ITEM_KINDS, METERS, PLANS, REFERRAL_STATES, SIGNUP_MODES, SIGNUP_STEPS, SUBSCRIPTION_STATUSES } from '../billing.js';
+import { ACCOUNT_TYPES, BILLING_CYCLES, ITEM_CYCLES, ITEM_KINDS, METERS, PLANS, REFERRAL_STAGES, REFERRAL_STATES, SIGNUP_MODES, SIGNUP_STEPS, SUBSCRIPTION_STATUSES } from '../billing.js';
 import { MANAGERS, OWNER_ONLY, PUBLIC, SIGNED_IN, staffWith } from './access.js';
 import { Count, Id, IdParams, ListQuery, OwedBalance, Paise, Timestamp, page, required, text } from './common.js';
 
@@ -232,6 +232,13 @@ export const SellerReferrals = z.object({
   rewardPaise: Paise,
   counts: z.object(Object.fromEntries(REFERRAL_STATES.map((state) => [state, Count]))),
   creditedPaise: Paise,
+  /** Free DMs when a referred business connects Instagram (billing_settings, migration 1070). */
+  dmReward: z.object({ on: z.boolean(), dms: Count, months: Count, monthlyCap: Count }),
+  /** How many referrals reached each stage (a rewarded one has also connected), and the free DMs earned so far. */
+  stages: z.object(Object.fromEntries(REFERRAL_STAGES.map((stage) => [stage, Count]))),
+  rewardedDms: Count,
+  /** The latest 100, newest first: dates, the stage and the DMs only, nothing of the referred business. */
+  referrals: z.array(z.object({ stage: z.enum(REFERRAL_STAGES), signedUpAt: Timestamp, connectedAt: Timestamp.nullable(), rewardedAt: Timestamp.nullable(), dms: Count })),
 });
 
 // ---- Sign-up ----

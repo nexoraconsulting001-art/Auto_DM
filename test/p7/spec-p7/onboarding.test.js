@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { INVITE_EXPIRED_MESSAGE, OPERATOR_TARGET_MS, stepsFor } from '../../../src/contracts/onboarding.js';
 import { connectInstagramFlow } from '../../p1/spec-p1/support.js';
 import {
-  APP, appSignIn, buyer, clearFaults, consoleUser, finishConnect, hit, json, key, need, one, opCall, pause, shopOn, sql, subscribe, unique, useBillingWorld,
+  APP, appSignIn, buyer, clearFaults, consoleUser, finishConnect, hit, json, key, need, one, opCall, pause, offerForTest, shopOn, sql, subscribe, unique, useBillingWorld,
 } from './support.js';
 
 const world = useBillingWorld();
@@ -325,7 +325,8 @@ test('F-80: a courier that hangs or answers junk leaves the shipping step open a
   assert.notEqual(step(await checklist(shop), 'shipping').status, 'done');
 });
 
-test('F-108: a self-serve tier 1 business that buys done-for-you setup gets an invite that attaches to the same account, with its data untouched', async () => {
+test('F-108: a self-serve tier 1 business that buys done-for-you setup gets an invite that attaches to the same account, with its data untouched', async (t) => {
+  await offerForTest(world, t, { addons: ['setup_automation'] }); // not offered since 1053; this test is about the invite
   const shop = await shopOn(world, 'free');
   // Done-for-you setup is bought on a plan the business pays for: it starts a tier 1 subscription first (the answer is 409 needs_subscription without one).
   await subscribe(world, shop, 't1');

@@ -13,6 +13,9 @@ const periodLeft = (w, shop, { gone, left }) => w.sql(
 
 test('the next charge: the yearly plan after the offer, a monthly add-on for twelve months, an offer on add-ons too, and nothing for a line that ends first', async (t) => {
   const w = await openBilling(t);
+  // Not offered since migration 1053; offered again here, as the Platform Console can, because this test is about how billing
+  // handles it once bought, not about what is offered (test/final/billing/offered-guards.test.js).
+  await w.offer({ addons: ['whatsapp'] });
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1', 'yearly');
   const [first] = await shop.invoices();

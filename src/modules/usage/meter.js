@@ -13,7 +13,11 @@ import { tenantId } from '../../tenancy.js';
  * The demo business is never counted (the insert checks tenant_is_demo), and neither is a test send.
  *
  * The allowance is read from data on every ask: the plan's dms.monthly (or the business's override), plus the units of
- * every DM pack running this month. A plan change, a pack bought or the month turning applies to the very next send.
+ * every DM pack running this month, plus what is left of the business's referral DMs (migration 1070,
+ * referral_dm_reward_left: a reward's DMs in total, usable this month and the next; what earlier months used over plan and
+ * packs is taken off). They count like a pack's units, never as a pack bought. usage_months.pack_units keeps the packs'
+ * units only, so a closed month says what it used of the referral DMs. A plan change, a pack bought, a reward given or the
+ * month turning applies to the very next send.
  *
  * Holding at 100%. hasDmsLeft is asked by the gate at send time, in one statement that reads the month's count and every
  * DM already on its way (claimed by a worker, being sent, or accepted and not yet counted). A worker claims its job
@@ -54,7 +58,7 @@ function allowanceSql(withInFlight) {
   return `SELECT tenant_is_demo(t.id) AS demo, t.plan,
        CASE WHEN o.feature IS NOT NULL THEN o.enabled ELSE f.feature IS NOT NULL END AS enabled,
        CASE WHEN o.feature IS NOT NULL THEN o.limit_value ELSE f.limit_value END AS limit_value,
-       COALESCE(p.units, 0) AS pack_units, COALESCE(p.packs, 0) AS packs,
+       COALESCE(p.units, 0) AS pack_units, COALESCE(p.packs, 0) AS packs, referral_dm_reward_left(t.id, $2::timestamptz) AS reward_units,
        COALESCE(u.used, 0) AS used, u.month IS NOT NULL AS has_row, u.included AS row_included, u.pack_units AS row_pack_units, u.packs AS row_packs,
        u.alert_80_at, u.alert_100_at,
        ${inFlight} AS in_flight, ${held} AS held
@@ -74,7 +78,7 @@ function allowanceSql(withInFlight) {
 function dmMeter(row) {
   if (row.demo) return meterOf({ used: Number(row.used), included: null });
   const included = !row.enabled ? 0 : row.limit_value === null ? null : Number(row.limit_value);
-  return meterOf({ used: Number(row.used), included, packUnits: included === null ? 0 : Number(row.pack_units) });
+  return meterOf({ used: Number(row.used), included, packUnits: included === null ? 0 : Number(row.pack_units) + Number(row.reward_units) });
 }
 
 export function createMeter({ db, config = {}, notify = null, compliance = null }) {
@@ -176,10 +180,12 @@ export function createMeter({ db, config = {}, notify = null, compliance = null 
     if (!row) return null;
     const meter = dmMeter(row);
     const included = meter.included;
-    if (row.has_row && (String(row.row_included) !== String(included) || Number(row.row_pack_units) !== meter.packUnits || Number(row.row_packs) !== Number(row.packs))) {
+    // The packs' units only (not the referral DMs): referral_dm_reward_left reads a closed month's row to see what it used of them.
+    const packUnits = included === null ? 0 : Number(row.pack_units);
+    if (row.has_row && (String(row.row_included) !== String(included) || Number(row.row_pack_units) !== packUnits || Number(row.row_packs) !== Number(row.packs))) {
       await db.query(
         `UPDATE usage_months SET included = $3, pack_units = $4, packs = $5, updated_at = $6::timestamptz WHERE tenant_id = $1 AND meter = 'dms' AND month = $2::date`,
-        [tenantId(), row.month, included, meter.packUnits, Number(row.packs), at],
+        [tenantId(), row.month, included, packUnits, Number(row.packs), at],
       );
     }
     return { row, meter, month: row.month };

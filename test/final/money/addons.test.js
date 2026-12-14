@@ -22,6 +22,7 @@ const payableBills = async (w) => (await w.rzp.get('/state')).bills.filter((b) =
 
 test('money-4: an add-on removed before its first charge is taken off the provider and not charged, and its end stays', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['reel_management', 'setup_automation'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const res = await shop.api('POST', '/billing/items', item('reel_management'));
@@ -48,6 +49,7 @@ test('money-4: an add-on removed before its first charge is taken off the provid
 
 test('money-4: an add-on whose first queue answer was lost and that is then removed is never queued', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['reel_management', 'setup_automation'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   await w.rzp.post('/faults', { kind: 'partial', then: 'timeout', times: 1, match: { method: 'POST', path: '/v1/invoices' } });
@@ -67,6 +69,7 @@ test('money-4: an add-on whose first queue answer was lost and that is then remo
 
 test('money-10: nothing is bought on a plan whose first payment has not gone through', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['reel_management', 'setup_automation'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   assert.equal((await shop.change('t1')).status, 200);
   // A one-time setup is open to every plan, so only the unpaid subscription stands in the way.
@@ -79,6 +82,7 @@ test('money-10: nothing is bought on a plan whose first payment has not gone thr
 
 test('money-10: a business moving to Free buys nothing more, and what it bought but has not paid for ends with no charge', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['reel_management', 'setup_automation'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const bought = await shop.api('POST', '/billing/items', item('reel_management'));
@@ -99,6 +103,7 @@ test('money-10: a business moving to Free buys nothing more, and what it bought 
 // it shows the same predicate without needing two connections.
 test('r6-money: a paid add-on removed to the end of its period is removed once; removing it again is 404 and asks the provider nothing', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['reel_management', 'setup_automation'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const res = await shop.buy('reel_management');
@@ -119,6 +124,7 @@ test('r6-money: a paid add-on removed to the end of its period is removed once; 
 
 test('r6-money: a line whose end another removal set ahead of this caller’s clock is never queued, removed or ended again', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['reel_management', 'setup_automation'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const res = await shop.api('POST', '/billing/items', item('reel_management'));

@@ -8,6 +8,7 @@ import { openBilling } from '../../p7/billing/support.js';
 
 test('M5: a queued add-on is invoiced with the payment Razorpay charged it on, not with an earlier invoice paid late', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const planPaise = Number((await shop.payments())[0].amount_paise);
