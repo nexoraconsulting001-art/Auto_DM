@@ -76,7 +76,9 @@ const LOOSE = [['Desk makeover', '#31456A', '#DDE6F5'], ['Monsoon skincare', '#3
 
 /** A business with a full creator page: a photo, an about line, both buttons, a link block, two shelves, loose reels, a lead form. */
 async function creatorShop(t) {
-  const s = await shop(t, { plan: 't2', whatsapp: '+91 98111 22233' });
+  // The WhatsApp link (one of the two .creator-links) is behind the WhatsApp switch, off for every business since
+  // REVIEW-FIX-PIECE-C-2026-12-14 (src/contracts/api/switches.js): this page is about the full creator page, so it turns it on.
+  const s = await shop(t, { plan: 't2', whatsapp: '+91 98111 22233', overrides: { switches: { whatsapp: true } } });
   const must = async (method, pathname, body) => {
     const res = await s.api(method, pathname, body);
     expect(res.status, `${method} ${pathname}: ${JSON.stringify(res.body)}`).toBeLessThan(300);
