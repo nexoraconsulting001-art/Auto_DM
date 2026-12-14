@@ -1,4 +1,5 @@
 import { platformSiteUrlOf } from '../../config.js';
+import { switchedOn } from '../../contracts/api/switches.js';
 import { referralLink } from '../../contracts/billing.js';
 import { BUYER_ROUTES, DEFAULT_BLOCKS, isReservedPath } from '../../contracts/buyer-pages.js';
 import { whatsappDigits } from '../../contracts/catalog.js';
@@ -70,7 +71,8 @@ ${more ? html`<div class="more-tiles" data-more="${more.url}" data-grid="${id}">
       loadBuyerLayout(repos),
       repos.creatorPages.blocks(),
       repos.entitlements.can('badge.made_with'),
-      repos.entitlements.can('whatsapp_order'),
+      // The chat button needs the plan and the WhatsApp switch, as the landing page's Order on WhatsApp button does (pages/routes.js).
+      switchedOn('whatsapp', config.switches) && repos.entitlements.can('whatsapp_order'),
       repos.entitlements.can('product_page'),
       repos.entitlements.can('shop_page'),
     ]);

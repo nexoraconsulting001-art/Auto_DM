@@ -146,7 +146,7 @@ test('the badge follows PLATFORM_SITE_URL, and is words only when there is no si
 });
 
 test('the page is a profile: cover, photo or initials, name, about line, wide buttons, search, link blocks and tiles, in every preset', async (t) => {
-  const w = await world(t, { plan: 't2' });
+  const w = await world(t, { plan: 't2', overrides: { switches: { whatsapp: true } } });
   await w.repos.settings.update({ store_name: 'Zari & Co', support_whatsapp: '+91 98111 22233' });
   const reel = await addPage(w, { headline: 'Brass lamp' });
   const shelf = await addCategory(w, 'Home');
@@ -195,6 +195,20 @@ test('the page is a profile: cover, photo or initials, name, about line, wide bu
     assert.doesNotMatch(text, /bhava/i, `${preset}: a paid page names the seller only`);
   }
   assert.equal(shapes.size, PRESETS.length, `each preset draws the photo and tiles its own way: ${[...shapes].join(' ; ')}`);
+});
+
+// REVIEW-FIX-PIECE-C-2026-12-14: the creator page's WhatsApp chat button needs the plan and the WhatsApp switch, as the
+// landing page's Order on WhatsApp button does (pages/routes.js). The switch is off for every business.
+test('with the WhatsApp switch off the creator page shows no WhatsApp chat button, whatever the plan and the page say', async (t) => {
+  const w = await world(t, { plan: 't2' });
+  await w.repos.settings.update({ store_name: 'Zari & Co', support_whatsapp: '+91 98111 22233' });
+  await must(w, '/page-settings', 'PATCH', { whatsappOrder: true });
+  await must(w, '/creator-page', 'PATCH', { slug: 'zari', enabled: true, displayName: 'Zari', websiteUrl: 'https://zari.example/shop', showWhatsapp: true });
+  await must(w, '/page-blocks', 'PUT', { surface: 'creator', blocks: [{ block: 'hero' }, { block: 'shelves' }, { block: 'whatsapp' }] });
+  const res = await w.page('/zari', { headers: BROWSER });
+  assert.equal(res.status, 200);
+  assert.match(res.text, /Visit website<\/a>/, 'the rest of the profile is drawn');
+  assert.doesNotMatch(res.text, /wa\.me/, 'no WhatsApp link with the switch off');
 });
 
 test('a link block with a picture shows it beside the words, and the photo is the page’s first image', async (t) => {
