@@ -2,7 +2,7 @@
   "siteUrl": "TODO: the site's address, e.g. https://bhava.in. On the server it comes from SITE_URL in deploy/.env",
   "app": {
     "signupUrl": "TODO: Bhava app sign-up URL for the \"Start free\" buttons, set when the app goes live",
-    "ctaLabel": "Start free"
+    "ctaLabel": "Start free, no card needed"
   },
   "company": {
     "name": "Nexora Consulting",

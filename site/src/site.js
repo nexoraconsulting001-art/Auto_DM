@@ -163,10 +163,16 @@
   window.addEventListener('resize', settle, { passive: true });
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(settle);
 
-  // The thumb button steps aside when the real one is on screen.
+  // The thumb button steps aside while any of the page's own Start free buttons is on screen, so there is
+  // only ever one in view.
   var dock = document.getElementById('dock');
-  var start = document.getElementById('start');
-  if (dock && start && 'IntersectionObserver' in window) {
-    new IntersectionObserver(function (es) { dock.classList.toggle('away', es[0].isIntersecting); }, { threshold: 0.4 }).observe(start);
+  var mains = document.querySelectorAll('main .btn');
+  if (dock && mains.length && 'IntersectionObserver' in window) {
+    var showing = new Set();
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) { if (e.isIntersecting && e.target.offsetParent) showing.add(e.target); else showing.delete(e.target); });
+      dock.classList.toggle('away', showing.size > 0);
+    }, { threshold: 0.5 });
+    mains.forEach(function (b) { io.observe(b); });
   }
 })();
