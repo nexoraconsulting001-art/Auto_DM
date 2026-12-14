@@ -13,8 +13,9 @@ import { tenantId } from '../../tenancy.js';
  * The demo business is never counted (the insert checks tenant_is_demo), and neither is a test send.
  *
  * The allowance is read from data on every ask: the plan's dms.monthly (or the business's override), plus the units of
- * every DM pack running this month, plus what is left of the business's referral DMs (migration 1070,
- * referral_dm_reward_left: a reward's DMs in total, usable this month and the next, less what earlier months drew from it).
+ * every DM pack running this month, plus what is left of the business's referral DMs (migrations 1070 and 1090,
+ * referral_dm_reward_left: a reward's DMs in total, usable from the moment it is given, when the referred business has
+ * sent its first DMs, until the end of the next month, less what earlier months drew from it).
  * They count like a pack's units, never as a pack bought. What a month draws from a reward is written by the database when
  * the DMs are counted (referral_dm_reward_draws, from the plan and packs of that moment), never worked out later from
  * usage_months, whose plan figures follow the current plan. A plan change, a pack bought, a reward given or the month

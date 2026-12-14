@@ -235,13 +235,18 @@ export const SellerReferrals = z.object({
   rewardPaise: Paise,
   counts: z.object(Object.fromEntries(REFERRAL_STATES.map((state) => [state, Count]))),
   creditedPaise: Paise,
-  /** Free DMs when a referred business connects Instagram (billing_settings, migration 1070). */
-  dmReward: z.object({ on: z.boolean(), dms: Count, months: Count, monthlyCap: Count }),
-  /** How many referrals reached each stage (a rewarded one has also connected), and the free DMs earned so far. */
+  /**
+   * Free DMs when a referred business that connected Instagram has sent its first afterDms real DMs (billing_settings,
+   * migrations 1070 and 1090).
+   */
+  dmReward: z.object({ on: z.boolean(), dms: Count, months: Count, monthlyCap: Count, afterDms: Count }),
+  /** How many referrals reached each stage (a rewarded one has also connected and been active), and the free DMs earned so far. */
   stages: z.object(Object.fromEntries(REFERRAL_STAGES.map((stage) => [stage, Count]))),
   rewardedDms: Count,
   /** The latest 100, newest first: dates, the stage and the DMs only, nothing of the referred business. */
-  referrals: z.array(z.object({ stage: z.enum(REFERRAL_STAGES), signedUpAt: Timestamp, connectedAt: Timestamp.nullable(), rewardedAt: Timestamp.nullable(), dms: Count })),
+  referrals: z.array(z.object({
+    stage: z.enum(REFERRAL_STAGES), signedUpAt: Timestamp, connectedAt: Timestamp.nullable(), activeAt: Timestamp.nullable(), rewardedAt: Timestamp.nullable(), dms: Count,
+  })),
 });
 
 // ---- Sign-up ----

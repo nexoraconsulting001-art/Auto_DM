@@ -251,6 +251,7 @@ export const PlatformBillingSettings = z.object({
   statementDay: z.number().int(), graceDays: z.number().int(), afterGrace: z.enum(['suspend', 'move_to_free']), proration: z.enum(['none', 'daily']),
   yearlyMonths: z.number().int(), freeCanBuyPacks: z.boolean(), referralRewardPaise: Paise,
   referralDmRewardOn: z.boolean(), referralDmRewardDms: z.number().int(), referralDmRewardMonths: z.number().int(), referralDmRewardMonthlyCap: z.number().int(),
+  referralDmRewardAfterDms: z.number().int(),
 });
 export const BillingSettingsSave = z.object({
   legalName: text(200).optional(),
@@ -265,11 +266,13 @@ export const BillingSettingsSave = z.object({
   proration: z.enum(['none', 'daily']).optional(),
   freeCanBuyPacks: z.boolean().optional(),
   referralRewardPaise: PaiseInput.optional(),
-  // The free DMs a referral earns when the referred business connects Instagram (migration 1070).
+  // The free DMs a referral earns once the referred business, connected to Instagram, has sent its first DMs (migrations 1070, 1090).
   referralDmRewardOn: z.boolean().optional(),
   referralDmRewardDms: z.number().int().min(1).max(1_000_000).optional(),
   referralDmRewardMonths: z.number().int().min(1).max(12).optional(),
   referralDmRewardMonthlyCap: z.number().int().min(0).max(1000).optional(),
+  // How many real DMs the referred business sends before the referrer gets them (migration 1090).
+  referralDmRewardAfterDms: z.number().int().min(1).max(100_000).optional(),
   reason: Reason,
 });
 

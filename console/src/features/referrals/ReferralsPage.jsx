@@ -7,15 +7,16 @@ import { Screen } from '../catalog/shared/ui.jsx';
 import '../billing/billing.css';
 
 const STATE_WORDS = { pending: 'Waiting', credited: 'Credited', blocked: 'Not counted' };
-const STAGE_WORDS = { signed_up: 'Signed up', connected: 'Connected Instagram', rewarded: 'Rewarded' };
+const STAGE_WORDS = { signed_up: 'Signed up', connected: 'Connected Instagram', active: 'Active', rewarded: 'Rewarded' };
 const STAGES = Object.keys(STAGE_WORDS);
 /** A number as people in India write it: 10,000 and 1,00,000. */
 const count = (n) => Number(n ?? 0).toLocaleString('en-IN');
 const monthsText = (months) => (months === 1 ? 'this month' : months === 2 ? 'this month and the next' : `this month and the next ${months - 1}`);
 
 /** What one referral has reached, and when. Nothing of the referred business is ever sent to this page. */
-function stageText(referral) {
+function stageText(referral, afterDms) {
   if (referral.stage === 'rewarded') return `${count(referral.dms)} free DMs on ${formatDate(referral.rewardedAt)}`;
+  if (referral.stage === 'active') return `Sent their first ${afterDms ? `${count(afterDms)} ` : ''}DMs on ${formatDate(referral.activeAt)}`;
   if (referral.stage === 'connected') return `Connected on ${formatDate(referral.connectedAt)}`;
   return `Signed up on ${formatDate(referral.signedUpAt)}`;
 }
@@ -33,7 +34,7 @@ export default function ReferralsPage() {
           return (
             <>
               <Panel title="Your link">
-                {dmReward && <p data-testid="referral-dm-offer">Invite a seller. When they connect Instagram, you get {count(dmReward.dms)} free DMs.</p>}
+                {dmReward && <p data-testid="referral-dm-offer">Invite a seller. When they connect Instagram and send their first {count(dmReward.afterDms)} DMs, you get {count(dmReward.dms)} free DMs.</p>}
                 <p className="p7-code" data-testid="referral-link">{data.link}</p>
                 <div className="p7-row"><CopyButton text={data.link} label="Copy link" /><span className="p7-meta">Code {data.code}</span></div>
                 {dmReward && (
@@ -44,7 +45,7 @@ export default function ReferralsPage() {
               </Panel>
               <Panel title="How it is going">
                 <div className="p7-row">
-                  {STAGES.map((stage) => <Stat key={stage} value={stages[stage] ?? 0} label={STAGE_WORDS[stage]} />)}
+                  {STAGES.map((stage) => <Stat key={stage} value={stages[stage] ?? 0} label={stage === 'active' && data.dmReward?.afterDms ? `Active (${count(data.dmReward.afterDms)} DMs)` : STAGE_WORDS[stage]} />)}
                   <Stat value={count(data.rewardedDms)} label="Free DMs earned" />
                 </div>
                 <div className="p7-row">
@@ -55,7 +56,7 @@ export default function ReferralsPage() {
                   <ul className="p7-list" aria-label="Your referrals">
                     {list.map((referral, i) => (
                       <li key={`${referral.signedUpAt}-${i}`} className="p7-item" data-testid="referral-row">
-                        <span className="grow"><strong>{STAGE_WORDS[referral.stage] ?? referral.stage}</strong><span className="p7-meta">{stageText(referral)}</span></span>
+                        <span className="grow"><strong>{STAGE_WORDS[referral.stage] ?? referral.stage}</strong><span className="p7-meta">{stageText(referral, data.dmReward?.afterDms)}</span></span>
                       </li>
                     ))}
                   </ul>

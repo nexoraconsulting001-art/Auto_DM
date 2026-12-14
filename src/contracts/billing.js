@@ -150,8 +150,11 @@ export const ACCOUNT_TYPES = Object.freeze(['creator', 'seller']);
 export const SIGNUP_STEPS = Object.freeze(['opened', 'signed_in', 'account_type', 'instagram_connected', 'automation_drafted', 'automation_live', 'finished']);
 export const SIGNUP_TARGET_MS = 3 * 60_000;
 export const REFERRAL_STATES = Object.freeze(['pending', 'credited', 'blocked']);
-/** Where a referral is on the way to its free DMs (migration 1070): signed up through the link, connected Instagram, rewarded. */
-export const REFERRAL_STAGES = Object.freeze(['signed_up', 'connected', 'rewarded']);
+/**
+ * Where a referral is on the way to its free DMs (migrations 1070, 1090): signed up through the link, connected Instagram,
+ * active (sent its first billing_settings.referral_dm_reward_after_dms real DMs), rewarded.
+ */
+export const REFERRAL_STAGES = Object.freeze(['signed_up', 'connected', 'active', 'rewarded']);
 export const REFERRAL_BLOCKS = Object.freeze(['same_instagram', 'same_phone', 'same_payment_method']);
 /** The query parameter a referral link carries to the sign-up page. A referral link never goes inside a DM (4.10). */
 export const REFERRAL_PARAM = 'ref';
