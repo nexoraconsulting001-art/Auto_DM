@@ -2,7 +2,7 @@
 import { test, expect } from '@playwright/test';
 import { REEL_ID, seedReel } from '../../../test/helpers.js';
 import { bindTenant } from '../../../src/repos/index.js';
-import { PHONE, PNG, goToMore, open, placeOrder, startConsoleApp, status, watch } from './support.js';
+import { PHONE, PNG, goToMore, goToSettings, open, placeOrder, startConsoleApp, status, watch } from './support.js';
 
 test.use({ viewport: PHONE });
 
@@ -47,24 +47,30 @@ test('money on the dashboard is the orders\' paise, shown as rupees', async ({ p
   await expect(page.getByRole('button', { name: 'Paid', pressed: true })).toBeVisible();
 });
 
+// The menu's one Products is the catalog's full form (MENU-CLEANUP-2026-12-14); the Phase 0 addresses open it.
 test('a product is added with an uploaded photo, edited, found by search and deleted', async ({ page }) => {
   const problems = watch(page, app);
   await open(page, app, '/products/new');
+  await expect(page).toHaveURL(/\/admin\/catalog\/new$/);
   await expect(page.getByRole('heading', { name: 'Add product' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Add product' }).click();
+  await page.getByRole('button', { name: 'Add product', exact: true }).click();
   await expect(page.getByText('Name is required')).toBeVisible();
   await expect(page.getByText('Price is required')).toBeVisible();
 
   await page.getByLabel('Name', { exact: true }).fill('Cotton kurta');
-  await page.getByLabel('Price (₹)').fill('1,299.50');
-  await page.getByLabel('MRP (₹)').fill('1999');
-  await page.getByLabel('Choices').fill('S, M');
-  await page.getByLabel('Stock').fill('7');
+  await page.getByLabel('Price (₹)', { exact: true }).first().fill('1,299.50');
+  await page.getByLabel('MRP (₹)', { exact: true }).first().fill('1999');
+  await page.getByRole('button', { name: 'Add an option' }).click();
+  await page.getByLabel('Option 1', { exact: true }).fill('Size');
+  await page.getByLabel('Add to values of size').fill('S, M');
+  await page.getByLabel('Add to values of size').press('Enter');
+  await expect(page.getByRole('group', { name: 'Variants' }).getByRole('group')).toHaveCount(2);
+  await page.getByLabel('Stock count').fill('7');
   await page.getByLabel('Upload photos').setInputFiles({ name: 'kurta.png', mimeType: 'image/png', buffer: PNG });
   await expect(page.getByRole('img', { name: 'Photo 1' })).toBeVisible();
-  await page.getByRole('button', { name: 'Add product' }).click();
-  await expect(page).toHaveURL(/\/admin\/products\/\d+$/);
+  await page.getByRole('button', { name: 'Add product', exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/catalog\/\d+$/);
   await expect(page.getByRole('heading', { name: 'Cotton kurta' })).toBeVisible();
 
   const [saved] = await app.repos.products.list();
@@ -74,12 +80,13 @@ test('a product is added with an uploaded photo, edited, found by search and del
   expect(saved.option_values).toEqual(['S', 'M']);
   expect(saved.images[0]).toMatch(/^\/media\//);
 
-  await page.getByLabel('Price (₹)').fill('999');
+  await page.getByLabel('Price (₹)', { exact: true }).first().fill('999');
   await page.getByRole('button', { name: 'Save product' }).click();
   await expect(status(page, 'Saved.')).toBeVisible();
-  expect((await app.repos.products.get(saved.id)).price_paise).toBe(99900);
+  await expect.poll(async () => (await app.repos.products.get(saved.id)).price_paise).toBe(99900);
 
   await page.getByRole('link', { name: 'Products', exact: true }).first().click();
+  await expect(page).toHaveURL(/\/admin\/catalog$/);
   await page.getByLabel('Search products').fill('zzz');
   await expect(page.getByRole('heading', { name: 'No products match' })).toBeVisible();
   await page.getByLabel('Search products').fill('cotton');
@@ -90,7 +97,7 @@ test('a product is added with an uploaded photo, edited, found by search and del
   expect(await app.repos.products.get(saved.id)).not.toBeNull();
   await page.getByRole('button', { name: 'Delete product' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Delete product' }).click();
-  await expect(page).toHaveURL(/\/admin\/products$/);
+  await expect(page).toHaveURL(/\/admin\/catalog$/);
   await expect(page.getByRole('heading', { name: 'Your catalog is empty' })).toBeVisible();
   expect(await app.repos.products.get(saved.id)).toBeNull();
   expect(problems).toEqual([]);
@@ -139,10 +146,10 @@ test('categories are added with a picture, put in order, linked to a product and
 
   await page.goto(`${app.base}/admin/products/new`);
   await page.getByLabel('Name', { exact: true }).fill('Pan');
-  await page.getByLabel('Price (₹)').fill('99');
+  await page.getByLabel('Price (₹)', { exact: true }).first().fill('99');
   await page.getByRole('button', { name: 'Kitchen', exact: true }).click();
-  await page.getByRole('button', { name: 'Add product' }).click();
-  await expect(page).toHaveURL(/\/admin\/products\/\d+$/);
+  await page.getByRole('button', { name: 'Add product', exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/catalog\/\d+$/); // the Phase 0 address opens the catalog's form (MENU-CLEANUP-2026-12-14)
   // Kitchen was already pressed on the form, so the product's own page (headed with its name) must be the one showing.
   await expect(page.getByRole('heading', { name: 'Pan' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Kitchen', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -355,7 +362,7 @@ test('settings save, with delivery in paise and the UPI details on their own', a
 test('the brand kit changes the look, refuses unreadable colours, and only the workspace picks up the logo', async ({ page }) => {
   const problems = watch(page, app);
   await open(page, app);
-  await goToMore(page, 'Brand kit');
+  await goToSettings(page, 'Brand kit'); // Brand kit is a link on the Settings page (MENU-CLEANUP-2026-12-14)
   await expect(page.getByRole('heading', { name: 'Brand kit' })).toBeVisible();
   await expect(page.getByRole('radio', { name: /Utsav/ })).toHaveAttribute('aria-checked', 'true');
 
@@ -397,7 +404,14 @@ test('U-02: staff get only what they are allowed: the menu is empty and a direct
   await expect(page.getByRole('heading', { name: 'You don’t have access to this' })).toBeVisible();
   await page.goto(`${app.base}/admin/reels`);
   await expect(page.getByRole('heading', { name: 'You don’t have access to this' })).toBeVisible();
+  // Settings is the menu's one Settings item, for everyone signed in (MENU-CLEANUP-2026-12-14): staff see only the links they may
+  // open and never the store's settings, which are asked for only for owners and managers; the pages behind it still refuse them.
   await page.goto(`${app.base}/admin/settings`);
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
+  await expect(page.getByLabel('Settings pages').getByRole('link', { name: 'Brand kit' })).toHaveCount(0);
+  await expect(page.getByLabel('Store name')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Save settings' })).toHaveCount(0);
+  await page.goto(`${app.base}/admin/brand-kit`);
   await expect(page.getByRole('heading', { name: 'You don’t have access to this' })).toBeVisible();
 });
 
@@ -411,7 +425,7 @@ test('signing in from the store\'s own login page lands in the console, already 
   // A cookie session opened on the store page can still save: the console learns the CSRF token from the API.
   await page.goto(`${app.base}/admin/products/new`);
   await page.getByLabel('Name', { exact: true }).fill('From store login');
-  await page.getByLabel('Price (₹)').fill('5');
-  await page.getByRole('button', { name: 'Add product' }).click();
-  await expect(page).toHaveURL(/\/admin\/products\/\d+$/);
+  await page.getByLabel('Price (₹)', { exact: true }).first().fill('5');
+  await page.getByRole('button', { name: 'Add product', exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/catalog\/\d+$/); // the Phase 0 address opens the catalog's form (MENU-CLEANUP-2026-12-14)
 });

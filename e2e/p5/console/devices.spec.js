@@ -9,7 +9,9 @@ test.use({ viewport: PHONE, ...ownWorker('P5ConsoleDevices') });
 let world;
 test.beforeAll(async () => {
   test.setTimeout(120_000);
-  world = await openWorld();
+  // Devices is behind its switch (src/contracts/api/switches.js), off for every business since MENU-CLEANUP-2026-12-14: this
+  // world turns it on, as these tests are about the Devices page itself.
+  world = await openWorld({ overrides: { switches: { devices: true } } });
 });
 test.afterAll(async () => {
   await world?.close();

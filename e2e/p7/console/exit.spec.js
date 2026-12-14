@@ -23,7 +23,9 @@ let world;
 let port;
 test.beforeAll(async () => {
   test.setTimeout(240_000);
-  world = await openBillingWorld({ overrides: { passwordLogin: true, queuePollMs: 250, platformWhatsappPhoneId: '1000', platformWhatsappToken: 'sim-whatsapp-token', linkCheckFetch: async () => new Response(null, { status: 200 }) } });
+  // FAQ and AI replies is behind its switch (src/contracts/api/switches.js), off for every business since MENU-CLEANUP-2026-12-14:
+  // this world turns it on, as the journey hits its Free-plan limit there.
+  world = await openBillingWorld({ overrides: { switches: { aiReplies: true }, passwordLogin: true, queuePollMs: 250, platformWhatsappPhoneId: '1000', platformWhatsappToken: 'sim-whatsapp-token', linkCheckFetch: async () => new Response(null, { status: 200 }) } });
   port = new URL(world.base).port;
   await setSignup(world, 'public');
 });

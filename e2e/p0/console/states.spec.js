@@ -14,7 +14,8 @@ const SCREENS = [
   { name: 'dashboard orders', path: '', api: /\/api\/v1\/orders\?/, loading: 'Loading your orders', failed: 'We couldn’t load your orders', ready: 'No orders yet' },
   { name: 'dashboard reels', path: '', api: /\/api\/v1\/reels\?/, loading: 'Loading your reels', failed: 'We couldn’t load your reels', ready: 'No reel stores yet' },
   { name: 'dashboard comments', path: '', api: /\/api\/v1\/activity\?/, loading: 'Loading your comments', failed: 'We couldn’t load your comments', ready: 'No comments yet' },
-  { name: 'products', path: '/products', api: /\/api\/v1\/products\?/, loading: 'Loading your products', failed: 'We couldn’t load your products', ready: 'Your catalog is empty' },
+  // The menu's one Products is the catalog (MENU-CLEANUP-2026-12-14): /products opens it, and it says "catalog".
+  { name: 'products', path: '/products', api: /\/api\/v1\/products\?/, loading: 'Loading your catalog', failed: 'We couldn’t load your catalog', ready: 'Your catalog is empty' },
   { name: 'categories', path: '/categories', api: /\/api\/v1\/categories\?/, loading: 'Loading your categories', failed: 'We couldn’t load your categories', ready: 'No categories yet' },
   { name: 'reels', path: '/reels', api: /\/api\/v1\/reels\?/, loading: 'Loading your reels', failed: 'We couldn’t load your reels', ready: 'No posts found' },
   { name: 'orders', path: '/orders', api: /\/api\/v1\/orders(\?|$)/, loading: 'Loading your orders', failed: 'We couldn’t load your orders', ready: 'No orders yet' },
@@ -92,9 +93,9 @@ test('a new product\'s form works even if the categories can\'t load', async ({ 
   await open(page, app, '/products/new');
   await expect(page.getByRole('heading', { name: 'We couldn’t load your categories' })).toBeVisible({ timeout: 15_000 });
   await page.getByLabel('Name', { exact: true }).fill('No categories needed');
-  await page.getByLabel('Price (₹)').fill('10');
-  await page.getByRole('button', { name: 'Add product' }).click();
-  await expect(page).toHaveURL(/\/admin\/products\/\d+$/);
+  await page.getByLabel('Price (₹)', { exact: true }).first().fill('10');
+  await page.getByRole('button', { name: 'Add product', exact: true }).click();
+  await expect(page).toHaveURL(/\/admin\/catalog\/\d+$/); // the Phase 0 address opens the catalog's form (MENU-CLEANUP-2026-12-14)
 });
 
 test('Instagram being down leaves reels already set up on screen', async ({ page }) => {

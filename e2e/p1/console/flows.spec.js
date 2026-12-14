@@ -364,6 +364,9 @@ test('A-39: after 23h55m the composer gives way, and a message is shown as text'
 
 test('connect: not connected starts Meta\'s login and comes back to this screen', async ({ page }) => {
   await setUp({ igConnected: false });
+  // Bhava's Instagram beta step (signup_settings.instagram_beta, on by default) comes before this while Meta reviews the app;
+  // with it off, as after the review, Connect Instagram goes straight to Meta's login (test/final/signup/beta-step.test.js).
+  await shop.sql('UPDATE signup_settings SET instagram_beta = false');
   await signIn(page, '/connect');
   await expect(page.getByRole('heading', { name: 'No account connected' })).toBeVisible();
   await expect(page.getByText('We never ask for your Instagram password.')).toBeVisible();
@@ -427,7 +430,11 @@ test('every Phase 1 screen is in the menu', async ({ page }) => {
   await setUp();
   await signIn(page, '');
   await page.getByRole('button', { name: 'More' }).click();
-  for (const name of ['DM automations', 'Inbox', 'Compliance', 'Instagram']) await expect(page.getByRole('dialog').getByRole('link', { name, exact: true })).toBeVisible();
+  for (const name of ['DM automations', 'Inbox']) await expect(page.getByRole('dialog').getByRole('link', { name, exact: true })).toBeVisible();
+  await expectHealthy(page);
+  // Compliance and the Instagram connection are links on the menu's one Settings page (MENU-CLEANUP-2026-12-14).
+  await page.getByRole('dialog').getByRole('link', { name: 'Settings', exact: true }).click();
+  for (const name of ['Compliance', 'Instagram connection']) await expect(page.getByLabel('Settings pages').getByRole('link', { name, exact: true })).toBeVisible();
   await expectHealthy(page);
 });
 

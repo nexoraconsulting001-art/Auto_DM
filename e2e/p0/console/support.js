@@ -10,7 +10,16 @@ export const PHONE = { width: 360, height: 740 };
 // A real 1x1 PNG, so the upload goes through the same checks as a photo.
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
-export const startConsoleApp = (options = {}) => startApp({ overrides: { adminUi: 'console' }, modules: withConsoleApi(), ...options });
+/**
+ * The Phase 0 console app. Its business is a store, so it is on the Store plan (t3) unless `plan` says otherwise: the menu and the
+ * pages follow the plan (MENU-CLEANUP-2026-12-14), and Orders, Customers and the rest of the store are Store's. A new business
+ * starts on Free.
+ */
+export async function startConsoleApp({ plan = 't3', ...options } = {}) {
+  const app = await startApp({ overrides: { adminUi: 'console' }, modules: withConsoleApi(), ...options });
+  await app.db.platform.query('UPDATE tenants SET plan = $2 WHERE id = $1', [app.tenant.id, plan]);
+  return app;
+}
 
 /** An Instagram account with no posts on it. */
 export const noPostsIg = () => ({ ...fakeIg(), listMedia: async () => ({ data: [] }) });
@@ -52,7 +61,13 @@ export async function goToMore(page, name) {
   await page.getByRole('link', { name, exact: true }).click(); // exact: the dashboard can also offer "Open settings"
 }
 
-export const placeOrder = (app, { productId, name = 'Asha K', phone = '9876543210', qty = 1 }) => app.repos.orders.create({
+/** Opens a page the Settings page links to (Brand kit, Team and the rest), from the menu's one Settings (MENU-CLEANUP-2026-12-14). */
+export async function goToSettings(page, name) {
+  await goToMore(page, 'Settings');
+  await page.getByLabel('Settings pages').getByRole('link', { name, exact: true }).click();
+}
+
+export const placeOrder =(app, { productId, name = 'Asha K', phone = '9876543210', qty = 1 }) => app.repos.orders.create({
   items: [{ productId, qty }],
   customer: { name, phone, address: '12 MG Road', city: 'Pune', state: 'MH', pincode: '411001' },
 }, { shipping_fee_paise: '4900', free_shipping_above_paise: '99900', store_name: 'Test store' });

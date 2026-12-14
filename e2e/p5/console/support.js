@@ -85,9 +85,13 @@ export async function openWorld({ passwordLogin = false, overrides = {} } = {}) 
       return { phone, userId, name };
     },
 
-    /** A business with its owner: { tenant, owner }. */
-    async shop({ name, ownerName = 'Asha Rao' } = {}) {
+    /**
+     * A business with its owner: { tenant, owner }. A new business is on Free; `plan` puts it on another (the menu and the pages
+     * follow the plan since MENU-CLEANUP-2026-12-14: Orders is Store's, t3).
+     */
+    async shop({ name, ownerName = 'Asha Rao', plan } = {}) {
       const tenant = await world.business(name);
+      if (plan) await app.db.platform.query('UPDATE tenants SET plan = $2 WHERE id = $1', [tenant.id, plan]);
       return { tenant, owner: await world.person(tenant, { role: 'owner', name: ownerName }) };
     },
 

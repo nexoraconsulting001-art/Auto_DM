@@ -62,6 +62,10 @@ const page = (items) => ({ items, nextCursor: null });
 /** The default answers. A test passes `overrides` ({ 'GET /billing': (call) => ... }) to change one. */
 export const defaults = (state) => ({
   'GET /billing': () => state.plan,
+  // What the business has, with the switches (src/contracts/api/switches.js) as a server that has FAQ and AI replies, WhatsApp
+  // and Done by Bhava team switched on answers them: those parts are off for every business since MENU-CLEANUP-2026-12-14, and
+  // these tests are about them. No features are listed: the screens here need none, and each refusal is the server's.
+  'GET /billing/features': () => ({ plan: state.plan.plan, features: {}, switches: { whatsapp: true, aiReplies: true, myApp: false, devices: false, doneByBhavaTeam: true } }),
   'GET /billing/catalog': () => CATALOG,
   'GET /billing/usage': () => USAGE,
   'GET /billing/invoices': () => page([INVOICE]),

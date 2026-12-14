@@ -12,7 +12,9 @@ const LAST_OWNER = 'A business needs at least one owner. Make someone else an ow
 let world;
 test.beforeAll(async () => {
   test.setTimeout(120_000);
-  world = await openWorld();
+  // Devices is behind its switch (src/contracts/api/switches.js), off for every business since MENU-CLEANUP-2026-12-14; this
+  // world turns it on, so P-12 still sees every seller's own pages (devices, notifications, account) as they are when it is back.
+  world = await openWorld({ overrides: { switches: { devices: true } } });
 });
 test.afterAll(async () => {
   await world?.close();
@@ -138,7 +140,7 @@ test('an owner changes what a staff member can do, and the screen says it in wor
 
 test('F-47: someone removed on the Team screen is signed out of their open console within 60 s, without a reload there', async ({ page, browser }) => {
   test.setTimeout(120_000);
-  const { tenant, owner } = await world.shop();
+  const { tenant, owner } = await world.shop({ plan: 't3' }); // Orders is the Store plan's (MENU-CLEANUP-2026-12-14)
   const staff = await world.person(tenant, { role: 'staff', permissions: ['orders'], name: 'Ravi Kumar' });
 
   const theirs = await browser.newContext({ viewport: PHONE });
@@ -175,6 +177,10 @@ test('P-12: staff are not shown Team, the page refuses them, and so does its API
   const { tenant } = await world.shop();
   const staff = await world.person(tenant, { role: 'staff', permissions: ['orders'], name: 'Ravi Kumar' });
   await signInWithCode(page, world, staff.phone, { url: world.signInUrl('/admin') });
+  await expect(page.locator('a[href="/admin/settings/team"]')).toHaveCount(0);
+  // The menu's one Settings is for everyone; its page links to the settings pages (MENU-CLEANUP-2026-12-14).
+  await page.goto(world.signInUrl('/admin/settings'));
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
   await expect(page.locator('a[href="/admin/settings/team"]')).toHaveCount(0);
   // What every seller has: their own devices, notifications and account.
   await expect(page.locator('a[href="/admin/settings/devices"]').first()).toBeAttached();

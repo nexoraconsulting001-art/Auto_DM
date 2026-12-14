@@ -14,7 +14,9 @@ let world;
 let owner;
 test.beforeAll(async () => {
   test.setTimeout(120_000);
-  world = await openWorld();
+  // My app is behind its switch (src/contracts/api/switches.js), off for every business since MENU-CLEANUP-2026-12-14: this world
+  // turns it on, as these tests are about My app itself. The console reads the switches from billing.features.
+  world = await openWorld({ overrides: { switches: { myApp: true } } });
   ({ owner } = await world.shop());
 });
 test.afterAll(async () => {

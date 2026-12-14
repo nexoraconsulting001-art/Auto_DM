@@ -19,9 +19,10 @@ test.afterAll(() => app.close());
 
 const SCREENS = () => [
   ['/', 'Hello, Store'],
-  ['/products', 'Products'],
-  ['/products/new', 'Add product'],
-  [`/products/${ids.product}`, /A product with a very long name/],
+  // The menu's one Products is the catalog's (MENU-CLEANUP-2026-12-14); the Phase 0 /products addresses open these.
+  ['/catalog', 'Products'],
+  ['/catalog/new', 'Add product'],
+  [`/catalog/${ids.product}`, /A product with a very long name/],
   ['/categories', 'Categories'],
   ['/categories/new', 'Add category'],
   [`/categories/${ids.category}`, /A category with a really long name/],
@@ -62,12 +63,21 @@ test.describe('at 360 px', () => {
     const tabs = page.locator('.tabbar');
     for (const name of ['Home', 'Orders', 'Products', 'Reels']) await expect(tabs.getByRole('link', { name })).toBeVisible();
     await page.getByRole('button', { name: 'More' }).click();
-    for (const name of ['Categories', 'Customers', 'DM activity', 'Settings', 'Brand kit']) await expect(page.getByRole('dialog').getByRole('link', { name })).toBeVisible();
+    for (const name of ['Customers', 'DM activity', 'Settings']) await expect(page.getByRole('dialog').getByRole('link', { name })).toBeVisible();
     expect(await seriousFindings(page)).toEqual([]);
     await page.getByRole('dialog').getByRole('link', { name: 'Customers' }).click();
     await expect(page).toHaveURL(/\/admin\/customers$/);
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(tabs).toBeVisible();
+    // Categories is a tab of Products, and Brand kit a link on the Settings page (MENU-CLEANUP-2026-12-14).
+    await tabs.getByRole('link', { name: 'Products' }).click();
+    await page.getByRole('link', { name: 'Categories', exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/categories$/);
+    await page.getByRole('button', { name: 'More' }).click();
+    await page.getByRole('dialog').getByRole('link', { name: 'Settings' }).click();
+    await page.getByLabel('Settings pages').getByRole('link', { name: 'Brand kit', exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/brand-kit$/);
+    await expect(page.getByRole('heading', { name: 'Brand kit', level: 1 })).toBeVisible();
   });
 
   test('F-75: Bhava\'s name and logo are on the console, and the seller\'s shows only as the workspace', async ({ page }) => {
@@ -104,7 +114,7 @@ test('on a wide screen the same screens use the room', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await open(page, app);
   await expect(page.locator('.sidenav')).toBeVisible();
-  for (const [path, heading] of SCREENS().filter(([path]) => ['/', '/products', `/orders/${ids.order}`, '/brand-kit'].includes(path))) {
+  for (const [path, heading] of SCREENS().filter(([path]) => ['/', '/catalog', `/orders/${ids.order}`, '/brand-kit'].includes(path))) {
     await page.goto(`${app.base}/admin${path === '/' ? '' : path}`);
     await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
     await expect(page.locator('.spinner')).toHaveCount(0);

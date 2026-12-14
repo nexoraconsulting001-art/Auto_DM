@@ -18,7 +18,9 @@ let world;
 let owner;
 test.beforeAll(async () => {
   test.setTimeout(120_000);
-  world = await openWorld();
+  // Devices is behind its switch (src/contracts/api/switches.js), off for every business since MENU-CLEANUP-2026-12-14: this
+  // world turns it on, as some of these screens are the Devices page's.
+  world = await openWorld({ overrides: { switches: { devices: true } } });
   ({ owner } = await world.shop());
 });
 test.afterAll(async () => {

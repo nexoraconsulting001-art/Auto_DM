@@ -57,9 +57,12 @@ function closer() {
   return { after: (fn) => closing.push(fn), close: async () => { for (const fn of closing.reverse()) await fn(); } };
 }
 
-/** A shop with a 20-product landing page, a cover picture, the WhatsApp button on and a logo. */
+/**
+ * A shop with a 20-product landing page, a cover picture, the WhatsApp button on and a logo. The button is behind the WhatsApp
+ * switch (src/contracts/api/switches.js), off for every business since MENU-CLEANUP-2026-12-14, so this app turns it on.
+ */
 async function bigPage(t) {
-  const s = await shop(t, { whatsapp: '+91 98111 22233' });
+  const s = await shop(t, { whatsapp: '+91 98111 22233', overrides: { switches: { whatsapp: true } } });
   const ids = [];
   for (let i = 0; i < 20; i++) {
     const image = await s.api.upload(productPhoto(i));

@@ -1,7 +1,7 @@
 // What a seller does on the Phase 3 screens, in a real browser on a 360px phone, against the real API and worker with the Meta, website
 // and Shopify simulators behind them. Nothing here leaves this machine.
 import { test, expect } from '@playwright/test';
-import { addP3Shop, creatorPage, csvText, jsonLdPage, leadFormOn, openP3World, setTier, submitLead } from '../../../test/p3/spec-p3/kit.js';
+import { addP3Shop, creatorPage, csvText, jsonLdPage, leadFormOn, openP3World, setFeature, setTier, submitLead } from '../../../test/p3/spec-p3/kit.js';
 import { PHONE, expectHealthy, open, ownWorker, panel, settled, toast, watch } from './support.js';
 
 test.use({ viewport: PHONE, ...ownWorker('P3ConsoleFlows') });
@@ -224,14 +224,19 @@ test('8.10, K-30, K-32: a landing page is made for a reel with products in the p
   await expectHealthy(page);
 });
 
-test('K-41: on tier 1 a page shows one product, and the form says so as a plan matter', async ({ page }) => {
-  const one = await shop.product({ name: 'Only product' });
-  const two = await shop.product({ name: 'Second product' });
-  const made = await shop.page({ productIds: [one.id], caption: 'Tier one reel', headline: 'Tier one page' });
+// Tier 1 shows 5 products on a page since the limits of 2026-12-14 (migration 1053; it was 1). Landing pages are Catalog and up
+// in the console's menu and page guard (MENU-CLEANUP-2026-12-14), so this tier 1 business has them as its own feature, as an
+// override or add-on gives them, and keeps tier 1's number of products.
+test('K-41: on tier 1 a page shows five products, and the form says so as a plan matter', async ({ page }) => {
+  const five = [];
+  for (let i = 1; i <= 5; i += 1) five.push(await shop.product({ name: `Tier one product ${i}` }));
+  const two = await shop.product({ name: 'Sixth product' });
+  const made = await shop.page({ productIds: five.map((product) => product.id), caption: 'Tier one reel', headline: 'Tier one page' });
   await setTier(world, shop, 't1');
+  await setFeature(shop, 'landing_pages', true);
   try {
     await open(page, world, shop.owner, `/pages/${made.id}`);
-    await expect(page.getByText('Your plan shows 1 product on a page. A higher plan shows up to 20.')).toBeVisible();
+    await expect(page.getByText('Your plan shows 5 products on a page. A higher plan shows up to 20.')).toBeVisible();
     await page.getByRole('button', { name: 'Add from catalog' }).click();
     const sheet = page.getByRole('dialog', { name: 'Add from catalog' });
     await expect(sheet.getByText('This page is full. Remove a product to add another.')).toBeVisible();
@@ -240,6 +245,7 @@ test('K-41: on tier 1 a page shows one product, and the form says so as a plan m
     await settled(page);
     await expectHealthy(page);
   } finally {
+    await shop.sql('DELETE FROM tenant_features WHERE tenant_id = $1 AND feature = $2', [shop.tenantId, 'landing_pages']);
     await setTier(world, shop, 't3');
   }
 });

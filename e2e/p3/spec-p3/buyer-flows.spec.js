@@ -12,7 +12,9 @@ let world;
 let shop;
 
 test.beforeEach(async () => {
-  world = await openP3World({ defaultTenant: SLUG });
+  // The Order on WhatsApp button (K-35) is behind the WhatsApp switch (src/contracts/api/switches.js), off for every business
+  // since MENU-CLEANUP-2026-12-14, so this world turns it on, as test/p3/spec-p3/share.test.js does.
+  world = await openP3World({ defaultTenant: SLUG, overrides: { switches: { whatsapp: true } } });
   shop = await addP3Shop(world, { slug: SLUG, name: 'Leafy Corner' });
 });
 test.afterEach(async () => {

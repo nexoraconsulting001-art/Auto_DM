@@ -17,7 +17,9 @@ test.describe('with PASSWORD_LOGIN off, as in production', () => {
   let world;
   test.beforeAll(async () => {
     test.setTimeout(120_000);
-    world = await openWorld();
+    // Devices is behind its switch (src/contracts/api/switches.js), off for every business since MENU-CLEANUP-2026-12-14: this
+    // world turns it on, so F-117's deep link still lands on it and finds this browser listed.
+    world = await openWorld({ overrides: { switches: { devices: true } } });
   });
   test.afterAll(async () => {
     await world?.close();

@@ -20,7 +20,7 @@ const SCREENS = [
   { name: 'imports', path: '/imports', api: /\/api\/v1\/imports(\?|$)/, loading: 'Loading your imports', failed: 'We couldn’t load your imports', ready: 'No imports yet' },
   { name: 'landing pages', path: '/pages', api: /\/api\/v1\/pages(\?|$)/, loading: 'Loading your pages', failed: 'We couldn’t load your pages', ready: 'No landing pages yet' },
   { name: 'posts to make a page for', path: '/pages/new', api: /\/api\/v1\/page-media/, loading: 'Loading your posts', failed: 'We couldn’t load your posts', ready: 'No posts found' },
-  { name: 'page settings', path: '/pages/settings', api: /\/api\/v1\/page-settings$/, loading: 'Loading your page settings', failed: 'We couldn’t load your page settings', ready: 'Order on WhatsApp' },
+  { name: 'page settings', path: '/pages/settings', api: /\/api\/v1\/page-settings$/, loading: 'Loading your page settings', failed: 'We couldn’t load your page settings', ready: 'On every landing page' }, // the WhatsApp panel is off with its switch (MENU-CLEANUP-2026-12-14)
   { name: 'page layout', path: '/pages/layout', api: /\/api\/v1\/page-blocks/, loading: 'Loading this layout', failed: 'We couldn’t load this layout', ready: 'This is the standard layout' },
   { name: 'shop look', path: '/look', api: /\/api\/v1\/theme$/, loading: 'Loading your look', failed: 'We couldn’t load your look', ready: 'Pick a look made for what you sell' },
   { name: 'the looks', path: '/look', api: /\/api\/v1\/theme\/presets$/, loading: 'Loading the looks', failed: 'We couldn’t load the looks', ready: 'How shoppers see it' },
