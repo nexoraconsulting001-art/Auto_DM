@@ -120,6 +120,8 @@ export function itemView(item) {
 export function linkResultView(result) {
   if (result.status === 'draft') return { tone: 'good', title: 'We read this product', text: result.message || 'Check the details, then save it to your catalog.', review: true };
   if (result.status === 'existing') return { tone: 'info', title: 'This product is already in your catalog', text: result.message, productId: result.productId };
+  // A marketplace that turns apps away: not an error, just the owner's own form with the link kept as the Buy button.
+  if (result.status === 'manual') return { tone: 'info', title: 'Add this product yourself', text: result.message, manual: true };
   if (result.status === 'refused') return { tone: 'warn', title: 'We couldn’t be sure this is a product', text: result.message, review: Boolean(result.itemId && result.draft), manual: true };
   return { tone: 'bad', title: 'We couldn’t read that page', text: result.message || 'Add the product yourself instead.', manual: true };
 }

@@ -361,10 +361,18 @@ export function createImports(ctx) {
 
     // ---- the seller API ----
 
-    /** One pasted link (8.3): read now, answer with a draft to check and save. Nothing is saved as a product here. */
+    /**
+     * One pasted link (8.3): read now, answer with a draft to check and save. Nothing is saved as a product here. A marketplace
+     * that doesn't let apps read its pages answers 'manual': a draft holding only the link, for the owner's own form, and no
+     * import item, since there is nothing read to keep.
+     */
     async link({ url }, user) {
       await mustBeInPlan();
       const result = await judge(url, await newState());
+      if (result.status === 'failed' && result.reason === 'marketplace') {
+        const draft = toApiDraft({ name: '', externalUrl: canonicalProductUrl(url) ?? url, pricePaise: null, mrpPaise: null, source: 'manual' });
+        return { status: 'manual', itemId: null, productId: null, readFrom: '', reason: result.reason, message: IMPORT_REASONS[result.reason], draft };
+      }
       const answer = { status: result.status, itemId: null, productId: result.productId, readFrom: result.readFrom, reason: result.reason, message: IMPORT_REASONS[result.reason] ?? '', draft: toApiDraft(result.draft) };
       if (result.status === 'failed' && result.reason === 'adapter_error') {
         // 8.4: an adapter failure is kept against the business and the address, not only logged; the owner's answer has no item to save.

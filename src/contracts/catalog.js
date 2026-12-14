@@ -76,6 +76,7 @@ export const IMPORT_REASONS = Object.freeze({
   negative_price: 'The price can’t be negative.',
   mrp_below_price: 'MRP can’t be lower than the price',
   duplicate: 'This product is already in your catalog.',
+  marketplace: "This site doesn't let other apps read its pages. Add the product's name, price and photos yourself. We'll keep this link as the Buy button.",
   too_many_rows: `Upload up to ${CATALOG_LIMITS.csvRows} rows at a time.`,
   file_too_large: 'Upload a file of 2 MB or less.',
   not_utf8: 'Save the file as UTF-8 and upload it again.',
@@ -189,6 +190,23 @@ export function canonicalProductUrl(input) {
   let href = url.href;
   if (url.pathname !== '/' && href.endsWith('/') && !url.search) href = href.slice(0, -1);
   return href.length <= 2000 ? href : null;
+}
+
+/**
+ * Marketplaces that turn away apps reading their product pages (a captcha, a robot check, a 403): Amazon on any of its domains
+ * and its short links, Flipkart, Meesho, Myntra and AJIO, with their subdomains. A link to one is never read around that
+ * refusal; the owner adds the details and the link is kept as the Buy button.
+ */
+const MARKETPLACE_HOST = /(?:^|\.)(?:amazon\.(?:[a-z]{2,3}|co\.[a-z]{2}|com\.[a-z]{2})|amzn\.(?:to|in|eu|asia)|a\.co|flipkart\.com|fkrt\.it|meesho\.com|myntra\.com|ajio\.com)$/;
+
+/** True when the address is on a marketplace that doesn't let apps read its pages (see MARKETPLACE_HOST). */
+export function isMarketplaceUrl(input) {
+  try {
+    const url = new URL(String(input ?? '').trim());
+    return ['http:', 'https:'].includes(url.protocol) && MARKETPLACE_HOST.test(url.hostname.toLowerCase().replace(/\.$/, ''));
+  } catch {
+    return false;
+  }
 }
 
 /** True when the address is a site's root rather than a product (8.7: refused). */

@@ -1,4 +1,4 @@
-import { canonicalProductUrl } from '../../contracts/catalog.js';
+import { canonicalProductUrl, isMarketplaceUrl } from '../../contracts/catalog.js';
 import { log } from '../../platform/log.js';
 import { SafeFetchError } from '../../platform/safe-fetch.js';
 import { currentTenant } from '../../tenancy.js';
@@ -13,6 +13,9 @@ import { availabilityFromJs, fromShopify, productJsUrl, productJsonUrl, shopifyH
  *
  * read() answers { ok: true, readFrom, draft, source, sourceRef, finalUrl, mrpKnown, page, home } or { ok: false, reason, status },
  * reason being a code from IMPORT_REASONS. It never throws for what a website did.
+ *
+ * A marketplace (isMarketplaceUrl) that turns the read away, with an error, a captcha or robot check, or a page with no product
+ * on it, answers reason 'marketplace': the page is asked for once, as any other, and its bot protection is never worked around.
  */
 
 const hostOf = (url) => new URL(url).hostname.toLowerCase().replace(/^www\./, '');
@@ -25,6 +28,12 @@ const forLog = (url) => {
     return '';
   }
 };
+
+/** Words a captcha or robot-check page carries in place of a product. Only looked for on a marketplace's page. */
+const BOT_WALL = /captcha|robot check|not a robot|are you a (?:human|robot)|automated access|unusual traffic|access denied/i;
+const marketplaceRefused = { ok: false, reason: 'marketplace', status: null, gone: false, retryable: false };
+/** Fetch failures that say nothing about the site: an address that isn't public, and our own pause between asks of one host. */
+const OURS = new Set(['blocked', 'host_busy']);
 
 const failure = (err) => ({ ok: false, reason: err.code, status: err.status ?? null, gone: err.gone === true, retryable: err.retryable === true });
 
@@ -81,6 +90,7 @@ export function createReader({ fetcher, adapters }) {
       const adapter = adapters.find(url, enabledAdapters);
       if (adapter) return viaAdapter(adapter, url);
 
+      const marketplace = isMarketplaceUrl(url);
       const origin = new URL(url).origin;
       const handle = shopify ? shopifyHandle(url) : null;
       if (handle) {
@@ -100,9 +110,12 @@ export function createReader({ fetcher, adapters }) {
         res = await fetcher.page(url);
       } catch (err) {
         if (!(err instanceof SafeFetchError)) throw err;
+        if (marketplace && !OURS.has(err.code)) return { ...marketplaceRefused, status: err.status ?? null };
         return failure(err);
       }
       const page = readPage(res.html, res.url);
+      // A product in the page's JSON-LD is read as from any site; a captcha script elsewhere on that page doesn't matter.
+      if (marketplace && (!page.draft || page.readFrom === 'title' || (page.readFrom !== 'json_ld' && BOT_WALL.test(res.html)))) return marketplaceRefused;
       const finalUrl = canonicalProductUrl(res.url) ?? url;
       const draft = page.draft && { ...page.draft, externalUrl: finalUrl };
       let home = null;

@@ -38,9 +38,11 @@ const Reason = z.enum(IMPORT_REASON_CODES);
 /**
  * draft: read and passed the gate, waiting for the owner to check and save. existing: the business already has this address
  * (K-11), productId says which. refused: the gate said no; the draft prefills the manual form. failed: nothing could be read.
+ * manual: a marketplace that doesn't let apps read its pages (reason 'marketplace'); the draft holds only the pasted link, kept
+ * as the Buy button, to prefill the manual form. No item is kept and nothing is saved.
  */
 export const LinkImportResult = z.object({
-  status: z.enum(['draft', 'existing', 'refused', 'failed']),
+  status: z.enum(['draft', 'existing', 'refused', 'failed', 'manual']),
   itemId: Id.nullable(),
   productId: Id.nullable(),
   readFrom: z.enum(['', ...IMPORT_READ_FROM]),
