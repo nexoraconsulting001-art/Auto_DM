@@ -69,7 +69,7 @@ export default function CatalogPage() {
 
   return (
     <>
-      <PageHeader title="Catalog" actions={actions} />
+      <PageHeader title="Products" actions={actions} />
       <AreaTabs label="Catalog pages" tabs={CATALOG_TABS} current="/catalog" />
       {status !== 'attention' && <AttentionNotice onShow={() => setFilter('status', 'attention')} />}
       <div className="filters">

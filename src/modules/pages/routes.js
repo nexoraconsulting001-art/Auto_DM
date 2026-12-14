@@ -1,3 +1,4 @@
+import { switchedOn } from '../../contracts/api/switches.js';
 import { BUYER_ROUTES, PREVIEW_CRAWLERS } from '../../contracts/buyer-pages.js';
 import { reportError } from '../../platform/log.js';
 import { gzipOnEnd, loadBuyerLayout, notFoundPage, sendBuyerPage } from '../../views/buyer/index.js';
@@ -73,7 +74,8 @@ export function mountBuyerRoutes(app, ctx) {
     const [pageSettings, blocks, whatsappAllowed, utmEnabled, sellsHere] = await Promise.all([
       repos.pageSettings.get(),
       repos.pageBlocks.layout('landing'),
-      repos.entitlements.can('whatsapp_order'),
+      // The Order on WhatsApp button needs the plan and the WhatsApp switch, off for every business (contracts/api/switches.js).
+      switchedOn('whatsapp', config.switches) && repos.entitlements.can('whatsapp_order'),
       repos.landingPages.utmEnabled(),
       repos.entitlements.can('store.checkout'),
     ]);

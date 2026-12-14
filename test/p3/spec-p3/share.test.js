@@ -7,7 +7,9 @@ import {
   tagsOf, textOf, unique, useP3World,
 } from './kit.js';
 
-const world = useP3World();
+// The Order on WhatsApp button is behind the WhatsApp switch (src/contracts/api/switches.js), off for every business since
+// MENU-CLEANUP-2026-12-14. This file proves how the button behaves, so its app runs with the switch on.
+const world = useP3World({ overrides: { switches: { whatsapp: true } } });
 
 const NUMBER = '+91 98111 22233';
 const waLinks = (html) => linksOf(html).filter((a) => /^https?:\/\/(wa\.me|api\.whatsapp\.com|web\.whatsapp\.com)\b/i.test(a.href) || /^whatsapp:/i.test(a.href));

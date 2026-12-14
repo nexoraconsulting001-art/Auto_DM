@@ -10,7 +10,7 @@ function Catalog({ catalog, picked, onAdd }) {
   const [text, setText] = useState('');
   if (catalog.isPending) return <Spinner label="Loading your catalog" />;
   if (catalog.isError) return <ErrorState title="We couldn’t load your catalog" error={catalog.error} onRetry={() => catalog.refetch()} />;
-  if (!catalog.data.length) return <p className="muted">Your catalog is empty. <Link to="/products/new">Add a product</Link> first.</p>;
+  if (!catalog.data.length) return <p className="muted">Your catalog is empty. <Link to="/catalog/new">Add a product</Link> first.</p>;
   const needle = text.trim().toLowerCase();
   const matches = catalog.data.filter((product) => product.name.toLowerCase().includes(needle));
   const full = picked.length >= MAX_REEL_PRODUCTS;

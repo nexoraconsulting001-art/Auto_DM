@@ -55,9 +55,12 @@ test('each area asks for the analytics permission, as the API routes behind it d
   }
 });
 
-test('the menu has one entry per area, in the Insights part of the menu', () => {
-  const labels = FEATURES.map((feature) => /nav: \{ to: '([^']+)', label: '([^']+)'/.exec(source(`${feature}/index.jsx`)).slice(1));
-  assert.deepEqual(labels, [['/analytics', 'Insights'], ['/traffic', 'Traffic'], ['/reach-guard', 'Reach Guard'], ['/reports', 'Reports']]);
+test('the Insights part of the menu has Insights and Reach Guard; Traffic and Reports are tabs of Insights (MENU-CLEANUP-2026-12-14)', () => {
+  const labels = FEATURES.map((feature) => /nav: \{ to: '([^']+)', label: '([^']+)'/.exec(source(`${feature}/index.jsx`))?.slice(1) ?? null);
+  assert.deepEqual(labels, [['/analytics', 'Insights'], null, ['/reach-guard', 'Reach Guard'], null]);
+  const tabs = source('insights/shared/ui.jsx');
+  for (const area of ["{ to: '/traffic', label: 'Traffic'", "{ to: '/reports', label: 'Reports'"]) assert.ok(tabs.includes(area), area);
+  for (const name of ['TrafficTabs', 'ReportTabs']) assert.match(tabs, new RegExp(`export const ${name} = \\(\\) => <><AreaTabs />`), name);
 });
 
 test('owner-only things are only offered to the owner, as the API decides (N-27, N-63, 7.14)', () => {

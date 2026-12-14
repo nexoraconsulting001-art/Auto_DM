@@ -1,5 +1,4 @@
 import { lazy } from 'react';
-import { Activity } from 'lucide-react';
 import { staffWith } from '@contracts/access.js';
 
 const TrafficPage = lazy(() => import('./TrafficPage.jsx'));
@@ -14,7 +13,6 @@ const CohortsPage = lazy(() => import('./CohortsPage.jsx'));
 export default {
   name: 'traffic',
   access: staffWith('analytics'),
-  nav: { to: '/traffic', label: 'Traffic', icon: Activity, order: 34 },
   routes: [
     { path: 'traffic', element: <TrafficPage /> },
     { path: 'traffic/tags', element: <TagsPage /> },

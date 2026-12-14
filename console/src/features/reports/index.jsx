@@ -1,6 +1,5 @@
 import { Suspense, lazy } from 'react';
 import { Navigate } from 'react-router-dom';
-import { FileSpreadsheet } from 'lucide-react';
 import { staffWith } from '@contracts/access.js';
 import home from '../home/index.jsx';
 
@@ -21,7 +20,6 @@ home.routes = home.routes.map((route) => (route.index
 export default {
   name: 'reports',
   access: staffWith('analytics'),
-  nav: { to: '/reports', label: 'Reports', icon: FileSpreadsheet, order: 36 },
   routes: [
     { path: 'reports', element: <ReportsPage /> },
     { path: 'reports/scheduled', element: <ScheduledPage /> },

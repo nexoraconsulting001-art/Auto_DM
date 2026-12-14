@@ -1,11 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { OWNER_ONLY } from '@contracts/access.js';
+import { MANAGERS, OWNER_ONLY, isAllowed } from '@contracts/access.js';
+import { SWITCHES } from '@contracts/switches.js';
 import { useFeedback } from '../../components/feedback.jsx';
-import { Badge, Banner, Button, FieldGroup, Loadable, PageHeader, Panel, TextAreaField, TextField } from '../../design/index.jsx';
+import { Badge, Banner, Button, FieldGroup, ListCard, ListRow, Loadable, PageHeader, Panel, TextAreaField, TextField } from '../../design/index.jsx';
 import { api } from '../../lib/api/index.js';
 import { useForm } from '../../lib/forms.js';
 import { useAllowed, useRefresh } from '../../lib/query.js';
+import { useSession } from '../../lib/session.jsx';
+import { settingsLinks } from '../../shell/menu.js';
+import { features } from '../index.js';
 import { RENAME, formToSettings, settingsToForm } from './form.js';
 
 function InstagramPanel() {
@@ -126,21 +130,43 @@ function SettingsForm({ settings }) {
   );
 }
 
-export default function SettingsPage() {
+const byName = new Map(features.map((feature) => [feature.name, feature]));
+
+/** The settings pages this person may open (shell/menu.js SETTINGS_LINKS), one row each. */
+function SettingsLinks() {
+  const { session } = useSession();
+  const links = settingsLinks({ switches: SWITCHES, allowed: (name) => Boolean(byName.get(name)) && isAllowed(session.user, byName.get(name).access) });
+  if (!links.length) return null;
+  return (
+    <ListCard aria-label="Settings pages">
+      {links.map(({ to, label }) => <ListRow key={to} as={Link} to={to} title={label} />)}
+    </ListCard>
+  );
+}
+
+function StoreSettings() {
   const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings.get });
+  const allowed = useAllowed();
+  return (
+    <Loadable query={settings} label="Loading your settings" errorTitle="We couldn’t load your settings">
+      {(data) => (
+        <>
+          <SettingsForm settings={data} />
+          {allowed(OWNER_ONLY) && <PaymentForm settings={data} />}
+          <InstagramPanel />
+        </>
+      )}
+    </Loadable>
+  );
+}
+
+export default function SettingsPage() {
   const allowed = useAllowed();
   return (
     <>
       <PageHeader title="Settings" />
-      <Loadable query={settings} label="Loading your settings" errorTitle="We couldn’t load your settings">
-        {(data) => (
-          <>
-            <SettingsForm settings={data} />
-            {allowed(OWNER_ONLY) && <PaymentForm settings={data} />}
-            <InstagramPanel />
-          </>
-        )}
-      </Loadable>
+      <SettingsLinks />
+      {allowed(MANAGERS) && <StoreSettings />}
     </>
   );
 }

@@ -1,15 +1,19 @@
 import { Component, Suspense } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { Outlet, RouterProvider, createBrowserRouter, useLocation } from 'react-router-dom';
-import { SELLER_ROLES, isAllowed } from '@contracts/access.js';
+import { Link, Outlet, RouterProvider, createBrowserRouter, useLocation } from 'react-router-dom';
+import { OWNER_ONLY, SELLER_ROLES, isAllowed } from '@contracts/access.js';
+import { SWITCHES } from '@contracts/switches.js';
 import { Button, EmptyState, Spinner } from './design/index.jsx';
 import { FeedbackProvider } from './components/feedback.jsx';
 import { FreshProvider } from './features/account/fresh.jsx';
+import { PLAN_REFUSAL_TITLE, UPGRADE_PATH } from './features/billing/contract.js';
 import { features } from './features/index.js';
 import { queryClient } from './lib/api/index.js';
+import { usePlanFeatures } from './lib/usePlan.js';
 import { SessionProvider, useSession } from './lib/session.jsx';
 import { AppShell } from './shell/AppShell.jsx';
 import { LoginPage } from './shell/LoginPage.jsx';
+import { pageGate } from './shell/menu.js';
 
 /** A screen that can't render, or a page that won't download after a new deploy, costs that screen and not the whole console. */
 class ScreenBoundary extends Component {
@@ -77,12 +81,34 @@ function Allowed({ access, children }) {
   return <EmptyState title="You don’t have access to this">Ask the owner of this business if you need it.</EmptyState>;
 }
 
+/**
+ * A page the menu leaves out, opened by its address (MENU-CLEANUP-2026-12-14): a page of a part switched off for every
+ * business says it is not available yet, and a page the plan doesn't include says so and links to Plan and billing. Never the
+ * page itself, so it can't fail with errors from an API that refuses it. shell/menu.js pageGate() decides.
+ */
+function PlanGate({ feature, children }) {
+  const { session } = useSession();
+  const planFeatures = usePlanFeatures();
+  const gate = pageGate(feature, { planFeatures, switches: SWITCHES });
+  if (gate === 'open') return children;
+  if (gate === 'loading') return <Spinner label="Opening this page" />;
+  if (gate === 'unavailable') {
+    return <EmptyState title="This isn’t available yet">We’re still getting it ready. Use the menu to carry on.</EmptyState>;
+  }
+  const owner = isAllowed(session.user, OWNER_ONLY);
+  return (
+    <EmptyState title={PLAN_REFUSAL_TITLE} action={owner ? <Button as={Link} to={UPGRADE_PATH}>See plans</Button> : undefined}>
+      {owner ? 'Upgrade your plan to use this. Everything you already have stays as it is.' : 'Ask the owner of this business to upgrade the plan if you need it.'}
+    </EmptyState>
+  );
+}
+
 function NotFound() {
   return <EmptyState title="We couldn’t find that page">It may have moved. Use the menu to carry on.</EmptyState>;
 }
 
 const featureRoutes = features.flatMap((feature) =>
-  feature.routes.map((route) => ({ ...route, element: <Allowed access={feature.access}>{route.element}</Allowed> })));
+  feature.routes.map((route) => ({ ...route, element: <Allowed access={feature.access}><PlanGate feature={feature.name}>{route.element}</PlanGate></Allowed> })));
 
 const router = createBrowserRouter(
   [{ path: '/', element: <SignedIn />, children: [...featureRoutes, { path: '*', element: <NotFound /> }] }],

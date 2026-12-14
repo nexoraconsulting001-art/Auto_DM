@@ -7,6 +7,8 @@ import { api } from '../../lib/api/index.js';
 import { moveItem } from '../../lib/lists.js';
 import { fetchAll, useRefresh } from '../../lib/query.js';
 import { plural } from '../../lib/format.js';
+import { CATALOG_TABS } from '../catalog/form.js';
+import { AreaTabs } from '../catalog/shared/ui.jsx';
 import { positionChanges } from './form.js';
 
 function CategoryRows({ categories }) {
@@ -63,6 +65,7 @@ export default function CategoriesPage() {
   return (
     <>
       <PageHeader title="Categories" actions={add} />
+      <AreaTabs label="Catalog pages" tabs={CATALOG_TABS} current="/categories" />
       <p className="lead">Categories show as circles on your store’s home page and as chips in the shop. This order shows everywhere. Open “Reel order” to arrange the reels inside a category.</p>
       <Loadable query={categories} label="Loading your categories" errorTitle="We couldn’t load your categories">
         {(rows) => (rows.length ? <CategoryRows categories={rows} /> : (
