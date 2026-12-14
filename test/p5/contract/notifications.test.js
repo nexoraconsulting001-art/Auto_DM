@@ -30,6 +30,8 @@ const KINDS = [
   'app.live', 'app.rejected', 'app.build_failed',
   // B-MSG-6: automatic messages held while Meta access was lost were dropped after 24 hours.
   'meta_access.dropped',
+  // BETA-STEP: the owner's Instagram account was added as a tester of Bhava's Meta app.
+  'beta.tester_added',
 ];
 
 let app;

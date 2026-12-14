@@ -8,6 +8,7 @@ import { writeAudit } from '../audit/index.js';
 import { normalizeReferralCode, recordReferral } from '../referrals/service.js';
 import { linkMemberships } from '../team/invites.js';
 import { FIRST_AUTOMATION, SIGNUP_LIMITS, businessHost, newRunToken, nextStep, problemField, slugCandidates } from './rules.js';
+import { betaApi } from './beta.js';
 import { signupStore } from './store.js';
 
 const UNIQUE = '23505';
@@ -177,6 +178,9 @@ export function signupApi(ctx) {
   });
 
   return {
+    // The Instagram beta step (beta.js): what the connect step shows while the beta setting is on, and joining.
+    ...betaApi(ctx, { settings: () => services().store.settings() }),
+
     async 'signup.status'({ query, user, req }) {
       const { store } = services();
       const personId = personOf(user);

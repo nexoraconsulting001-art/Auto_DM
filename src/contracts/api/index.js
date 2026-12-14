@@ -6,7 +6,7 @@ import { appPublishingRoutes } from './apps.js';
 import { auditRoutes } from './audit.js';
 import { authRoutes } from './auth.js';
 import { automationRoutes } from './automations.js';
-import { billingRoutes, referralRoutes, signupRoutes } from './billing.js';
+import { billingRoutes, instagramBetaRoutes, referralRoutes, signupRoutes } from './billing.js';
 import { brandKitRoutes } from './brand-kit.js';
 import { categoryRoutes } from './categories.js';
 import { complianceRoutes } from './compliance.js';
@@ -181,6 +181,7 @@ export const routes = Object.freeze(withServices({
   ...billingRoutes,
   ...referralRoutes,
   ...signupRoutes,
+  ...instagramBetaRoutes,
   // Phase 7: what a seller sees of Bhava's team (ops.js)
   ...teamFeedRoutes,
   ...setupRoutes,

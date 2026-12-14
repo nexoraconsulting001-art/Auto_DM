@@ -6,6 +6,7 @@ import { Badge, Banner, Button, Chip, ChipRow, EmptyState, FieldGroup, PageHeade
 import { api } from '../../lib/api/index.js';
 import { useForm } from '../../lib/forms.js';
 import { Screen } from '../catalog/shared/ui.jsx';
+import { BetaStep } from '../connect/BetaStep.jsx';
 import '../billing/billing.css';
 import { ACCOUNT_TYPES, STEP_LABELS, TYPE_COPY, checkAutomation, checkStart, minutes, problemsByField, screenFor } from './model.js';
 
@@ -103,9 +104,14 @@ function InstagramStep({ onContinue, run }) {
               ? <Banner tone="good">Connected{data.username ? ` as @${data.username}` : ''}.</Banner>
               : <p className="p7-meta">Use Meta’s official login. We never ask for your Instagram password and we never post for you.</p>}
             {connect.isError && <Banner tone="bad">{connect.error.message}</Banner>}
+            {/* While Bhava's beta setting is on, joining the beta comes first; Connect works once Meta's tester invite is accepted. */}
             {data.status === 'active'
               ? <Button size="large" block onClick={onContinue}>Continue</Button>
-              : <Button size="large" block loading={connect.isPending} onClick={() => connect.mutate()}><Link2 size={18} aria-hidden="true" /> Connect Instagram</Button>}
+              : (
+                <BetaStep connection={data} canManage onConnect={() => connect.mutate()} connecting={connect.isPending}>
+                  <Button size="large" block loading={connect.isPending} onClick={() => connect.mutate()}><Link2 size={18} aria-hidden="true" /> Connect Instagram</Button>
+                </BetaStep>
+              )}
           </div>
         )}
       </Screen>

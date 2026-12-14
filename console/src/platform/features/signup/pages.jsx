@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Copy } from 'lucide-react';
 import { Badge, Banner, Button, ListCard, PageHeader, TextField } from '../../../design/index.jsx';
 import { ActionSheet, PagedRows, Secret, When, useAct, usePlatformList } from '../../kit.jsx';
@@ -73,7 +74,7 @@ export function SignupPage() {
   const invites = usePlatformList('signup-invites', api.signupInvites);
   return (
     <div className="stack">
-      <PageHeader eyebrow="Bhava Console" title="Sign-up" actions={<Button onClick={() => setOpen(true)}>New invite code</Button>} />
+      <PageHeader eyebrow="Bhava Console" title="Sign-up" actions={<><Button as={Link} to="/signup/beta" variant="outline">Beta requests</Button><Button onClick={() => setOpen(true)}>New invite code</Button></>} />
       <SignupSwitch note={MODE_NOTE} facts={(signup) => [['Free businesses per Instagram account', String(signup.freePerInstagram)]]} />
       {created && (
         <Banner tone="good">

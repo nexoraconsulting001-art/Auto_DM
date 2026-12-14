@@ -1,5 +1,6 @@
 import { mountPlatform } from '../app-config/index.js';
 import { ApiError } from '../../contracts/api/index.js';
+import { betaConsole } from './beta.js';
 import { newInviteCode } from './rules.js';
 import { signupStore } from './store.js';
 
@@ -35,4 +36,14 @@ export function signupConsoleRoutes(router, ctx) {
   });
 
   mountPlatform(router, 'platform.revokeSignupInvite', ({ params, actor }) => s().revokeInvite(params.id, actor));
+
+  // The Instagram beta step (beta.js): the setting, and the requests Bhava's team adds as testers in Meta by hand.
+  const beta = betaConsole(ctx);
+  mountPlatform(router, 'platform.setInstagramBeta', async ({ body, actor }) => {
+    await beta.setBeta(body.on, { actor, reason: body.reason });
+    return s().settings();
+  });
+  mountPlatform(router, 'platform.betaRequestsFile', ({ query, actor }) => beta.file(query, actor));
+  mountPlatform(router, 'platform.betaRequests', ({ query }) => beta.list(query));
+  mountPlatform(router, 'platform.markBetaTesterAdded', ({ params, body, actor }) => beta.markTesterAdded(params.id, { actor, reason: body.reason }));
 }

@@ -27,8 +27,12 @@ export function signupStore(db) {
     toInvite,
 
     async settings(q = p) {
-      const [row] = await q.query('SELECT mode, free_per_instagram, daily_cap, updated_at FROM signup_settings');
-      return { mode: row?.mode ?? 'closed', freePerInstagram: row?.free_per_instagram ?? 1, dailyCap: row?.daily_cap ?? null, updatedAt: row?.updated_at ?? new Date(0) };
+      const [row] = await q.query('SELECT mode, free_per_instagram, daily_cap, instagram_beta, updated_at FROM signup_settings');
+      return {
+        mode: row?.mode ?? 'closed', freePerInstagram: row?.free_per_instagram ?? 1, dailyCap: row?.daily_cap ?? null,
+        // No row reads as on: the beta step is the safe side while Meta's review is pending.
+        instagramBeta: row?.instagram_beta ?? true, updatedAt: row?.updated_at ?? new Date(0),
+      };
     },
 
     /**

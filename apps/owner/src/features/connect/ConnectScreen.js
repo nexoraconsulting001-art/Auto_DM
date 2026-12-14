@@ -8,6 +8,7 @@ import { Badge, Banner, Button, Card, ConfirmSheet, Divider, ListRow, Screen, Se
 import { useServices, useSession } from '../../shell/hooks.js';
 import { RecordState, Refusal, useWritable } from '../compliance/kit.js';
 import { SCOPES } from '../compliance/notices.js';
+import { BetaCard } from './BetaCard.js';
 import { RETURN_TO, connectionView, isMetaLogin, pageView } from './connection.js';
 
 /** The one-time finish token in bhavabusiness://auth/callback?instagram=finish&f=..., or null. */
@@ -105,11 +106,14 @@ function Instagram({ connection, canManage, writable, browser, appState }) {
         </View>
         {view.connected && connection.tokenExpiresAt ? <Text variant="small">{t('connect.ig.renews', { date: formatDate(connection.tokenExpiresAt, { locale }) })}</Text> : null}
         {view.connected && !connection.webhooksSubscribed ? <Banner tone="warn">{t('connect.ig.noWebhooks')}</Banner> : null}
-        {connection.status !== 'active' ? <Text variant="small">{t(`connect.ig.status.${connection.status}`)}</Text> : null}
-        {canManage && view.action ? (
-          <Button testID="connect-ig-start" label={t(view.action)} busy={connect.isPending} disabled={!writable} accessibilityHint={t('connect.browserHint')} onPress={() => connect.mutate()} />
-        ) : null}
-        {!canManage && view.action ? <Text variant="meta" testID="connect-ask-manager">{t('connect.askManager')}</Text> : null}
+        {/* While Bhava's beta setting is on and nothing is connected, the beta step stands in for Meta's login (BETA-STEP). */}
+        <BetaCard connection={connection} canManage={canManage} writable={writable} onConnect={() => connect.mutate()} connecting={connect.isPending}>
+          {connection.status !== 'active' ? <Text variant="small">{t(`connect.ig.status.${connection.status}`)}</Text> : null}
+          {canManage && view.action ? (
+            <Button testID="connect-ig-start" label={t(view.action)} busy={connect.isPending} disabled={!writable} accessibilityHint={t('connect.browserHint')} onPress={() => connect.mutate()} />
+          ) : null}
+          {!canManage && view.action ? <Text variant="meta" testID="connect-ask-manager">{t('connect.askManager')}</Text> : null}
+        </BetaCard>
         {connect.isSuccess ? <Text variant="meta" testID="connect-ig-returned">{t('connect.returned')}</Text> : null}
         <Refusal error={connect.error ?? disconnect.error} testID="connect-ig-refusal" />
         <Text variant="meta">{t('connect.promise')}</Text>

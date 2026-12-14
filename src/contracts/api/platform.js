@@ -4,7 +4,7 @@ import { BUILD_REASONS, OTA_STATUSES, SUBMISSION_STATES } from '../apps.js';
 import { Channel } from '../compliance.js';
 import { AppBuild, AppBuildRequest, AppSubmission } from './apps.js';
 import { BILLING_CYCLES, SIGNUP_MODES, SUBSCRIPTION_STATUSES } from '../billing.js';
-import { BhavaInvoice, BillDue, BillingItem } from './billing.js';
+import { BETA_STATUSES, BhavaInvoice, BillDue, BillingItem } from './billing.js';
 import { GoliveStatus } from '../golive.js';
 import { BusinessOps } from '../metrics.js';
 import { PresetSlots } from '../themes.js';
@@ -275,7 +275,20 @@ export const TenantFlagSet = z.object({ key: FlagKey, enabled: z.boolean().nulla
 export const TenantFlags = z.object({ items: z.array(z.object({ key: z.string(), on: z.boolean(), own: z.boolean().nullable() })) });
 
 /** `dailyCap` (Phase 9): how many businesses sign-up may make in one day, India time; null is no cap. */
-export const PlatformSignup = z.object({ mode: z.enum(SIGNUP_MODES), freePerInstagram: z.number().int(), dailyCap: z.number().int().nullable().default(null), updatedAt: Timestamp });
+export const PlatformSignup = z.object({
+  mode: z.enum(SIGNUP_MODES), freePerInstagram: z.number().int(), dailyCap: z.number().int().nullable().default(null),
+  /** The Instagram beta setting (BETA-STEP): while on, Connect Instagram first asks to join the beta. */
+  instagramBeta: z.boolean().default(true),
+  updatedAt: Timestamp,
+});
+export const InstagramBetaSet = z.object({ on: z.boolean(), reason: Reason });
+/** One beta request as Bhava's team sees it. Name and email are the person's and business's own, read when listed. */
+export const BetaRequest = z.object({
+  id: Id, tenantId: Id, business: z.string(), name: z.string(), email: z.string(), igUsername: z.string(), phone: z.string(),
+  marketingConsent: z.boolean(), status: z.enum(BETA_STATUSES), notified: z.string(), testerAddedAt: Timestamp.nullable(), createdAt: Timestamp,
+});
+export const BetaRequestQuery = ListQuery.extend({ status: z.enum(BETA_STATUSES).optional() });
+export const BetaRequestsFile = z.object({ fileName: z.string(), csv: z.string() });
 /**
  * A move to `public` while a blocking go-live item is missing is refused (409, with the item ids) unless `force` is true
  * with its own `forceReason`: a second reason, kept in the audit row beside the first and the ids that were missing.
@@ -393,6 +406,12 @@ export const platformRoutes = {
   'platform.signupInvites': { method: 'GET', path: '/signup/invites', platformRoles: anyone, query: ListQuery, response: page(SignupInvite) },
   'platform.createSignupInvite': { method: 'POST', path: '/signup/invites', platformRoles: anyone, body: SignupInviteCreate, status: 201, response: SignupInviteCreated },
   'platform.revokeSignupInvite': { method: 'POST', path: '/signup/invites/:id/revoke', platformRoles: anyone, params: IdParams, response: SignupInvite },
+  // BETA-STEP: the Instagram beta setting and the requests to be added as a Meta app tester (signup module).
+  'platform.setInstagramBeta': { method: 'PUT', path: '/signup/instagram-beta', platformRoles: superAdmin, body: InstagramBetaSet, response: PlatformSignup },
+  'platform.betaRequests': { method: 'GET', path: '/signup/beta-requests', platformRoles: anyone, query: BetaRequestQuery, response: page(BetaRequest) },
+  'platform.betaRequestsFile': { method: 'GET', path: '/signup/beta-requests/file', platformRoles: anyone, query: z.object({ status: z.enum(BETA_STATUSES).optional() }), response: BetaRequestsFile },
+  /** Adding the account in Meta stays manual; this records it, and emails the person when email is set up. */
+  'platform.markBetaTesterAdded': { method: 'POST', path: '/signup/beta-requests/:id/tester-added', platformRoles: anyone, params: IdParams, body: z.object({ reason: Reason }), response: BetaRequest },
   // Phase 9: answered by src/modules/golive (the go-live checklist, src/contracts/golive.js) and src/modules/business-ops
   // (one business's errors, Meta usage and queue depth over a window; numbers only, src/contracts/metrics.js).
   'platform.goliveStatus': { method: 'GET', path: '/golive', platformRoles: anyone, response: GoliveStatus },
@@ -410,7 +429,7 @@ Object.assign(platformRoutes, opsPlatformRoutes);
 export const BILLING_PLATFORM_OWNERS = Object.freeze({
   billing: Object.freeze(['platform.billing', 'platform.overridePlan', 'platform.createCreditNote', 'platform.suspendBilling', 'platform.resumeBilling', 'platform.billingSettings', 'platform.saveBillingSettings']),
   entitlements: Object.freeze(['platform.flags', 'platform.saveFlag', 'platform.tenantFlags', 'platform.setTenantFlag']),
-  signup: Object.freeze(['platform.signup', 'platform.setSignupMode', 'platform.signupInvites', 'platform.createSignupInvite', 'platform.revokeSignupInvite']),
+  signup: Object.freeze(['platform.signup', 'platform.setSignupMode', 'platform.signupInvites', 'platform.createSignupInvite', 'platform.revokeSignupInvite', 'platform.setInstagramBeta', 'platform.betaRequests', 'platform.betaRequestsFile', 'platform.markBetaTesterAdded']),
 });
 
 /** Which module answers each Phase 8 Platform Console route. */

@@ -34,7 +34,7 @@ const PLATFORM = BILLING_PLATFORM_OWNERS.signup;
 
 export const signup = {
   name: 'signup',
-  owns: { migrations: ['741_signup_referrals.sql'], tables: ['signup_settings', 'signup_invites', 'signup_runs', 'signup_steps', 'instagram_tenants'], api: API, store: [], platform: PLATFORM, jobs: [] },
+  owns: { migrations: ['741_signup_referrals.sql', '1060_instagram_beta.sql'], tables: ['signup_settings', 'signup_invites', 'signup_runs', 'signup_steps', 'instagram_tenants', 'instagram_beta_requests'], api: API, store: [], platform: PLATFORM, jobs: [] },
   api: (ctx) => signupApi(ctx),
   platformRoutes(router, ctx) {
     signupConsoleRoutes(router, ctx);

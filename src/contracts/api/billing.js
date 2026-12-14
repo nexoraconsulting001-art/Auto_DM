@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ACCOUNT_TYPES, BILLING_CYCLES, ITEM_CYCLES, ITEM_KINDS, METERS, PLANS, REFERRAL_STATES, SIGNUP_MODES, SIGNUP_STEPS, SUBSCRIPTION_STATUSES } from '../billing.js';
-import { OWNER_ONLY, PUBLIC, SIGNED_IN } from './access.js';
+import { MANAGERS, OWNER_ONLY, PUBLIC, SIGNED_IN, staffWith } from './access.js';
 import { Count, Id, IdParams, ListQuery, OwedBalance, Paise, Timestamp, page, required, text } from './common.js';
 
 /**
@@ -273,6 +273,28 @@ export const SignupAutomationResult = z.object({
 export const SignupFinish = z.object({ runToken: required(120) });
 export const SignupFinished = z.object({ tenantId: Id, host: z.string(), elapsedMs: Count, withinTarget: z.boolean() });
 
+// ---- The Instagram beta step (BETA-STEP, 2026-12-14) ----
+
+/** An Instagram username as Instagram allows it: letters, digits, dots and underscores, up to 30; a leading @ is dropped. */
+export const InstagramUsername = z.string().trim().transform((v) => v.replace(/^@/, '').toLowerCase())
+  .pipe(z.string().min(1, 'Enter your Instagram username').regex(/^[a-z0-9._]{1,30}$/, 'Use your Instagram username: letters, numbers, dots and underscores, up to 30'));
+export const BETA_STATUSES = Object.freeze(['requested', 'tester_added', 'connected']);
+/**
+ * While the platform's beta setting is on (signup_settings.instagram_beta), connecting Instagram first asks to join the
+ * beta: Bhava's team adds the account as a tester in Meta, then Connect Instagram works for it. `marketingConsent` is a
+ * separate choice, false unless the person ticks it.
+ */
+export const InstagramBetaJoin = z.object({
+  igUsername: InstagramUsername,
+  phone: text(20).default(''),
+  marketingConsent: z.boolean().default(false),
+});
+export const InstagramBeta = z.object({
+  /** The beta setting: while on, a business with no Instagram connected joins the beta first. */
+  on: z.boolean(),
+  request: z.object({ igUsername: z.string(), phone: z.string(), marketingConsent: z.boolean(), status: z.enum(BETA_STATUSES), createdAt: Timestamp }).nullable(),
+});
+
 export const billingRoutes = {
   'billing.plan': { method: 'GET', path: '/billing', access: OWNER_ONLY, response: BillingPlan },
   'billing.catalog': { method: 'GET', path: '/billing/catalog', access: OWNER_ONLY, response: BillingCatalog },
@@ -297,6 +319,12 @@ export const signupRoutes = {
   'signup.start': { method: 'POST', path: '/signup', access: PUBLIC, noBusiness: true, body: SignupStart, status: 201, response: SignupStarted },
   'signup.firstAutomation': { method: 'POST', path: '/signup/first-automation', access: PUBLIC, noBusiness: true, body: SignupFirstAutomation, response: SignupAutomationResult },
   'signup.finish': { method: 'POST', path: '/signup/finish', access: PUBLIC, noBusiness: true, body: SignupFinish, response: SignupFinished },
+};
+
+/** Answered by the signup module on the business's own address (and the sign-in host once signed in): MANAGERS join. */
+export const instagramBetaRoutes = {
+  'instagramBeta.get': { method: 'GET', path: '/instagram/beta', access: staffWith('automations'), response: InstagramBeta },
+  'instagramBeta.join': { method: 'POST', path: '/instagram/beta', access: MANAGERS, body: InstagramBetaJoin, response: InstagramBeta },
 };
 
 /** Which module answers each Phase 7 route (test/p7/contract keeps this and the modules in step). */
