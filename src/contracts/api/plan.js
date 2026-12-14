@@ -130,6 +130,7 @@ export const ALWAYS_ON = Object.freeze([
   'billing.plan', 'billing.catalog', 'billing.change', 'billing.addItem', 'billing.removeItem', 'billing.usage', 'billing.invoices', 'billing.invoiceFile', 'billing.statements', 'billing.statementFile', 'billing.paymentMethod', 'billing.features',
   'referrals.get',
   'signup.status', 'signup.start', 'signup.firstAutomation', 'signup.finish',
+  'instagramBeta.get', 'instagramBeta.join',
   'teamFeed.list', 'teamFeed.undo', 'teamFeed.approve', 'teamFeed.reject', 'services.settings', 'services.saveSettings',
   // The add-ons (6.11, 6.12): what a business already has stays readable and removable after the add-on ends.
   'faq.list', 'faq.remove', 'aiReplies.settings', 'aiReplies.log', 'whatsapp.status', 'whatsapp.disconnect', 'whatsapp.keywords', 'whatsapp.optins',

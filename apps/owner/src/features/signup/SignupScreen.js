@@ -7,6 +7,7 @@ import { Badge, Banner, Button, Card, Choices, Field, ListRow, Screen, Section, 
 import { useServices } from '../../shell/hooks.js';
 import { ActionMessages, Offline, PagedList, RecordView, useAction, usePaged } from '../orders/kit/ui.js';
 import { IG_KEY, useBrowserConnect } from '../connect/ConnectScreen.js';
+import { BetaCard } from '../connect/BetaCard.js';
 import { stageOf, readyToStart, formatElapsed } from './rules.js';
 
 export const SIGNUP = ['signup'];
@@ -112,7 +113,10 @@ function InstagramStep({ connection, action }) {
       <Text variant="title">{t('signup.instagram.title')}</Text>
       <Text variant="small">{t('signup.instagram.body')}</Text>
       {lost ? <Banner tone="warn">{t('signup.instagram.reconnect')}</Banner> : null}
-      <Button testID="signup-instagram-connect" label={t('signup.instagram.connect')} disabled={!action.writable} busy={connect.isPending} accessibilityHint={t('signup.instagram.hint')} onPress={() => connect.mutate()} />
+      {/* While Bhava's beta setting is on, joining the beta comes first; Connect works once Meta's tester invite is accepted. */}
+      <BetaCard connection={connection} canManage writable={action.writable} onConnect={() => connect.mutate()} connecting={connect.isPending}>
+        <Button testID="signup-instagram-connect" label={t('signup.instagram.connect')} disabled={!action.writable} busy={connect.isPending} accessibilityHint={t('signup.instagram.hint')} onPress={() => connect.mutate()} />
+      </BetaCard>
       {connect.isSuccess ? <Text variant="meta" testID="signup-instagram-returned">{t('signup.instagram.returned')}</Text> : null}
       {connect.error ? <Banner tone="bad" testID="signup-instagram-problem">{t('signup.instagram.failed')}</Banner> : null}
       <Text variant="meta">{t('signup.instagram.promise')}</Text>

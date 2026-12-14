@@ -220,6 +220,14 @@ export const NOTIFY_EVENTS = Object.freeze({
     many: { title: 'Your app build stopped', body: 'Tap to see which detail to fix.' },
     email: 'account', whatsapp: '', link: '/app-publishing',
   }),
+  // BETA-STEP: Bhava's team added the business's Instagram account as a tester of Bhava's Meta app. Sent only when
+  // Bhava's email is set up (src/modules/signup/beta.js); the steps are Meta's own, in Instagram's settings.
+  'beta.tester_added': event({
+    label: 'Added to the Instagram beta', audience: 'owner', channels: ['email', 'inapp'],
+    one: { title: 'You’re in the Instagram beta', body: 'In Instagram, open Settings, then Apps and websites, then Tester invites, and accept Bhava. Then tap Connect Instagram.' },
+    many: { title: 'You’re in the Instagram beta', body: 'In Instagram, open Settings, then Apps and websites, then Tester invites, and accept Bhava. Then tap Connect Instagram.' },
+    email: 'account', whatsapp: '', link: '/connect',
+  }),
 });
 
 export const NOTIFY_KINDS = Object.freeze(Object.keys(NOTIFY_EVENTS));

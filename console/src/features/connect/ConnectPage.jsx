@@ -6,6 +6,7 @@ import { Badge, Banner, Button, Card, Loadable, PageHeader, Panel } from '../../
 import { api } from '../../lib/api/index.js';
 import { formatDate } from '../../lib/format.js';
 import { useAllowed, useRefresh } from '../../lib/query.js';
+import { BetaStep } from './BetaStep.jsx';
 import { RETURN_TO, SCOPE_LABELS, connectionView, returnBanner } from './connection.js';
 import './connect.css';
 
@@ -80,9 +81,12 @@ function Instagram({ connection, canManage }) {
         {view.connected && !connection.webhooksSubscribed && <Banner tone="warn">Instagram isn’t sending us comments yet. We keep trying every hour.</Banner>}
         {connection.status === 'reconnect_needed' && <p className="muted">Instagram stopped accepting this connection, so messages are on hold until you reconnect.</p>}
         {connection.status === 'deauthorized' && <p className="muted">Access was removed from Instagram’s side, so messages are on hold until you reconnect.</p>}
-        {connection.status === 'not_connected' && <p className="muted">Connect the Instagram professional account you sell from, so comments can be answered with a DM.</p>}
-        {canManage && view.action && <Button size="large" block loading={connect.isPending} onClick={() => connect.mutate()}>{view.action}</Button>}
-        {!canManage && view.action && <p className="muted">Ask the owner or a manager to do this.</p>}
+        {/* While Bhava's beta setting is on and nothing is connected, the beta step stands in for Meta's login (BETA-STEP). */}
+        <BetaStep connection={connection} canManage={canManage} onConnect={() => connect.mutate()} connecting={connect.isPending}>
+          {connection.status === 'not_connected' && <p className="muted">Connect the Instagram professional account you sell from, so comments can be answered with a DM.</p>}
+          {canManage && view.action && <Button size="large" block loading={connect.isPending} onClick={() => connect.mutate()}>{view.action}</Button>}
+          {!canManage && view.action && <p className="muted">Ask the owner or a manager to do this.</p>}
+        </BetaStep>
         <div className="connect-promise">
           <span>We only use Meta’s official login.</span>
           <span>We never ask for your Instagram password.</span>

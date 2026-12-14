@@ -382,6 +382,13 @@ export function createApiClient({ baseUrl = '/api/v1', getToken, getTenantId, ap
       /** @param query { type?: 'all' | 'reel' | 'post' | 'story', cursor?, limit? } */
       media: (query) => get('/instagram/media', query),
     },
+    // The Instagram beta step: while Bhava's beta setting is on, connecting first asks to join the beta (Meta app testers).
+    instagramBeta: {
+      /** @returns { on, request: { igUsername, phone, marketingConsent, status: 'requested' | 'tester_added' | 'connected', createdAt } | null } */
+      get: () => get('/instagram/beta'),
+      /** @param body { igUsername, phone?, marketingConsent? }: consent is false unless the person ticked it. */
+      join: (body) => post('/instagram/beta', body),
+    },
     compliance: {
       status: () => get('/compliance/status'),
       /** @param body { pauseStore? } */

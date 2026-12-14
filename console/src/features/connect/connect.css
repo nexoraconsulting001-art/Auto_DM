@@ -44,3 +44,28 @@
   color: var(--ink-2);
   font-size: var(--text-small);
 }
+
+/* The Instagram beta step (BetaStep.jsx): the consent box sits beside the submit button, in full-size text. */
+.beta-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: 1rem;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.beta-consent input {
+  width: 1.15rem;
+  height: 1.15rem;
+  margin-top: 0.15rem;
+  flex: none;
+}
+.beta-steps {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: var(--space-2);
+}
+.beta-steps li[data-done="true"] {
+  color: var(--ink-2);
+}
