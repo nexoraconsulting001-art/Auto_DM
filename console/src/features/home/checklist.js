@@ -2,7 +2,7 @@
 export const CHECKLIST_STEPS = Object.freeze({
   instagram: { title: 'Connect Instagram', text: 'Connect your Instagram account so comments can be answered with a DM.', action: 'Check connection', to: '/settings' },
   store_details: { title: 'Add your store details', text: 'Store name, logo, WhatsApp number and delivery fee.', action: 'Open settings', to: '/settings' },
-  products: { title: 'Add products', text: 'Photos, price and MRP. Group them into categories for the shop.', action: 'Add a product', to: '/products/new' },
+  products: { title: 'Add products', text: 'Photos, price and MRP. Group them into categories for the shop.', action: 'Add a product', to: '/catalog/new' },
   reel: { title: 'Set up your first reel store', text: 'Pick a reel, choose its products and the keyword people comment.', action: 'Choose a reel', to: '/reels' },
   comment: { title: 'Receive a comment', text: 'Comment your keyword on the reel from another account. The DM shows up in DM activity.', action: 'See DM activity', to: '/activity' },
   order: { title: 'Get your first order', text: 'Share your store link. Orders land in Orders for you to confirm.', action: 'Open your store', href: '/' },

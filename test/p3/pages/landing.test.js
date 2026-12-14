@@ -6,6 +6,10 @@ import { TRAFFIC_PATHS } from '../../../src/contracts/analytics.js';
 import { createImages } from '../../../src/platform/images.js';
 import { FACEBOOK_CRAWLER, HOUR, addProduct, cards, decode, metaTag, open, openCompressed, photo, scriptedIg, secondShop, setPlan, shop, upload, waitFor } from './support.js';
 
+// The Order on WhatsApp button is behind the WhatsApp switch (src/contracts/api/switches.js), off for every business since
+// MENU-CLEANUP-2026-12-14. The tests of the button itself turn it on for their app, so they still prove how it behaves when on.
+const WHATSAPP_ON = Object.freeze({ switches: Object.freeze({ whatsapp: true }) });
+
 const visitCount = async (app, tenant) => (await app.db.platform.query('SELECT count(*)::int AS n FROM visits WHERE tenant_id = $1', [tenant.id]))[0].n;
 const mediaCount = async (app, tenant) => (await app.db.platform.query('SELECT count(*)::int AS n FROM media WHERE tenant_id = $1', [tenant.id]))[0].n;
 
@@ -197,7 +201,7 @@ test('K-33, K-34: one business can never link to, show or open another\'s produc
 });
 
 test('K-35 to K-37: the WhatsApp button names the product, its price and the page, goes straight to wa.me, and follows the plan and the saved number', async (t) => {
-  const s = await shop(t, { whatsapp: '+91 98111 22233' });
+  const s = await shop(t, { whatsapp: '+91 98111 22233', overrides: WHATSAPP_ON });
   const bottle = await addProduct(s.app, s.repos, s.tenant, { name: 'Steel Bottle', price: '349', externalUrl: 'https://shop.example/bottle' });
   const odd = await addProduct(s.app, s.repos, s.tenant, { name: 'Salt & Pepper #2', price: '1299.50', externalUrl: 'https://shop.example/salt' });
   const never = await addProduct(s.app, s.repos, s.tenant, { name: 'No Chat Jar', externalUrl: 'https://shop.example/jar', whatsappOrder: false });
@@ -417,7 +421,7 @@ test('K-42: "More reels" lists the other live reels of this reel\'s first catego
 });
 
 test('K-40 (the part a server can show): 20 products come gzipped in well under 50 KB, images load lazily, nothing outside is called, and no pixel loads without consent', async (t) => {
-  const s = await shop(t, { whatsapp: '919811122233' });
+  const s = await shop(t, { whatsapp: '919811122233', overrides: WHATSAPP_ON });
   const ids = [];
   for (let i = 0; i < 20; i++) ids.push((await addProduct(s.app, s.repos, s.tenant, { name: `Handwoven cotton kurta in indigo, size ${i + 1}`, price: String(999 + i), mrp: '1999', externalUrl: `https://shop.example/products/kurta-${i + 1}?ref=home`, image: await upload(s, '#3B2FC9') })).id);
   await s.api('PATCH', '/page-settings', { whatsappOrder: true });
@@ -523,7 +527,7 @@ test('the seller\'s list, the post picker and the page\'s own details', async (t
 });
 
 test('a headline or product name carrying markup is shown as text, in the page and in its share tags', async (t) => {
-  const s = await shop(t, { whatsapp: '919811122233' });
+  const s = await shop(t, { whatsapp: '919811122233', overrides: WHATSAPP_ON });
   const evil = await addProduct(s.app, s.repos, s.tenant, { name: '"><script>alert(1)</script>', externalUrl: 'https://shop.example/x?a=1&b="><script>alert(2)</script>' });
   await s.api('PATCH', '/page-settings', { whatsappOrder: true, whatsappTemplate: '{product} </a><script>alert(3)</script>' });
   const made = await s.api('POST', '/pages', { kind: 'reel', mediaId: '17900000000000080', headline: '<img src=x onerror=alert(4)>', slug: 'odd', description: '</title><script>alert(5)</script>', productIds: [evil.id] });

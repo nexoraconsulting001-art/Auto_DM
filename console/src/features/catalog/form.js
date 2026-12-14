@@ -4,8 +4,8 @@ import { CATALOG, MAX_PAISE, NEEDS_ATTENTION } from './shared/limits.js';
 /** API field names that the form calls something else. */
 export const RENAME = { pricePaise: 'price', mrpPaise: 'mrp', imageAlts: 'images', optionValues: 'options', optionLabel: 'options' };
 
-/** The pages of the catalog area, for the row of links at the top of each. */
-export const CATALOG_TABS = Object.freeze([['/catalog', 'Products'], ['/imports', 'Imports'], ['/catalog/settings', 'Re-checks']]);
+/** The pages of the Products area, for the row of links at the top of each. Categories is one of its tabs, not a menu entry. */
+export const CATALOG_TABS = Object.freeze([['/catalog', 'Products'], ['/categories', 'Categories'], ['/imports', 'Imports'], ['/catalog/settings', 'Re-checks']]);
 
 export const STATUS_TABS = Object.freeze([
   ['all', 'All'], ['active', 'Active'], ['attention', 'Needs attention'], ['price_changed', 'Price changed'], ['sold_out', 'Sold out'], ['featured', 'Featured'], ['archived', 'Archived'],

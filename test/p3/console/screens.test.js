@@ -80,13 +80,14 @@ test('each area asks for the permission the API routes behind it ask for', () =>
   }
 });
 
-test('the menu has one entry per area; imports are reached from the catalog', () => {
+test('the menu has one entry per area; imports and categories are reached from Products (MENU-CLEANUP-2026-12-14)', () => {
   const entry = (feature) => /nav: \{ to: '([^']+)', label: '([^']+)'/.exec(source(`${feature}/index.jsx`))?.slice(1) ?? null;
-  assert.deepEqual(entry('catalog'), ['/catalog', 'Catalog']);
+  assert.deepEqual(entry('catalog'), ['/catalog', 'Products'], 'the catalog is the menu\'s one Products');
   assert.equal(entry('imports'), null);
   assert.deepEqual(entry('pages'), ['/pages', 'Landing pages']);
   assert.deepEqual(entry('themes'), ['/look', 'Shop look']);
-  assert.deepEqual(entry('categories'), ['/categories', 'Categories']);
+  assert.equal(entry('categories'), null, 'Categories is a tab of Products');
+  assert.match(source('catalog/form.js'), /\['\/categories', 'Categories'\]/);
   assert.deepEqual(entry('creator'), ['/creator-page', 'Creator page']);
   assert.deepEqual(entry('leads'), ['/leads', 'Leads']);
   assert.match(source('catalog/form.js'), /\['\/imports', 'Imports'\]/);
@@ -195,10 +196,11 @@ test('every Phase 3 seller route with a screen is used by one', () => {
   }
 });
 
-test('console files import nothing from outside the console but the API\'s access rules', () => {
+test('console files import nothing from outside the console but the API\'s access rules and switches', () => {
   for (const { name, text } of code) {
     for (const [, from] of text.matchAll(/from '([^']+)'/g)) {
-      if (from.startsWith('@contracts/')) assert.equal(from, '@contracts/access.js', `${name}: ${from}`);
+      // The switches (MENU-CLEANUP-2026-12-14) are plain data with no imports, like the access rules.
+      if (from.startsWith('@contracts/')) assert.ok(['@contracts/access.js', '@contracts/switches.js'].includes(from), `${name}: ${from}`);
       else if (from.startsWith('.')) assert.ok(!path.relative(path.join(repoRoot, 'console/src'), path.resolve(featuresDir, path.dirname(name), from)).startsWith('..'), `${name}: ${from}`);
       else assert.match(from, /^(react|react-router-dom|@tanstack\/react-query|lucide-react)$/, `${name}: ${from}`);
     }

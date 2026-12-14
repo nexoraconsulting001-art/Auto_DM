@@ -1,5 +1,5 @@
 import { useCallback, useId, useMemo, useState } from 'react';
-import { Link, NavLink, useSearchParams } from 'react-router-dom';
+import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import { Info } from 'lucide-react';
 import { Banner, Button, Chip, ChipRow, EmptyState, ErrorState, NotFoundState, Spinner, TextField } from '../../../design/index.jsx';
 import { formatDateTime } from '../../../lib/format.js';
@@ -43,6 +43,30 @@ export function SectionTabs({ label, links }) {
   );
 }
 
+/**
+ * Insights' three areas, as tabs above each area's own sections: Traffic and Reports are tabs of Insights, not menu entries
+ * (MENU-CLEANUP-2026-12-14). `paths` are the addresses that belong to each area.
+ */
+export const INSIGHTS_AREAS = Object.freeze([
+  { to: '/analytics', label: 'Instagram', paths: ['/analytics'] },
+  { to: '/traffic', label: 'Traffic', paths: ['/traffic', '/explore', '/funnels', '/cohorts'] },
+  { to: '/reports', label: 'Reports', paths: ['/reports', '/settings/api-keys'] },
+]);
+
+export function AreaTabs() {
+  const { pathname } = useLocation();
+  const here = (paths) => paths.some((path) => pathname === path || pathname.startsWith(`${path}/`));
+  return (
+    <nav aria-label="Insights areas">
+      <div className="chip-row an-tabs">
+        {INSIGHTS_AREAS.map((area) => (
+          <Link key={area.to} className={here(area.paths) ? 'chip active' : 'chip'} to={area.to} aria-current={here(area.paths) ? 'page' : undefined}>{area.label}</Link>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
 export const INSIGHTS_LINKS = Object.freeze([
   { to: '/analytics', label: 'Instagram' },
   { to: '/analytics/content', label: 'Posts and reels', end: false },
@@ -52,7 +76,7 @@ export const INSIGHTS_LINKS = Object.freeze([
   { to: '/analytics/funnels', label: 'Funnels', end: false },
   { to: '/analytics/sources', label: 'Sales sources' },
 ]);
-export const InsightsTabs = () => <SectionTabs label="Insights sections" links={INSIGHTS_LINKS} />;
+export const InsightsTabs = () => <><AreaTabs /><SectionTabs label="Insights sections" links={INSIGHTS_LINKS} /></>;
 
 export const TRAFFIC_LINKS = Object.freeze([
   { to: '/traffic', label: 'Overview' },
@@ -61,7 +85,7 @@ export const TRAFFIC_LINKS = Object.freeze([
   { to: '/cohorts', label: 'Cohorts' },
   { to: '/traffic/tags', label: 'Pixels and tags' },
 ]);
-export const TrafficTabs = () => <SectionTabs label="Traffic sections" links={TRAFFIC_LINKS} />;
+export const TrafficTabs = () => <><AreaTabs /><SectionTabs label="Traffic sections" links={TRAFFIC_LINKS} /></>;
 
 export const SAFETY_LINKS = Object.freeze([
   { to: '/reach-guard', label: 'Reach Guard' },
@@ -74,7 +98,7 @@ export const REPORT_LINKS = Object.freeze([
   { to: '/reports/scheduled', label: 'Scheduled' },
   { to: '/settings/api-keys', label: 'API keys' },
 ]);
-export const ReportTabs = () => <SectionTabs label="Reports sections" links={REPORT_LINKS} />;
+export const ReportTabs = () => <><AreaTabs /><SectionTabs label="Reports sections" links={REPORT_LINKS} /></>;
 
 const isMissing = (error) => error?.status === 404;
 

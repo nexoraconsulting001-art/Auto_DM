@@ -59,7 +59,6 @@ test('each feature asks for the same access as the API routes behind it', () => 
     orders: ["staffWith('orders')", 'orders.list'],
     customers: ["staffWith('customers')", 'customers.list'],
     activity: ["staffWith('automations')", 'activity.list'],
-    settings: ['MANAGERS', 'settings.get'],
     'brand-kit': ['MANAGERS', 'brandKit.get'],
   };
   for (const [feature, [access, routeId]] of Object.entries(expected)) {
@@ -67,6 +66,14 @@ test('each feature asks for the same access as the API routes behind it', () => 
     const named = access.startsWith('staffWith') ? { permission: access.slice(11, -2), roles: ['owner', 'manager', 'staff'] } : { roles: ['owner', 'manager'] };
     assert.deepEqual({ permission: routes[routeId].access.permission, roles: [...routes[routeId].access.roles] }, { permission: named.permission, roles: named.roles }, routeId);
   }
+  // Settings is the menu's one Settings item (MENU-CLEANUP-2026-12-14): its links are for everyone signed in, and the store form
+  // behind settings.get (owner and manager) is only rendered, so only asked for, by them.
+  assert.ok(featureIndex('settings').includes('access: SIGNED_IN'), 'settings');
+  assert.deepEqual([...routes['settings.get'].access.roles], ['owner', 'manager'], 'settings.get');
+  const settingsPage = sources.find(({ file }) => file.endsWith('features/settings/SettingsPage.jsx')).text;
+  assert.match(settingsPage, /\{allowed\(MANAGERS\) && <StoreSettings \/>\}/);
+  assert.equal(settingsPage.match(/api\.settings\.get/g).length, 1, 'settings.get is asked for in one place');
+  assert.match(settingsPage.slice(settingsPage.indexOf('function StoreSettings')), /^function StoreSettings\(\) \{\n {2}const settings = useQuery\(\{ queryKey: \['settings'\], queryFn: api\.settings\.get \}\);/);
 });
 
 test('the console calls only methods the shared client has', () => {
@@ -80,7 +87,8 @@ test('the console imports nothing the Docker build doesn\'t copy', () => {
   for (const { file, text } of sources) {
     for (const [, target] of text.matchAll(/from '([^']+)'/g)) {
       if (target.startsWith('@contracts/')) {
-        assert.equal(target, '@contracts/access.js', `${file}: importing the rest of the contract would pull zod into the page`);
+        // The access rules and the switches (MENU-CLEANUP-2026-12-14) are plain data with no imports; the rest would pull in zod.
+        assert.ok(['@contracts/access.js', '@contracts/switches.js'].includes(target), `${file}: importing the rest of the contract would pull zod into the page`);
       } else if (target.startsWith('.')) {
         const resolved = path.resolve(repoRoot, path.dirname(file), target);
         assert.ok(resolved.startsWith(path.join(repoRoot, 'console', 'src')), `${file}: ${target}`);

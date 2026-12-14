@@ -668,6 +668,71 @@ textarea.field-control {
     margin: auto;
     border-radius: var(--radius-card);
   }
+  /* The seller's menu in groups, one open at a time, compact enough to fit a laptop screen (about 768px tall) unscrolled. */
+  .sidenav-seller {
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-3);
+  }
+  .sidenav-seller .sidenav-logo {
+    height: 22px;
+  }
+  .sidenav-seller .workspace {
+    min-height: 40px;
+    padding-block: 3px;
+  }
+  .sidenav-seller .sidenav-list {
+    gap: 1px;
+  }
+  .sidenav-seller .sidenav-link {
+    min-height: 30px;
+    gap: var(--space-2);
+  }
+  .sidenav-group {
+    list-style: none;
+  }
+  .sidenav-sublist {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: 1px 0 var(--space-1);
+    padding: 0;
+    list-style: none;
+  }
+  .sidenav-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 26px;
+    padding: 0 var(--space-3);
+    border: 0;
+    border-radius: var(--radius-small);
+    background: transparent;
+    color: var(--on-ink-2);
+    font-size: var(--text-caption);
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  .sidenav-heading:hover {
+    color: var(--on-ink);
+  }
+  .sidenav-heading:focus-visible {
+    outline-color: var(--haldi);
+  }
+  .sidenav-heading[aria-expanded='true'] svg {
+    transform: rotate(180deg);
+  }
+}
+
+.sheet-heading {
+  padding: var(--space-3) var(--space-3) var(--space-1);
+  color: var(--ink-3);
+  font-size: var(--text-caption);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 /* Shown while Bhava's team is inside a business (shell/OperatorBanner.jsx). Accent for read-only, ink once changes are on. */

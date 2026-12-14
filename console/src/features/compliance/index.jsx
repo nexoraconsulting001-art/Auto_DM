@@ -1,5 +1,4 @@
 import { Suspense, lazy } from 'react';
-import { ShieldCheck } from 'lucide-react';
 import { staffWith } from '@contracts/access.js';
 import home from '../home/index.jsx';
 
@@ -19,7 +18,6 @@ home.routes = home.routes.map((route) => (route.index
 export default {
   name: 'compliance',
   access: staffWith('automations'),
-  nav: { to: '/compliance', label: 'Compliance', icon: ShieldCheck, order: 64 },
   routes: [
     { path: 'compliance', element: <CompliancePage /> },
     { path: 'compliance/log', element: <ComplianceLogPage /> },

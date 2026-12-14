@@ -1,5 +1,4 @@
 import { lazy } from 'react';
-import { CircleUserRound } from 'lucide-react';
 import { SIGNED_IN } from '@contracts/access.js';
 // The business this tab works in, and the watch that signs a revoked session out without a reload: both start with the console.
 import './live.js';
@@ -13,6 +12,5 @@ const AccountPage = lazy(() => import('./AccountPage.jsx'));
 export default {
   name: 'account',
   access: SIGNED_IN,
-  nav: { to: '/settings/account', label: 'Your account', icon: CircleUserRound, order: 78 },
   routes: [{ path: 'settings/account', element: <AccountPage /> }],
 };

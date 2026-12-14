@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { MANAGERS } from '@contracts/access.js';
+import { switchedOn } from '@contracts/switches.js';
 import { useFeedback } from '../../components/feedback.jsx';
 import { Banner, Button, EmptyState, FieldGroup, PageHeader, Panel, TextAreaField, Toggle } from '../../design/index.jsx';
 import { api } from '../../lib/api/index.js';
@@ -27,17 +28,20 @@ function SettingsForm({ settings }) {
 
   return (
     <form className="stack" onSubmit={save} noValidate>
-      <Panel title="Order on WhatsApp">
-        <p className="muted">A second button on each product that opens the shopper’s WhatsApp with a message to you. A product can show or hide it for itself.</p>
-        {settings.whatsappAvailable
-          ? <p className="field-hint">Messages go to {settings.whatsappNumber}.</p>
-          : <Banner tone="warn">The button can’t show yet. Save your WhatsApp number in <Link to="/settings">Settings</Link>, and check that your plan includes it.</Banner>}
-        <Toggle label="Show the button on my products" {...form.toggle('whatsappOrder')} />
-        <FieldGroup>
-          <TextAreaField label="Message the shopper sends" rows={3} maxLength={500} hint="Keep {product}. You can also use {price} and {url}." {...form.field('whatsappTemplate')} />
-        </FieldGroup>
-        <p className="p3-consent" aria-label="Example message">{templatePreview(form.values.whatsappTemplate)}</p>
-      </Panel>
+      {/* Off with the WhatsApp switch (@contracts/switches.js), as the button on the buyer pages is. */}
+      {switchedOn('whatsapp') && (
+        <Panel title="Order on WhatsApp">
+          <p className="muted">A second button on each product that opens the shopper’s WhatsApp with a message to you. A product can show or hide it for itself.</p>
+          {settings.whatsappAvailable
+            ? <p className="field-hint">Messages go to {settings.whatsappNumber}.</p>
+            : <Banner tone="warn">The button can’t show yet. Save your WhatsApp number in <Link to="/settings">Settings</Link>, and check that your plan includes it.</Banner>}
+          <Toggle label="Show the button on my products" {...form.toggle('whatsappOrder')} />
+          <FieldGroup>
+            <TextAreaField label="Message the shopper sends" rows={3} maxLength={500} hint="Keep {product}. You can also use {price} and {url}." {...form.field('whatsappTemplate')} />
+          </FieldGroup>
+          <p className="p3-consent" aria-label="Example message">{templatePreview(form.values.whatsappTemplate)}</p>
+        </Panel>
+      )}
 
       <Panel title="On every landing page">
         <Toggle label="Show more reels from the same category" {...form.toggle('moreReels')} />

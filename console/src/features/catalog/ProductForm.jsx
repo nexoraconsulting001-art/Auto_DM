@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { Plus, Trash2 } from 'lucide-react';
+import { switchedOn } from '@contracts/switches.js';
 import { PhotoManager } from '../../components/images.jsx';
 import { Button, Chip, ErrorState, FieldGroup, IconButton, Panel, SelectField, Spinner, TextAreaField, TextField, Toggle } from '../../design/index.jsx';
 import { WHATSAPP_CHOICES, variantLabel, variantsFor } from './form.js';
@@ -141,9 +142,12 @@ export function ProductForm({ form, categories }) {
         <FieldGroup>
           <TextField label="Product link on your website" type="url" inputMode="url" placeholder="https://" hint="Optional. Buttons on your pages open this address directly." {...form.field('externalUrl')} />
         </FieldGroup>
-        <SelectField label="Order on WhatsApp button" {...form.field('whatsappOrder')}>
-          {WHATSAPP_CHOICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </SelectField>
+        {/* Off with the WhatsApp switch (@contracts/switches.js): the product keeps its answer, and the buyer pages show no button. */}
+        {switchedOn('whatsapp') && (
+          <SelectField label="Order on WhatsApp button" {...form.field('whatsappOrder')}>
+            {WHATSAPP_CHOICES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </SelectField>
+        )}
       </Panel>
 
       <Panel title="Photos">
