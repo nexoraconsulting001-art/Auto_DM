@@ -148,4 +148,11 @@ const NOT_INCLUDED_ROUTES = Object.freeze([
 export const planRefusalReason = (routeId) => (NOT_INCLUDED_ROUTES.includes(routeId) ? 'plan.not_included' : 'plan');
 
 /** True for the two codes the router answers from the route table. */
-export const isPlanRefusal = (error) => error?.code === 'plan.feature_off' || error?.code === 'plan.limit_reached';
+export const isPlanCode = (code) => code === 'plan.feature_off' || code === 'plan.limit_reached';
+
+/**
+ * True for every refusal because of the plan: the router's two codes, and a handler's own refusal whose reason says so ('plan',
+ * 'plan.not_included', 'plan.fair_use'). The server logs these as api.plan_refused and the console shows them as an upgrade note,
+ * never as a failure (HOME-FREE-PLAN-2026-12-14).
+ */
+export const isPlanRefusal = (error) => isPlanCode(error?.code) || /^plan(\.|$)/.test(String(error?.reason ?? ''));

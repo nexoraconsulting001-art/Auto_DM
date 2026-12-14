@@ -1,7 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 import { APPS, APP_HEADERS, APP_PLATFORMS, isBelowMinimum } from '../../contracts/accounts.js';
-import { ApiError, IdText, isAllowed, maskShopperContacts, planLimitMessage, planOffMessage, planRefusalReason, routeList, routes } from '../../contracts/api/index.js';
+import { ApiError, IdText, isAllowed, isPlanRefusal, maskShopperContacts, planLimitMessage, planOffMessage, planRefusalReason, routeList, routes } from '../../contracts/api/index.js';
 import { log } from '../../platform/log.js';
 import { currentTenant, tenantId, withTenant } from '../../tenancy.js';
 import { auditImpersonated, checkOperator, isOperatorWrite, operatorSession, serviceWrite } from './operator.js';
@@ -108,6 +108,11 @@ function uploader({ field, maxBytes, mimeTypes, tooLarge }) {
 
 /** Refused and missing lookups are logged with ids only: another business's id ends up here (PRD 11, R-01). */
 function logRefusal(err, route, req) {
+  // A plan refusal, the router's or a handler's own (HOME-FREE-PLAN-2026-12-14): which route, which business, and why. Ids only.
+  if (err instanceof ApiError && isPlanRefusal(err)) {
+    log.info('api.plan_refused', { route: route.id, tenantId: currentTenant()?.id ?? null, code: err.code, reason: err.reason ?? null, feature: err.feature ?? null, plan: err.plan ?? null, userId: req.user?.id ?? null });
+    return;
+  }
   if (err?.code !== 'not_found' && err?.code !== 'forbidden') return;
   const target = /^\d{1,40}$/.test(req.params.id ?? '') ? req.params.id : undefined;
   log.warn(`api.${err.code}`, { route: route.id, userId: req.user?.id ?? null, role: req.user?.role ?? null, target });
