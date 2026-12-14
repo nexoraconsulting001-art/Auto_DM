@@ -101,6 +101,14 @@ export async function openBilling(t, { settings = BHAVA, overrides = {} } = {}) 
     return hit(app, BILLING_WEBHOOK.path, { method: 'POST', body: raw, headers: { 'content-type': 'application/json', ...(sig === null ? {} : { [SIGNATURE_HEADERS.razorpay]: sig }), [SIGNATURE_HEADERS.razorpayEventId]: eventId } });
   };
   world.events = () => world.sql(`SELECT * FROM provider_webhook_events WHERE scope = 'billing' ORDER BY id`);
+  /**
+   * Offers again plans or add-ons the pricing of 2026-12-14 stopped offering (plans.offered, addons.offered, migration 1053),
+   * as the Platform Console can: for tests about how billing handles them once bought, not about what is offered.
+   */
+  world.offer = async ({ plans = [], addons = [] } = {}) => {
+    if (plans.length) await world.sql('UPDATE plans SET offered = true WHERE code = ANY($1::text[])', [plans]);
+    if (addons.length) await world.sql('UPDATE addons SET offered = true WHERE code = ANY($1::text[])', [addons]);
+  };
   return world;
 }
 

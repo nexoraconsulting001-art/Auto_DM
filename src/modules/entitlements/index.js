@@ -21,9 +21,11 @@ const ENTITLEMENT_LOCK = 4_242_140;
  *
  * Phase 7 (PRD 5.7, 5.20):
  *
- *   await repos.entitlements.lowestPlan(['store.checkout'])                 { code, name } of the lowest plan that includes any of
- *                                                                           them, or null when only an add-on or an override can
- *   await repos.entitlements.lowestPlan(['automations'], { moreThan: 3 })   the lowest plan whose limit is higher (or none at all)
+ *   await repos.entitlements.lowestPlan(['store.checkout'])                 { code, name } of the lowest offered plan (plans.offered,
+ *                                                                           migration 1053) that includes any of them; { notYet: true }
+ *                                                                           when only a plan not offered does (never named in a
+ *                                                                           prompt); null when only an add-on or an override can
+ *   await repos.entitlements.lowestPlan(['automations'], { moreThan: 3 })   the same, for a plan whose limit is higher (or none at all)
  *   await repos.entitlements.all()                                          { plan, features: { name: { on, limit } } }: the plan's
  *                                                                           rows with this business's overrides, for billing.features
  *
@@ -97,15 +99,20 @@ export function entitlementsRepo(db) {
     async clearOverride(feature) {
       await db.query('DELETE FROM tenant_features WHERE tenant_id = $1 AND feature = $2', [tenantId(), String(feature)]);
     },
-    /** The lowest plan that includes any of `features`; with moreThan, the lowest whose limit for it is higher or absent. Null when no plan does. */
+    /**
+     * The lowest offered plan that includes any of `features`; with moreThan, the lowest whose limit for it is higher or
+     * absent. An upgrade prompt names only a plan the owner can choose: when only a plan that is not offered has it (the
+     * app plans t4 and t5), { notYet: true }, and the prompt says it isn't available yet. Null when no plan does.
+     */
     async lowestPlan(features, { moreThan } = {}) {
       const [row] = await db.query(
-        `SELECT p.code, p.name FROM plan_features f JOIN plans p ON p.code = f.plan_code
+        `SELECT p.code, p.name, p.offered FROM plan_features f JOIN plans p ON p.code = f.plan_code
          WHERE f.feature = ANY($1::text[]) AND ($2::integer IS NULL OR f.limit_value IS NULL OR f.limit_value > $2)
-         ORDER BY p.rank LIMIT 1`,
+         ORDER BY p.offered DESC, p.rank LIMIT 1`,
         [[features].flat().map(String), Number.isFinite(moreThan) ? moreThan : null],
       );
-      return row ? { code: row.code, name: row.name } : null;
+      if (!row) return null;
+      return row.offered ? { code: row.code, name: row.name } : { notYet: true };
     },
     /** Everything this business has: its plan's features with its own overrides on top. A feature switched off by an override is listed as off. */
     async all() {

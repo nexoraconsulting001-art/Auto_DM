@@ -85,6 +85,9 @@ test('the webhook: bodies that are not events are refused; the event id is the h
 
 test('events stored and ignored: unknown kinds, unknown bills and subscriptions (with an ops alert only when money was taken), uncaptured payments', async (t) => {
   const w = await openBilling(t);
+  // Not offered since migration 1053; offered again here, as the Platform Console can, because this test is about how billing
+  // handles it once bought, not about what is offered (test/final/billing/offered-guards.test.js).
+  await w.offer({ addons: ['whatsapp'] });
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const s = await shop.sub();

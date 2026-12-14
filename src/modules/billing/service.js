@@ -19,8 +19,9 @@ import { createReferralDays, paidUntil } from './referral-days.js';
  *
  *   catalog() / plan()                         what the owner may buy (the offered plans and add-ons, migration 1053, and
  *                                              always the business's own plan), and what the business is on
- *   change({ plan, cycle }, user)              an upgrade once its difference is paid (M3); a downgrade or a cycle change at the period's end
- *   addItem({ code, quantity, requestKey }, user) / removeItem(id, user)
+ *   change({ plan, cycle }, user)              an upgrade once its difference is paid (M3); a downgrade or a cycle change at the period's end.
+ *                                              Only to an offered plan, or the one the business is on (notOffered)
+ *   addItem({ code, quantity, requestKey }, user) / removeItem(id, user)   only an offered add-on is bought; what is held stays
  *   invoices.list(query) / invoices.get(id)    Bhava's invoices and credit notes to this business
  *   applyCharge / applyFailure / ...           what the provider's webhooks do (webhooks.js routes them here)
  *   renewals()                                 queues the next period's add-on lines; makes the monthly pass-through bills
@@ -92,7 +93,12 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
   const complete = (s) => Boolean(s?.legal_name && s.state_code && s.sac);
   const tenantOf = async (q) => (await q.query('SELECT id, name, legal_name, plan, billing_cycle FROM tenants WHERE id = $1', [tenantId()]))[0];
   const subOf = async (q, { forUpdate = false } = {}) => (await q.query(`SELECT * FROM subscriptions WHERE tenant_id = $1${forUpdate ? ' FOR UPDATE' : ''}`, [tenantId()]))[0] ?? null;
-  const planOf = async (q, code) => (await q.query('SELECT code, name, rank FROM plans WHERE code = $1', [code]))[0] ?? null;
+  const planOf = async (q, code) => (await q.query('SELECT code, name, rank, offered FROM plans WHERE code = $1', [code]))[0] ?? null;
+  /**
+   * A plan or add-on the owner's screens no longer offer (plans.offered, addons.offered, migration 1053) is never bought
+   * by a direct call either. The business's own plan stays its own: a cycle change or a move back to it is allowed.
+   */
+  const notOffered = (what) => new ApiError('conflict', `This ${what} isn’t available.`, { reason: 'not_offered' });
   const priceOf = async (q, plan, cycle) => (await q.query('SELECT amount_paise FROM plan_prices WHERE plan_code = $1 AND cycle = $2', [plan, cycle]))[0];
   const offerRow = async (q, code) => (code ? (await q.query('SELECT * FROM offers WHERE code = $1', [code]))[0] ?? null : null);
   const asOffer = (row) => (row ? { code: row.code, name: row.name, percentOff: Number(row.percent_off), forLife: Boolean(row.for_life), appliesTo: row.applies_to } : null);
@@ -473,10 +479,12 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
   }
 
   async function change({ plan: target, cycle: wanted }, user) {
-    if (!(await planOf(db, target))) throw new ApiError('validation_failed', 'Choose a plan.', { fields: { plan: 'Choose a plan' } });
+    const targetPlan = await planOf(db, target);
+    if (!targetPlan) throw new ApiError('validation_failed', 'Choose a plan.', { fields: { plan: 'Choose a plan' } });
     const settings = await settingsOf(db);
     const before = await subOf(db);
     const tenant = await tenantOf(db);
+    if (!targetPlan.offered && target !== tenant.plan) throw notOffered('plan');
     const cycle = target === 'free' ? tenant.billing_cycle : wanted ?? before?.next_cycle ?? before?.cycle ?? tenant.billing_cycle ?? 'monthly';
     const actor = `user:${user.id}`;
 
@@ -498,6 +506,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     try {
       result = await locked(async (t) => {
         const tNow = await tenantOf(t);
+        // Asked again under the lock: the plan the business is on may have changed since, and so may what is offered.
+        if (!(await planOf(t, target)).offered && target !== tNow.plan) throw notOffered('plan');
         const s = await subOf(t, { forUpdate: true });
         const audit = (effective) => writeAudit(t, { actor, action: 'billing.change', target: 'plan', details: { from: tNow.plan, to: target, cycle, effective } });
         const live = s && s.provider_subscription_id && s.status !== 'cancelled';
@@ -894,6 +904,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
           if (again.addon_code !== addon.code || Number(again.quantity) !== quantity) throw new ApiError('conflict', 'That request was already used for something else.', { reason: 'request_key' });
           return { row: again, fresh: false };
         }
+        // A new purchase only of an offered add-on; an item already held keeps running, and a repeated request answers it.
+        if (!addon.offered) throw notOffered('add-on');
         const tenant = await tenantOf(t);
         const s = await subOf(t, { forUpdate: true });
         const items = await runningItems(t);

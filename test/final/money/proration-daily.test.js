@@ -12,11 +12,13 @@ const periodLeft = (w, shop, { gone, left }) => w.sql(
 
 test('R9-BILL 1: the default proration is daily', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management'] }); // not offered since 1053; this file is about billing them, not offering them
   assert.equal((await w.one('SELECT proration FROM billing_settings')).proration, 'daily');
 });
 
 test('R9-BILL 1: a service bought with 10 of 30 days left is charged for 10 days', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   await periodLeft(w, shop, { gone: '20 days', left: '10 days' });
@@ -30,6 +32,7 @@ test('R9-BILL 1: a service bought with 10 of 30 days left is charged for 10 days
 
 test('R9-BILL 1: a monthly add-on on a yearly plan with 100 days left is charged for 100 of 365 days', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1', 'yearly');
   await periodLeft(w, shop, { gone: '265 days', left: '100 days' });
@@ -42,6 +45,7 @@ test('R9-BILL 1: a monthly add-on on a yearly plan with 100 days left is charged
 
 test('R9-BILL 1: a DM pack still costs a whole month (its units are a month’s)', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   await periodLeft(w, shop, { gone: '20 days', left: '10 days' });
@@ -53,6 +57,7 @@ test('R9-BILL 1: a DM pack still costs a whole month (its units are a month’s)
 
 test('R9-BILL 1: a plan upgrade with 10 of 30 days left is charged the difference for 10 days, by default', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   await periodLeft(w, shop, { gone: '20 days', left: '10 days' });
@@ -65,6 +70,7 @@ test('R9-BILL 1: a plan upgrade with 10 of 30 days left is charged the differenc
 
 test('R9-BILL 1: with proration none chosen, the same service is charged for the month begun', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management'] }); // not offered since 1053; this file is about billing them, not offering them
   await w.sql(`UPDATE billing_settings SET proration = 'none'`);
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');

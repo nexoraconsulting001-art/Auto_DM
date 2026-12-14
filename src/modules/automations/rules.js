@@ -91,7 +91,7 @@ function checkSchedule({ startsAt, endsAt, dailyStart, dailyEnd }) {
  */
 async function featureOff(repos, feature, field, why) {
   const plan = await repos.entitlements.lowestPlan([feature]);
-  return new ApiError('plan.feature_off', `${planOffMessage(plan?.name)}. ${why}`, { reason: 'plan', feature, plan: plan?.code, fields: { [field]: why } });
+  return new ApiError('plan.feature_off', `${planOffMessage(plan)}. ${why}`, { reason: 'plan', feature, plan: plan?.code, fields: { [field]: why } });
 }
 
 async function checkPlan(input, { repos }) {

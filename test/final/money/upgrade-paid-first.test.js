@@ -111,7 +111,8 @@ test('M3: an upgrade left unpaid ends with its pay window and is never granted; 
   const w = await openBilling(t);
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
-  assert.equal((await shop.change('t4')).status, 200);
+  // t3, the dearest plan still offered (t4 is not since migration 1053): any upgrade left unpaid ends the same way.
+  assert.equal((await shop.change('t3')).status, 200);
   await w.sql(`UPDATE billing_charges SET expires_at = now() - interval '1 minute' WHERE tenant_id = $1 AND kind = 'plan'`, [shop.tenant.id]);
   const done = await w.billing.reconcile.run();
   assert.equal(done.billsEnded, 1, JSON.stringify(done));

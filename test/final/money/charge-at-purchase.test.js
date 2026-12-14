@@ -20,6 +20,7 @@ const alertsOf = (w, kind) => w.sql(`SELECT * FROM alerts WHERE audience = 'ops'
 
 test('M-1: five DM packs are charged when bought, granted only once paid, and removing them later takes nothing back', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management', 'ai_replies'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const res = await shop.api('POST', '/billing/items', item('dm_pack', { quantity: 5 }));
@@ -57,6 +58,7 @@ test('M-1: five DM packs are charged when bought, granted only once paid, and re
 
 test('M-1: an add-on is granted only once paid, and the renewal after carries it like the plan', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management', 'ai_replies'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const res = await shop.api('POST', '/billing/items', item('whatsapp'));
@@ -84,6 +86,7 @@ test('M-1: an add-on is granted only once paid, and the renewal after carries it
 
 test('M-1: with proration none a monthly add-on on a yearly plan is charged for the months begun of the year left, not twelve', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management', 'ai_replies'] }); // not offered since 1053; this file is about billing them, not offering them
   // 'none' (a month begun is a month) is still a choice in the console; the default is 'daily' (migration 1036, PROVISIONAL).
   await w.sql(`UPDATE billing_settings SET proration = 'none'`);
   const shop = await w.business({ state: '29' });
@@ -99,6 +102,7 @@ test('M-1: with proration none a monthly add-on on a yearly plan is charged for 
 
 test('M-1: a purchase is billed once and paid once: a lost answer, a repeated request, a repeated webhook and the reconcile', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management', 'ai_replies'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   // Razorpay makes the bill but the answer is lost.
@@ -125,6 +129,7 @@ test('M-1: a purchase is billed once and paid once: a lost answer, a repeated re
 
 test('M-1: a payment whose webhook never came is found by the reconcile and granted once', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management', 'ai_replies'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const res = await shop.api('POST', '/billing/items', item('dm_pack'));
@@ -143,6 +148,7 @@ test('M-1: a payment whose webhook never came is found by the reconcile and gran
 
 test('M-1: a purchase not paid is never granted: removed, its bill is cancelled; left, it ends when its pay window does', async (t) => {
   const w = await openBilling(t);
+  await w.offer({ addons: ['whatsapp', 'reel_management', 'ai_replies'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const removed = await shop.api('POST', '/billing/items', item('ai_replies'));

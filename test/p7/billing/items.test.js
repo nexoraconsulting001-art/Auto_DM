@@ -14,6 +14,9 @@ const linesOf = async (shop) => {
 
 test('F-85, F-116, F-81: an add-on, a service, a pack and a setup bought mid-period are each charged as their own line, then renew with the plan', async (t) => {
   const w = await openBilling(t);
+  // These add-ons are no longer offered (migration 1053); offered again here, as the Platform Console can, because this test
+  // is about how billing charges them, not about what is offered (test/final/billing/offered-guards.test.js).
+  await w.offer({ addons: ['whatsapp', 'reel_management', 'setup_automation'] });
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
 
@@ -71,6 +74,10 @@ test('F-85, F-116, F-81: an add-on, a service, a pack and a setup bought mid-per
 
 test('what may not be bought is refused: an unknown code, a plan too low, something included, a second of one, Free with no subscription', async (t) => {
   const w = await openBilling(t);
+  // The add-ons below are no longer offered (migration 1053); offered again here so each is refused for the reason this test
+  // is about (plan, included, one only, switched off, no subscription), and hidden again before the catalog check at the end.
+  const hidden = ['loyalty', 'whatsapp', 'ai_replies', 'story_dm_triggers', 'setup_automation'];
+  await w.offer({ addons: hidden });
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const code = async (c, extra) => {
@@ -97,6 +104,7 @@ test('what may not be bought is refused: an unknown code, a plan too low, someth
   assert.equal((await free.api('POST', '/billing/items', item('whatsapp'))).json.code, 'plan.feature_off');
   assert.equal((await free.api('POST', '/billing/items', item('dm_pack'))).json.code, 'plan.feature_off', 'Free buys no packs while the setting says so');
   assert.equal((await free.api('POST', '/billing/items', item('setup_automation'))).status, 409, 'nothing to charge it to yet');
+  await w.sql('UPDATE addons SET offered = false WHERE code = ANY($1::text[])', [hidden]);
   const catalog = (await free.api('GET', '/billing/catalog')).json;
   // Since the approved pricing (migration 1053) the catalog offers only extra DMs and an extra team member; WhatsApp and story
   // triggers are no longer listed there (buying one by code is still refused above for the plan).
@@ -106,6 +114,9 @@ test('what may not be bought is refused: an unknown code, a plan too low, someth
 
 test('a provider timeout with delivery unknown: the line is retried only with the same key, so it is charged once', async (t) => {
   const w = await openBilling(t);
+  // These add-ons are no longer offered (migration 1053); offered again here, as the Platform Console can, because this test
+  // is about how billing charges them, not about what is offered (test/final/billing/offered-guards.test.js).
+  await w.offer({ addons: ['reel_management'] });
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   await w.rzp.post('/faults', { kind: 'partial', then: 'timeout', match: { method: 'POST', path: '/v1/invoices' } });

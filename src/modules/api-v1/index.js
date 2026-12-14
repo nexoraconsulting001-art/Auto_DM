@@ -46,7 +46,7 @@ async function checkPlan(route, { repos }, counters, call) {
     for (const name of names) on ||= await entitlements.can(name);
     if (!on) {
       const plan = await entitlements.lowestPlan(names);
-      throw new ApiError('plan.feature_off', planOffMessage(plan?.name), { reason: planRefusalReason(route.id), feature: names[0], plan: plan?.code });
+      throw new ApiError('plan.feature_off', planOffMessage(plan), { reason: planRefusalReason(route.id), feature: names[0], plan: plan?.code });
     }
   }
   if (route.limit) {
@@ -62,7 +62,7 @@ async function checkPlan(route, { repos }, counters, call) {
 /** The plan.limit_reached answer for a route's limit: the router's own refusal, and the database's when requests raced. */
 async function limitReached(route, entitlements, max, used) {
   const plan = await entitlements.lowestPlan([route.limit.feature], { moreThan: max });
-  return new ApiError('plan.limit_reached', planLimitMessage(max, plan?.name), { reason: planRefusalReason(route.id), feature: route.limit.feature, plan: plan?.code, limit: max, used });
+  return new ApiError('plan.limit_reached', planLimitMessage(max, plan), { reason: planRefusalReason(route.id), feature: route.limit.feature, plan: plan?.code, limit: max, used });
 }
 
 /**

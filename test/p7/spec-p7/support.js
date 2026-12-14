@@ -24,6 +24,19 @@ export const json = (res) => {
   }
 };
 export const sql = (world, text, params = []) => world.rawDb.platform.query(text, params);
+/**
+ * Offers again, for one test, plans or add-ons the pricing of 2026-12-14 stopped offering (plans.offered, addons.offered,
+ * migration 1053), as the Platform Console can, and hides them again after it (a file shares its world). For tests about how
+ * billing handles them once chosen, not about what is offered (test/final/billing/offered-guards.test.js).
+ */
+export async function offerForTest(world, t, { plans = [], addons = [] }) {
+  const set = (on) => Promise.all([
+    plans.length && sql(world, 'UPDATE plans SET offered = $2 WHERE code = ANY($1::text[])', [plans, on]),
+    addons.length && sql(world, 'UPDATE addons SET offered = $2 WHERE code = ANY($1::text[])', [addons, on]),
+  ]);
+  await set(true);
+  t.after(() => set(false));
+}
 export const one = async (world, text, params = []) => (await sql(world, text, params))[0];
 export const key = () => `req_${crypto.randomBytes(8).toString('hex')}`;
 

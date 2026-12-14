@@ -32,6 +32,8 @@ const KINDS = [
   'meta_access.dropped',
   // BETA-STEP: the owner's Instagram account was added as a tester of Bhava's Meta app.
   'beta.tester_added',
+  // REFERRAL-AND-GUARDS: free DMs landed for a referral whose business connected Instagram.
+  'referral.rewarded',
 ];
 
 let app;
@@ -300,7 +302,9 @@ test('the tables: four fenced tenant tables and push_devices for the platform al
   await sql(`UPDATE push_devices SET deleted_at = now(), token_enc = NULL, delete_reason = 'unregistered' WHERE id = $1`, [phone]);
 
   const columns = await sql(`SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'notified_at'`);
-  assert.deepEqual(columns.map((c) => c.table_name).sort(), ['alerts', 'report_deliveries'], 'the two outboxes that were waiting are marked as they are taken');
+  // REFERRAL-AND-GUARDS: referral_dm_rewards (migration 1070) is marked the same way when its in-app notice is written; the
+  // referrals module's own job takes it and goes through ctx.notify.emit, so it is not a source this module drains.
+  assert.deepEqual(columns.map((c) => c.table_name).sort(), ['alerts', 'referral_dm_rewards', 'report_deliveries'], 'the outboxes that were waiting are marked as they are taken');
   await sql('DELETE FROM notification_events WHERE tenant_id = ANY($1::int[])', [[app.tenant.id, other.id]]);
 });
 

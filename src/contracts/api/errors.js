@@ -77,10 +77,15 @@ const DEFAULT_MESSAGE = {
 /** The words of every plan refusal (user decision 2026-11-26), and where it sends the owner: the console's plans page. */
 export const PLAN_REFUSAL_MESSAGE = 'Not included in your current plan - upgrade';
 export const PLAN_UPGRADE_PATH = '/admin/billing';
-/** The message of a plan.feature_off answer: the decided words, naming the lowest plan that has it when there is one. */
-export const planOffMessage = (planName) => (planName ? `${PLAN_REFUSAL_MESSAGE} to the ${planName} plan` : PLAN_REFUSAL_MESSAGE);
+/** What an upgrade prompt says when only a plan that is not offered has it (entitlements.lowestPlan's { notYet: true }). */
+export const PLAN_NOT_YET_MESSAGE = 'This isn’t available yet';
+/**
+ * The message of a plan.feature_off answer: the decided words, naming the lowest plan that has it when there is one.
+ * `plan` is entitlements.lowestPlan()'s answer: { name }, { notYet: true } or null.
+ */
+export const planOffMessage = (plan) => (plan?.notYet ? PLAN_NOT_YET_MESSAGE : plan?.name ? `${PLAN_REFUSAL_MESSAGE} to the ${plan.name} plan` : PLAN_REFUSAL_MESSAGE);
 /** The message of a plan.limit_reached answer: the decided words, with the number the plan includes and the plan with more. */
-export const planLimitMessage = (limit, planName) => `${planOffMessage(planName)}${Number.isInteger(limit) ? ` (your plan includes ${limit})` : ''}`;
+export const planLimitMessage = (limit, plan) => `${planOffMessage(plan)}${Number.isInteger(limit) ? ` (your plan includes ${limit})` : ''}`;
 const PLAN_CODES = Object.freeze(['plan.feature_off', 'plan.limit_reached']);
 /**
  * The one refusal of a feature the plan does not include, for a handler that checks it itself (PLAN_IN_HANDLER): 403

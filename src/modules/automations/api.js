@@ -67,7 +67,7 @@ export function automationsApi(ctx) {
         // At the limit: the plan that has more, for the upgrade prompt.
         if (err?.code === 'plan.limit_reached' && !err.plan) {
           const more = await repos.entitlements.lowestPlan(['automations'], { moreThan: limit });
-          if (more) Object.assign(err, { plan: more.code, message: planLimitMessage(limit, more.name) });
+          if (more) Object.assign(err, { plan: more.code, message: planLimitMessage(limit, more) });
         }
         throw err;
       }

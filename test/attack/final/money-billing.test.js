@@ -21,6 +21,9 @@ const providerBills = async (w, shop) => {
 
 test('atk-money billing: six purchases of a one-only add-on at once, each with its own key, make one item and one provider charge', async (t) => {
   const w = await openBilling(t);
+  // Not offered since migration 1053; offered again here, as the Platform Console can, because this test is about how billing
+  // handles it once bought, not about what is offered (test/final/billing/offered-guards.test.js).
+  await w.offer({ addons: ['reel_management'] });
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const answers = await Promise.all(Array.from({ length: 6 }, () => shop.api('POST', '/billing/items', item('reel_management'))));

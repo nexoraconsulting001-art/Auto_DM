@@ -58,6 +58,7 @@ test('money-6: the repeat check reads only add-ons made since the line was first
 test('money-6: billing bounds every repeat check: a new item, its renewal and a closed month of pass-through costs', async (t) => {
   const { item, openBilling } = await import('../../p7/billing/support.js');
   const w = await openBilling(t);
+  await w.offer({ addons: ['reel_management'] }); // not offered since 1053; this file is about billing them, not offering them
   const shop = await w.business({ state: '29' });
   await shop.subscribe('t1');
   const searches = async () => (await w.rzp.get('/calls')).calls.filter((c) => c.method === 'GET' && String(c.path).startsWith('/v1/addons'));

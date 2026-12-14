@@ -13,7 +13,9 @@ import { tenantId } from '../../tenancy.js';
  * The demo business is never counted (the insert checks tenant_is_demo), and neither is a test send.
  *
  * The allowance is read from data on every ask: the plan's dms.monthly (or the business's override), plus the units of
- * every DM pack running this month. A plan change, a pack bought or the month turning applies to the very next send.
+ * every DM pack running this month, plus the free DMs of every referral reward covering this month (migration 1070: they
+ * count like a pack's units, and never as a pack bought). A plan change, a pack bought, a reward given or the month turning
+ * applies to the very next send.
  *
  * Holding at 100%. hasDmsLeft is asked by the gate at send time, in one statement that reads the month's count and every
  * DM already on its way (claimed by a worker, being sent, or accepted and not yet counted). A worker claims its job
@@ -63,9 +65,14 @@ function allowanceSql(withInFlight) {
      LEFT JOIN tenant_features o ON o.tenant_id = t.id AND o.feature = '${DM_LIMIT_FEATURE}'
      LEFT JOIN usage_months u ON u.tenant_id = t.id AND u.meter = 'dms' AND u.month = $3::date
      LEFT JOIN LATERAL (
-       SELECT sum(i.quantity::bigint * a.units) AS units, sum(i.quantity) AS packs
-       FROM subscription_items i JOIN addons a ON a.code = i.addon_code
-       WHERE i.tenant_id = t.id AND a.kind = 'pack' AND a.meter = 'dms' AND i.granted_at IS NOT NULL AND i.starts_at <= $2::timestamptz AND (i.ends_at IS NULL OR i.ends_at > $4::timestamptz)
+       SELECT sum(x.units) AS units, sum(x.packs) AS packs FROM (
+         SELECT i.quantity::bigint * a.units AS units, i.quantity AS packs
+         FROM subscription_items i JOIN addons a ON a.code = i.addon_code
+         WHERE i.tenant_id = t.id AND a.kind = 'pack' AND a.meter = 'dms' AND i.granted_at IS NOT NULL AND i.starts_at <= $2::timestamptz AND (i.ends_at IS NULL OR i.ends_at > $4::timestamptz)
+         UNION ALL
+         SELECT r.dms::bigint, 0 FROM referral_dm_rewards r
+         WHERE r.tenant_id = t.id AND r.starts_at <= $2::timestamptz AND r.ends_at > $4::timestamptz
+       ) x
      ) p ON true
      WHERE t.id = $1`;
 }
