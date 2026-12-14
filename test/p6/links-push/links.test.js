@@ -156,6 +156,9 @@ test('P-52 without the app, a DM link opens the web landing page with an install
     assert.ok(!(await (await get(app, dmLink, { ua: ANDROID_UA, headers: { 'x-app': 'shopper' } })).text()).includes('data-app-banner'), 'not inside the app');
 
     await liveApp(app, 'ios');
+    // An iOS app is Tier 5's (app.ios, migration 004), whose plan has the shop page (shop_page, Catalog and up): on Free the
+    // shop address is not a page (PAGE-SWEEP-2026-12-14 PS-3), so the business is put on the plan an iOS app comes with.
+    await app.db.platform.query(`UPDATE tenants SET plan = 't5' WHERE id = $1`, [app.tenant.id]);
     const ios = await (await get(app, '/shop?sort=newest', { ua: IPHONE_UA })).text();
     const meta = /<meta name="apple-itunes-app" content="([^"]+)">/.exec(ios)?.[1]?.replaceAll('&amp;', '&');
     assert.equal(meta, 'app-id=6449812345, app-argument=http://default.bhava.test/shop?sort=newest');

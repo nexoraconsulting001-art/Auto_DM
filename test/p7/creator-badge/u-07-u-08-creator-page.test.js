@@ -33,5 +33,11 @@ test('U-08: upgrading from Free to Tier 1 removes the mark at once, and no buyer
   assert.doesNotMatch(after.text, MARK);
   noPlatformName('The creator page after upgrading', after.text);
   noPlatformName('The creator page headers after upgrading', after.headers);
-  for (const pathname of ['/', '/shop']) await assertBuyerPageClean(app, priya, pathname);
+  await assertBuyerPageClean(app, priya, '/');
+  // Tier 1 has no shop page (shop_page is Catalog and up, migration 004): /shop sends the buyer to the creator page checked
+  // above, and the redirect itself names no platform (PAGE-SWEEP-2026-12-14 PS-3).
+  const shop = need(await hit(app, '/shop', { host: priya.host }), 302, 'The shop address on Tier 1');
+  assert.equal(shop.headers.location, buyerPaths.creatorPage('priya'), 'to the creator page');
+  noPlatformName('The shop redirect', shop.text);
+  noPlatformName('The shop redirect headers', shop.headers);
 });

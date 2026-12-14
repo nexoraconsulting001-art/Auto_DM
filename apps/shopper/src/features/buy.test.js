@@ -95,7 +95,10 @@ describe.each(brands)('%s', (name) => {
     expect(store.log.filter((c) => c.path === '/api/store/checkout')).toHaveLength(1);
     expect(store.log.filter((c) => c.path === '/api/store/otp/send')).toHaveLength(0);
     const sent = store.log.find((c) => c.path === '/api/store/checkout').body;
-    expect(JSON.stringify(sent)).not.toMatch(/paise|total|price|discount|fee/i);
+    // The idempotency key is a random UUID, whose hex can spell "fee": the money words are looked for in everything else.
+    const { idempotencyKey, ...rest } = sent;
+    expect(idempotencyKey).toMatch(/^key-/);
+    expect(JSON.stringify(rest)).not.toMatch(/paise|total|price|discount|fee/i);
     expect(sent.acceptTerms).toBe(true);
     expect(sent.consent.marketing).toEqual({ whatsapp: false, email: false });
     expect(sent.idempotencyKey).toMatch(/^key-/);

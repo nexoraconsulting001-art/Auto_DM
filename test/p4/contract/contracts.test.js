@@ -138,8 +138,10 @@ test('a Phase 4 route not built yet answers 501, and the Phase 0 store still ans
     assert.equal((await fetch(`${app.base}/p/${product.slug}`, { redirect: 'manual' })).status, 404);
     await app.db.platform.query('UPDATE tenants SET plan = $2 WHERE id = $1', [app.tenant.id, 't2']);
     assert.equal((await fetch(`${app.base}/p/${product.slug}`)).status, 200);
-    await app.db.platform.query('UPDATE tenants SET plan = $2 WHERE id = $1', [app.tenant.id, plan]);
+    // The shop page is Catalog's too (shop_page, migration 004; PAGE-SWEEP-2026-12-14 PS-3), so its sort is checked there.
     assert.equal((await fetch(`${app.base}/shop?sort=constructor`)).status, 200, 'a sort the store does not define falls back, never a 500');
+    await app.db.platform.query('UPDATE tenants SET plan = $2 WHERE id = $1', [app.tenant.id, plan]);
+    assert.equal((await fetch(`${app.base}/shop`, { redirect: 'manual' })).status, 404, 'no shop page on the business’s own plan (Free, no creator page)');
     const missing = await fetch(`${app.base}/nothing-here`);
     assert.equal(missing.status, 404);
     assert.match(await missing.text(), /doesn’t exist/, 'the store’s own 404, mounted last');

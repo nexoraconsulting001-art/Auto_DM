@@ -186,6 +186,8 @@ test('the app runs on two logins: sign-in, the token, a seller route and the sto
     const products = await fetch(`${app.base}/api/v1/products`, { headers: { authorization: `Bearer ${token}` } });
     assert.equal(products.status, 200);
     assert.equal((await fetch(`${app.base}/`)).status, 200);
+    // The shop page is Catalog and up (shop_page, migration 004; PAGE-SWEEP-2026-12-14 PS-3): the default business is on Free.
+    await app.db.platform.query(`UPDATE tenants SET plan = 't2' WHERE id = $1`, [app.tenant.id]);
     assert.equal((await fetch(`${app.base}/shop`)).status, 200);
     assert.equal((await fetch(`${app.base}/readyz`)).status, 200);
     assert.equal((await fetch(`${app.base}/api/v1/auth/me`, { headers: { authorization: 'Bearer nope' } })).status, 401);
