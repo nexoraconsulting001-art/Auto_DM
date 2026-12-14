@@ -2,11 +2,14 @@ import { log, reportError } from '../../platform/log.js';
 import { withTenant } from '../../tenancy.js';
 
 /**
- * Free DMs for a referral (REFERRAL-AND-GUARDS, migration 1070). The reward itself is given by the database, in the same
- * transaction as the Instagram connect that earns it (reward_referral_on_connect, run by the ig_accounts trigger when a
- * token is saved), so it is given once whatever runs again: one row per referral, per referred business and per Instagram
- * account. Its DMs count in the referrer's allowance through the meter (usage/meter.js), like a running DM pack, and the
- * usage module's every-minute sweep puts any DMs held at the limit back in the queue.
+ * Free DMs for a referral (REFERRAL-AND-GUARDS, migrations 1070 and 1090). The reward itself is given by the database, in
+ * the same transaction as the send that earns it: when the referred business, having connected Instagram through the
+ * referral (reward_referral_on_connect, run by the ig_accounts trigger when a token is saved, records the account), has a
+ * DM recorded as sent and its real DMs reach billing_settings.referral_dm_reward_after_dms (reward_referral_after_dms, run
+ * by the outbound_jobs trigger), under the referral row's lock, so it is given once whatever runs again: one row per
+ * referral, per referred business and per Instagram account. Its DMs count in the referrer's allowance through the meter
+ * (usage/meter.js), like a running DM pack, and the usage module's every-minute sweep puts any DMs held at the limit back
+ * in the queue.
  *
  * What is left here is telling the referrer, in-app, through the notifications service: each reward not yet told is
  * marked and its event written in one transaction inside the referrer's business, so two workers never tell it twice and a

@@ -9,7 +9,7 @@ const toSettings = (s) => ({
   graceDays: Number(s.grace_days), afterGrace: s.after_grace, proration: s.proration, yearlyMonths: Number(s.yearly_months), freeCanBuyPacks: Boolean(s.free_can_buy_packs),
   referralRewardPaise: Number(s.referral_reward_paise),
   referralDmRewardOn: Boolean(s.referral_dm_reward_on), referralDmRewardDms: Number(s.referral_dm_reward_dms), referralDmRewardMonths: Number(s.referral_dm_reward_months),
-  referralDmRewardMonthlyCap: Number(s.referral_dm_reward_monthly_cap),
+  referralDmRewardMonthlyCap: Number(s.referral_dm_reward_monthly_cap), referralDmRewardAfterDms: Number(s.referral_dm_reward_after_dms),
 });
 
 /** billing_settings columns the console may set, by the field that names each. Nothing else reaches the SQL. */
@@ -17,7 +17,7 @@ const SETTABLE = Object.freeze({
   legalName: 'legal_name', gstin: 'gstin', stateCode: 'state_code', address: 'address', sac: 'sac', taxRateBp: 'tax_rate_bp', statementDay: 'statement_day', graceDays: 'grace_days',
   afterGrace: 'after_grace', proration: 'proration', freeCanBuyPacks: 'free_can_buy_packs', referralRewardPaise: 'referral_reward_paise',
   referralDmRewardOn: 'referral_dm_reward_on', referralDmRewardDms: 'referral_dm_reward_dms', referralDmRewardMonths: 'referral_dm_reward_months',
-  referralDmRewardMonthlyCap: 'referral_dm_reward_monthly_cap',
+  referralDmRewardMonthlyCap: 'referral_dm_reward_monthly_cap', referralDmRewardAfterDms: 'referral_dm_reward_after_dms',
 });
 
 /**

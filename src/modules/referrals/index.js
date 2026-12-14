@@ -27,10 +27,12 @@ export { notePaymentMethod, normalizeReferralCode, paymentMarkKey, platformLinkI
  * - The credit, once, when the referred account starts a paid plan: the plan_changes trigger of migration 741 credits only
  *   a pending row, with billing_settings.referral_reward_paise, so a repeated paid event finds nothing to do. The credit is
  *   paid out to the referrer as free days of their plan by billing (billing/referral-days.js, R7-MONEY-3b, provisional).
- * - Free DMs to the referrer when the referred business first connects Instagram (migration 1070, rewards.js): given by
- *   the database in the connect's own transaction, once per referred business and per Instagram account, at most
- *   billing_settings.referral_dm_reward_monthly_cap a month; counted by the meter like a DM pack; the referrer is told
- *   in-app by the referrals.notify_rewards job.
+ * - Free DMs to the referrer once the referred business, having connected Instagram through the referral, has sent its
+ *   first billing_settings.referral_dm_reward_after_dms real DMs (migrations 1070 and 1090, rewards.js). The connect only
+ *   records the account and what rules it out; the reward is given by the database when a DM is recorded as sent (the
+ *   outbound_jobs trigger), in that send's own transaction, under the referral's lock: once per referred business and per
+ *   Instagram account, at most billing_settings.referral_dm_reward_monthly_cap a month counted in the month it is given;
+ *   counted by the meter like a DM pack; the referrer is told in-app by the referrals.notify_rewards job.
  * - A referral link is never put inside a DM (4.10): beforeAutomationLaunch refuses an automation whose link or messages
  *   carry one, or any link to the platform's own pages.
  * - referrals.get answers counts, states and dates only: nothing of a referred business is shown to the referrer.
@@ -40,7 +42,7 @@ const API = BILLING_ROUTE_OWNERS.referrals;
 export const referrals = {
   name: 'referrals',
   owns: {
-    migrations: ['741_signup_referrals.sql', '1046_payment_mark_key.sql', '1070_referral_connect_reward.sql'],
+    migrations: ['741_signup_referrals.sql', '1046_payment_mark_key.sql', '1070_referral_connect_reward.sql', '1090_referral_reward_after_dms.sql'],
     tables: ['seller_referral_codes', 'seller_referrals', 'seller_payment_marks', 'payment_mark_keys', 'referral_dm_rewards', 'referral_dm_reward_draws', 'referral_rewarded_instagram'],
     api: API, store: [], platform: [], jobs: [REWARD_NOTIFY_JOB],
   },
@@ -50,7 +52,8 @@ export const referrals = {
       const { repos, db, config } = ctx;
       const code = await repos.referralCodes.code();
       const [settings] = await db.query(
-        'SELECT referral_reward_paise, referral_dm_reward_on, referral_dm_reward_dms, referral_dm_reward_months, referral_dm_reward_monthly_cap FROM billing_settings LIMIT 1',
+        `SELECT referral_reward_paise, referral_dm_reward_on, referral_dm_reward_dms, referral_dm_reward_months, referral_dm_reward_monthly_cap,
+                referral_dm_reward_after_dms FROM billing_settings LIMIT 1`,
       );
       const rows = await db.query(
         `SELECT state, count(*)::int AS n, COALESCE(sum(reward_paise) FILTER (WHERE state = 'credited'), 0)::bigint AS credited
@@ -63,27 +66,32 @@ export const referrals = {
         counts[row.state] = row.n;
         creditedPaise += Number(row.credited);
       }
-      // Each referral by its stage (signed up, connected Instagram, rewarded): dates, the stage and the DMs only, newest first.
-      // A reward taken back (its referral blocked later, migration 1070) no longer counts: the referral shows as connected.
+      // Each referral by its stage (signed up, connected Instagram, active: sent its first DMs, rewarded): dates, the stage and
+      // the DMs only, newest first. A reward taken back (its referral blocked later, migration 1070) no longer counts.
       const list = await db.query(
-        `SELECT r.created_at, r.connected_at, d.dms, d.created_at AS rewarded_at
+        `SELECT r.created_at, r.connected_at, r.active_at, d.dms, d.created_at AS rewarded_at
          FROM seller_referrals r LEFT JOIN referral_dm_rewards d ON d.referral_id = r.id AND d.voided_at IS NULL
          WHERE r.tenant_id = $1 ORDER BY r.id DESC`,
         [tenantId()],
       );
       const iso = (v) => (v ? new Date(v).toISOString() : null);
       const all = list.map((row) => ({
-        stage: row.rewarded_at ? 'rewarded' : row.connected_at ? 'connected' : 'signed_up',
-        signedUpAt: iso(row.created_at), connectedAt: iso(row.connected_at), rewardedAt: iso(row.rewarded_at), dms: row.dms === null ? 0 : Number(row.dms),
+        stage: row.rewarded_at ? 'rewarded' : row.active_at ? 'active' : row.connected_at ? 'connected' : 'signed_up',
+        signedUpAt: iso(row.created_at), connectedAt: iso(row.connected_at), activeAt: iso(row.active_at ?? row.rewarded_at), rewardedAt: iso(row.rewarded_at),
+        dms: row.dms === null ? 0 : Number(row.dms),
       }));
-      // Every referral has signed up; a rewarded one has also connected.
-      const stages = { signed_up: all.length, connected: all.filter((r) => r.connectedAt).length, rewarded: all.filter((r) => r.stage === 'rewarded').length };
+      // Every referral has signed up; a rewarded one has also connected and been active.
+      const stages = {
+        signed_up: all.length, connected: all.filter((r) => r.connectedAt).length, active: all.filter((r) => r.activeAt).length,
+        rewarded: all.filter((r) => r.stage === 'rewarded').length,
+      };
       const rewardedDms = all.reduce((sum, r) => sum + r.dms, 0);
       return {
         code, link: referralLink(platformSiteUrlOf(config), code), rewardPaise: Number(settings?.referral_reward_paise ?? 0), counts, creditedPaise,
         dmReward: {
           on: Boolean(settings?.referral_dm_reward_on), dms: Number(settings?.referral_dm_reward_dms ?? 0),
           months: Number(settings?.referral_dm_reward_months ?? 0), monthlyCap: Number(settings?.referral_dm_reward_monthly_cap ?? 0),
+          afterDms: Number(settings?.referral_dm_reward_after_dms ?? 0),
         },
         stages, rewardedDms, referrals: all.slice(0, 100),
       };
