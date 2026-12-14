@@ -154,6 +154,8 @@ test('customers change their password; the owner can reset a forgotten one', asy
 test('owners see the owner bar and Edit buttons on the storefront; shoppers do not', async () => {
   const app = await startApp();
   try {
+    // The store's product page is Catalog and up (product_page, migration 1080); the default business starts on Free.
+    await app.db.platform.query("UPDATE tenants SET plan = 't2' WHERE id = $1", [app.tenant.id]);
     const { products } = await seedReel(app.repos, { n: 1 });
     const anon = await (await fetch(`${app.base}/p/${products[0].slug}`)).text();
     assert.doesNotMatch(anon, /owner-bar/);

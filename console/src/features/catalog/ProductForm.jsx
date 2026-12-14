@@ -2,7 +2,9 @@ import { Link } from 'react-router-dom';
 import { Plus, Trash2 } from 'lucide-react';
 import { switchedOn } from '@contracts/switches.js';
 import { PhotoManager } from '../../components/images.jsx';
-import { Button, Chip, ErrorState, FieldGroup, IconButton, Panel, SelectField, Spinner, TextAreaField, TextField, Toggle } from '../../design/index.jsx';
+import { Banner, Button, Chip, ErrorState, FieldGroup, IconButton, Panel, SelectField, Spinner, TextAreaField, TextField, Toggle } from '../../design/index.jsx';
+import { usePlanFeatures } from '../../lib/usePlan.js';
+import { WEB_LINK_HINT, needsWebLink } from './buyer-view.js';
 import { WHATSAPP_CHOICES, variantLabel, variantsFor } from './form.js';
 import { CATALOG } from './shared/limits.js';
 import { WordList } from './shared/ui.jsx';
@@ -127,6 +129,9 @@ function OptionsEditor({ form }) {
  * values in form.js; `categories` is the query of every category.
  */
 export function ProductForm({ form, categories }) {
+  // Without the in-Bhava product page (`product_page`, Catalog and up) the product's web link is its only button for buyers.
+  const planFeatures = usePlanFeatures();
+  const askForLink = needsWebLink(planFeatures, form.values);
   return (
     <>
       <Panel title="Details">
@@ -139,6 +144,7 @@ export function ProductForm({ form, categories }) {
       </Panel>
 
       <Panel title="Where shoppers buy it">
+        {askForLink && <Banner tone="warn"><strong>Add your product’s web link</strong>. {WEB_LINK_HINT}</Banner>}
         <FieldGroup>
           <TextField label="Product link on your website" type="url" inputMode="url" placeholder="https://" hint="Optional. Buttons on your pages open this address directly." {...form.field('externalUrl')} />
         </FieldGroup>

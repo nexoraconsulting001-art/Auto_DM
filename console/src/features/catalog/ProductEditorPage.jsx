@@ -7,7 +7,9 @@ import { BackLink, Banner, Button, PageHeader, Panel } from '../../design/index.
 import { api } from '../../lib/api/index.js';
 import { formatDateTime } from '../../lib/format.js';
 import { useForm } from '../../lib/forms.js';
+import { can } from '../../lib/plan.js';
 import { fetchAll, useRefresh } from '../../lib/query.js';
+import { usePlanFeatures } from '../../lib/usePlan.js';
 import { ProductForm } from './ProductForm.jsx';
 import { EMPTY_PRODUCT, RENAME, changedFields, draftToForm, fetchNote, formToProduct, isImported, needsAttention, priceChangeNote, productToForm, sourceText } from './form.js';
 import { Screen } from './shared/ui.jsx';
@@ -67,6 +69,8 @@ function ProductEditor({ product, draft, note = '', categories }) {
   const navigate = useNavigate();
   const { toast, confirm } = useFeedback();
   const refresh = useRefresh();
+  // The store's product page is only there with `product_page` (Catalog and up); below that buyers tap the product's own link.
+  const productPage = can(usePlanFeatures(), 'product_page');
   const form = useForm(product ? productToForm(product) : draft ? draftToForm(draft) : { ...EMPTY_PRODUCT }, { rename: RENAME });
 
   async function save(event) {
@@ -102,7 +106,7 @@ function ProductEditor({ product, draft, note = '', categories }) {
   return (
     <>
       <BackLink to="/catalog">Catalog</BackLink>
-      <PageHeader title={product ? product.name : 'Add product'} actions={product?.active ? <Button as="a" variant="outline" href={`/p/${product.slug}`} target="_blank" rel="noreferrer">View in store</Button> : undefined} />
+      <PageHeader title={product ? product.name : 'Add product'} actions={product?.active && productPage ? <Button as="a" variant="outline" href={`/p/${product.slug}`} target="_blank" rel="noreferrer">View in store</Button> : undefined} />
       {draft && !product && <Banner tone="info">{note || 'We filled in what we could read from the page. Check each detail before you save.'}</Banner>}
       {product && isImported(product) && <ImportedPanel product={product} />}
       <form className="stack" onSubmit={save} noValidate>

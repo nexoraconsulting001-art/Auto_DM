@@ -3,6 +3,8 @@ import { PRICE_BANDS } from '../../util.js';
 import { SORTS } from '../../repos/products.js';
 import { buyerSettings } from '../brand/index.js';
 import { log } from '../../platform/log.js';
+import { directLink } from '../links/rules.js';
+import { productPageOff } from './http.js';
 import {
   HOME_PAGE_SIZE, aboutPage, homePage, notFoundPage, productForClient, productPage, reelForClient, reelStorePage, reelsFeedPage, shopPage,
 } from '../../views/store.js';
@@ -37,6 +39,20 @@ function mediaRefresher({ repos, ig }) {
 
 const page = (res, view, status = 200) => res.status(status).type('html').send(String(view));
 
+/**
+ * The store's tiles on a plan without the in-Bhava product page (`product_page`, migration 1080): each product gets `link`,
+ * its own web link with the usual tags (6.6), or '' when it has none, so a tile never points at a product page that isn't
+ * there. On a plan with the product page this returns a function that leaves products as they are (the tiles open /p/).
+ */
+async function tileLinks(repos) {
+  if (await repos.entitlements.can('product_page')) return (products) => products;
+  const utmEnabled = await repos.landingPages.utmEnabled().catch(() => true);
+  return (products, campaign = 'store') => products.map((p) => ({
+    ...p,
+    link: p.external_url ? directLink({ url: p.external_url, linkType: 'seller_site', channel: 'instagram', automationSlug: campaign, utmEnabled }) : '',
+  }));
+}
+
 /** Every browsing page, then the store's own 404 for whatever nothing answered. Mounted last (the storefront module's lastRoutes). */
 export function legacyStorePages({ repos, ig }) {
   const refreshMedia = mediaRefresher({ repos, ig });
@@ -45,13 +61,14 @@ export function legacyStorePages({ repos, ig }) {
     page(res, notFoundPage({ settings: await buyerSettings(repos), user: req.user, message }), 404);
 
   r.get('/', async (req, res) => {
-    const [settings, categories, feed, featured] = await Promise.all([
-      buyerSettings(repos), repos.categories.list({ visibleOnly: true }), repos.reels.feed({ limit: 10 }), repos.products.featured(8),
+    const [settings, categories, feed, featured, links] = await Promise.all([
+      buyerSettings(repos), repos.categories.list({ visibleOnly: true }), repos.reels.feed({ limit: 10 }), repos.products.featured(8), tileLinks(repos),
     ]);
     // No featured products yet: show the biggest discounts instead.
-    const deals = featured.length >= 4 ? featured : (await repos.products.listActive({ sort: 'discount', limit: 8 })).products;
+    const deals = links(featured.length >= 4 ? featured : (await repos.products.listActive({ sort: 'discount', limit: 8 })).products, 'home');
     feed.reels.forEach(refreshMedia);
-    page(res, homePage({ settings, user: req.user, categories: categories.filter((c) => c.product_count > 0), reels: feed.reels, deals }));
+    const reels = feed.reels.map((r) => ({ ...r, preview: r.preview ? links(r.preview, r.slug) : r.preview }));
+    page(res, homePage({ settings, user: req.user, categories: categories.filter((c) => c.product_count > 0), reels, deals }));
   });
 
   async function shop(req, res, category) {
@@ -60,11 +77,13 @@ export function legacyStorePages({ repos, ig }) {
     // Only a sort this store defines: a name every object inherits ("constructor") is not one.
     const sort = typeof req.query.sort === 'string' && Object.hasOwn(SORTS, req.query.sort) ? req.query.sort : 'popular';
     const shown = Math.min(Math.max(Number(req.query.show) || HOME_PAGE_SIZE, HOME_PAGE_SIZE), 480);
-    const [settings, categories, { products, total }] = await Promise.all([
+    const [settings, categories, { products: rows, total }, links] = await Promise.all([
       buyerSettings(repos),
       repos.categories.list({ visibleOnly: true }),
       repos.products.listActive({ search: q, category: category?.slug || '', band: price, sort, limit: shown }),
+      tileLinks(repos),
     ]);
+    const products = links(rows, 'shop');
     page(res, shopPage({
       settings, user: req.user, category, products, total, shown: products.length,
       categories: categories.filter((c) => c.product_count > 0),
@@ -81,6 +100,10 @@ export function legacyStorePages({ repos, ig }) {
   });
 
   r.get('/p/:productSlug', async (req, res) => {
+    // No product page of ours below Catalog (migration 1080): the creator page, or the 404.
+    const instead = await productPageOff(repos);
+    if (instead) return res.redirect(302, instead);
+    if (instead === null) return notFound(req, res, 'This product isn’t available.');
     const product = await repos.products.getActiveBySlug(req.params.productSlug);
     if (!product) return notFound(req, res, 'This product isn’t available.');
     const [settings, categories, related] = await Promise.all([
@@ -90,9 +113,10 @@ export function legacyStorePages({ repos, ig }) {
   });
 
   r.get('/reels', async (req, res) => {
-    const [settings, feed] = await Promise.all([buyerSettings(repos), repos.reels.feed({ limit: 8 })]);
+    const [settings, feed, links] = await Promise.all([buyerSettings(repos), repos.reels.feed({ limit: 8 }), tileLinks(repos)]);
     feed.reels.forEach(refreshMedia);
-    page(res, reelsFeedPage({ settings, user: req.user, feed }));
+    const reels = feed.reels.map((r) => ({ ...r, preview: r.preview ? links(r.preview, r.slug) : r.preview }));
+    page(res, reelsFeedPage({ settings, user: req.user, feed: { ...feed, reels } }));
   });
 
   r.get('/r/:slug', async (req, res) => {
@@ -135,8 +159,9 @@ export function legacyStoreApi({ repos }) {
 
   // The reels tab loads the next batch as the shopper scrolls.
   r.get('/reels', async (req, res) => {
-    const feed = await repos.reels.feed({ cursor: String(req.query.cursor || '').replace(/\D/g, ''), limit: 8 });
-    res.json({ reels: feed.reels.map(reelForClient), nextCursor: feed.nextCursor });
+    const [feed, links] = await Promise.all([repos.reels.feed({ cursor: String(req.query.cursor || '').replace(/\D/g, ''), limit: 8 }), tileLinks(repos)]);
+    const reels = feed.reels.map((r) => ({ ...r, preview: r.preview ? links(r.preview, r.slug) : r.preview }));
+    res.json({ reels: reels.map(reelForClient), nextCursor: feed.nextCursor });
   });
 
   return r;

@@ -140,6 +140,8 @@ test('paused reel stores are not shown', async () => {
 test('the shop lists active products only; /p/:slug and /api/products too', async () => {
   const app = await startApp();
   try {
+    // The store's product page is Catalog and up (product_page, migration 1080); the default business starts on Free.
+    await app.db.platform.query("UPDATE tenants SET plan = 't2' WHERE id = $1", [app.tenant.id]);
     const { products } = await seedReel(app.repos, { n: 2 });
     const hidden = await app.repos.products.create({ name: 'Hidden thing', price: '50' }); // not active
     const shop = await (await fetch(`${app.base}/shop`)).text();

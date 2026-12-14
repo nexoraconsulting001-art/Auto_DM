@@ -268,7 +268,7 @@ test('R-07: after moving the database, all data is back and only the connection 
   const db = await store.open();
   const secrets = createSecrets({ dataKey: TEST_DATA_KEY });
   const platform = createRepos(db, { secrets });
-  const tenant = await platform.tenants.create({ slug: 'moving-shop', name: 'Moving Shop' });
+  const tenant = await platform.tenants.create({ slug: 'moving-shop', name: 'Moving Shop', plan: 't3' });
   const repos = bindTenant(platform, tenant);
   await repos.users.ensureOwner(OWNER);
   await repos.settings.update({ store_name: 'Moving Shop' });

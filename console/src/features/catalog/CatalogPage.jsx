@@ -1,16 +1,19 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { Download, Plus } from 'lucide-react';
+import { Download, ExternalLink, Plus } from 'lucide-react';
 import { Banner, Button, Chip, ChipRow, EmptyState, FieldGroup, ListCard, ListRow, LoadMore, PageHeader, SearchField, SelectField, Thumb } from '../../design/index.jsx';
 import { api } from '../../lib/api/index.js';
 import { plural } from '../../lib/format.js';
 import { fetchAll, useFilters, usePagedList, useSearchBox } from '../../lib/query.js';
+import { usePlanFeatures } from '../../lib/usePlan.js';
+import { buyerPreview, needsWebLink, previewOffered } from './buyer-view.js';
 import { CATALOG_TABS, SOURCE_CHOICES, STATUS_TABS, cardPrice, productBadges, sourceText } from './form.js';
 import { AreaTabs, Badges, Screen } from './shared/ui.jsx';
 
-function ProductRow({ product }) {
+function ProductRow({ product, planFeatures }) {
   const card = cardPrice(product);
   const details = [
+    needsWebLink(planFeatures, product) && 'Add your product’s web link',
     product.source !== 'manual' && sourceText(product.source),
     product.reelCount > 0 && `On ${plural(product.reelCount, 'page')}`,
     product.categoryNames.join(', '),
@@ -29,7 +32,7 @@ function ProductRow({ product }) {
             {card.strike && <s className="row-strike">{card.strike}</s>}
             {card.off && <span className="p3-off">{card.off}</span>}
           </span>
-          <Badges items={productBadges(product)} />
+          <Badges items={needsWebLink(planFeatures, product) ? [{ tone: 'warn', text: 'No web link' }, ...productBadges(product)] : productBadges(product)} />
         </span>
       )}
     />
@@ -49,7 +52,25 @@ function AttentionNotice({ onShow }) {
   );
 }
 
+/**
+ * "See what buyers see" on a plan with the simple buyer pages (Free and Automation): opens the creator (link-in-bio) page, or a
+ * live reel page, in a new tab. Read from the plan's features (buyer-view.js), never its name.
+ */
+function BuyerPreviewButton({ planFeatures }) {
+  const offered = previewOffered(planFeatures);
+  const creator = useQuery({ queryKey: ['creator-page'], queryFn: () => api.creator.get(), enabled: offered });
+  const reels = useQuery({ queryKey: ['reels', 'latest'], queryFn: () => api.reels.list({ limit: 5 }), enabled: offered });
+  const preview = buyerPreview(planFeatures, { creator: creator.data, reels: reels.data?.items ?? [] });
+  if (!preview) return null;
+  return (
+    <Button as="a" variant="outline" href={preview.href} target="_blank" rel="noreferrer" title={preview.label}>
+      <ExternalLink size={16} strokeWidth={2} aria-hidden="true" />See what buyers see
+    </Button>
+  );
+}
+
 export default function CatalogPage() {
+  const planFeatures = usePlanFeatures();
   const [params, setFilter] = useFilters();
   const status = STATUS_TABS.some(([key]) => key === params.get('status')) ? params.get('status') : 'all';
   const source = SOURCE_CHOICES.some(([key]) => key === params.get('source')) ? params.get('source') : '';
@@ -62,6 +83,7 @@ export default function CatalogPage() {
   const filtered = status !== 'all' || category || source || search;
   const actions = (
     <span className="row-actions">
+      <BuyerPreviewButton planFeatures={planFeatures} />
       <Button as={Link} variant="soft" to="/imports"><Download size={16} strokeWidth={2} aria-hidden="true" />Import</Button>
       <Button as={Link} to="/catalog/new"><Plus size={16} strokeWidth={2} aria-hidden="true" />Add product</Button>
     </span>
@@ -92,7 +114,7 @@ export default function CatalogPage() {
       <Screen query={products} label="Loading your catalog" errorTitle="We couldn’t load your catalog">
         {() => (products.items.length ? (
           <>
-            <ListCard aria-label="Products">{products.items.map((product) => <ProductRow key={product.id} product={product} />)}</ListCard>
+            <ListCard aria-label="Products">{products.items.map((product) => <ProductRow key={product.id} product={product} planFeatures={planFeatures} />)}</ListCard>
             <LoadMore query={products} />
           </>
         ) : (
