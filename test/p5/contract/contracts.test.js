@@ -313,7 +313,11 @@ test('the sign-in host belongs to no business: only the routes that need none ar
     assert.deepEqual([res.status, res.json.code], [401, 'unauthorized'], pathname);
   }
   assert.equal((await call(app, '/api/v1/nothing-here', { headers: onAppHost() })).status, 404);
-  assert.equal((await call(app, '/', { headers: onAppHost() })).status, 404, 'no store on the sign-in host');
+  // No store on the sign-in host. Its root is the entry to signing in and signing up (signInHostEntry, 5555687): a 303 to
+  // the sign-in screen, never a store page. A store page itself is still not answered there.
+  const root = await fetch(`${app.base}/`, { redirect: 'manual', headers: onAppHost() });
+  assert.deepEqual([root.status, root.headers.get('location')], [303, `/signin?next=${encodeURIComponent('/admin/signup')}`], 'the sign-in host\'s root leads to sign-in, not to a store');
+  assert.equal((await call(app, '/shop', { headers: onAppHost() })).status, 404, 'no store on the sign-in host');
   assert.equal((await call(app, '/media/anything', { headers: onAppHost() })).status, 404);
   assert.ok([200, 503].includes((await call(app, '/admin', { headers: onAppHost() })).status), 'the console shell is served there (503 until it is built)');
   // The same routes on a business's own address.
