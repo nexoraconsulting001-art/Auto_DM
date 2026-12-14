@@ -78,6 +78,8 @@ test('F-129: the link carries the code to the sign-up page; a referred account i
 test('self-referrals are blocked: the same person, the same Instagram account, the same payment method', async () => {
   // The same person signing up a second business with their own code.
   const meera = await referrer('Meera Main');
+  // Her first sign-up finished, so this is a second business and not a resume of the first (SIGNUP-SAME-PERSON).
+  await w.sql('UPDATE signup_runs SET finished_at = now() WHERE tenant_id = $1', [meera.tenantId]);
   const again = await w.signUp(meera.who, { name: 'Meera Second', referralCode: meera.code });
   assert.equal(again.started.status, 201);
   assert.deepEqual([(await referralOf(again.started.json.tenantId)).state, (await referralOf(again.started.json.tenantId)).block_reason], ['blocked', 'same_phone']);
