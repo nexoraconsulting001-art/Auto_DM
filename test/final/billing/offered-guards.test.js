@@ -114,3 +114,83 @@ test('upgrade prompts name only offered plans: a feature only a hidden plan has 
   await w.offer({ plans: ['t4'] });
   assert.deepEqual(await shop.in(() => repos().entitlements.lowestPlan(['loyalty'])), { code: 't4', name: t4Name.name });
 });
+
+// REVIEW-FIX-PIECE-C-2026-12-14: nothing that is not offered can still be paid. A repeated request for an add-on that is
+// no longer offered answers no checkout for its unpaid purchase (it is ended, its bill cancelled), while a held one stays
+// as it is. The renewals job ends what was started before the plan or add-on stopped being offered: an open upgrade bill,
+// an unpaid first subscription, an unpaid add-on purchase and a downgrade scheduled for the period's end.
+test('a repeated request for an add-on no longer offered answers no checkout for its unpaid purchase', async (t) => {
+  const w = await openBilling(t);
+  const shop = await w.business({ state: '29' });
+  await shop.subscribe('t1');
+  await w.offer({ addons: ['whatsapp'] });
+  const request = item('whatsapp');
+  const started = await shop.api('POST', '/billing/items', request);
+  assert.equal(started.status, 201, started.text);
+  assert.ok(started.json.checkoutUrl, 'a checkout while it was offered');
+  await w.sql(`UPDATE addons SET offered = false WHERE code = 'whatsapp'`);
+
+  refusedAsNotOffered(await shop.api('POST', '/billing/items', request), 'the same request again');
+  const [line] = await w.sql('SELECT granted_at, ends_at FROM subscription_items WHERE tenant_id = $1 AND id = $2', [shop.tenant.id, started.json.item.id]);
+  assert.deepEqual([line.granted_at, Boolean(line.ends_at)], [null, true], 'the unpaid purchase is ended');
+  const bills = (await shop.bills()).filter((b) => Number(b.item_id) === started.json.item.id);
+  assert.deepEqual(bills.map((b) => b.status), ['cancelled'], 'and its bill can no longer be paid');
+  assert.equal((await w.one(`SELECT count(*)::int AS n FROM tenant_features WHERE tenant_id = $1 AND feature = 'whatsapp_automation' AND enabled`, [shop.tenant.id])).n, 0);
+});
+
+test('renewals end what was started before it stopped being offered: an upgrade bill, a first subscription, an add-on purchase, a scheduled downgrade', async (t) => {
+  const w = await openBilling(t);
+  await w.offer({ plans: ['t4', 't5'], addons: ['whatsapp'] });
+
+  // An upgrade to t4 waiting for its payment.
+  const up = await w.business({ state: '29' });
+  await up.subscribe('t3');
+  const asked = await up.change('t4');
+  assert.equal(asked.status, 200, asked.text);
+  const [upgradeBill] = (await up.bills()).filter((b) => b.kind === 'plan');
+  assert.equal(upgradeBill.status, 'open');
+  // A purchase of WhatsApp waiting for its payment.
+  const buying = await up.api('POST', '/billing/items', item('whatsapp'));
+  assert.equal(buying.status, 201, buying.text);
+
+  // A first subscription to t4, never paid.
+  const first = await w.business({ state: '29' });
+  assert.equal((await first.change('t4')).status, 200);
+  assert.equal((await first.sub()).plan, 't4');
+
+  // A downgrade from t5 to t4 at the period's end.
+  const down = await w.business({ state: '29' });
+  await down.subscribe('t5');
+  const later = await down.change('t4');
+  assert.deepEqual([later.status, later.json.effective], [200, 'period_end'], later.text);
+  assert.equal((await down.sub()).next_plan, 't4');
+
+  // A business on t4 itself keeps it.
+  const kept = await w.business({ state: '29' });
+  await kept.subscribe('t4');
+
+  await w.sql(`UPDATE plans SET offered = false WHERE code IN ('t4', 't5')`);
+  await w.sql(`UPDATE addons SET offered = false WHERE code = 'whatsapp'`);
+  const done = await w.billing.renewals();
+  assert.equal(done.failed, 0, JSON.stringify(done));
+
+  assert.equal((await w.one('SELECT status FROM billing_charges WHERE id = $1', [upgradeBill.id])).status, 'cancelled', 'the upgrade bill can no longer be paid');
+  assert.equal((await up.tenantRow()).plan, 't3');
+  const [purchase] = await w.sql('SELECT granted_at, ends_at FROM subscription_items WHERE tenant_id = $1 AND id = $2', [up.tenant.id, buying.json.item.id]);
+  assert.deepEqual([purchase.granted_at, Boolean(purchase.ends_at)], [null, true], 'the unpaid add-on purchase is ended');
+  assert.deepEqual((await up.bills()).filter((b) => b.kind === 'item').map((b) => b.status), ['cancelled']);
+
+  const firstSub = await first.sub();
+  assert.deepEqual([firstSub.status, firstSub.provider_cancel_pending], ['cancelled', null], 'the unpaid first subscription is cancelled, at the provider too');
+  assert.equal((await first.tenantRow()).plan, 'free');
+
+  const downSub = await down.sub();
+  assert.deepEqual([downSub.plan, downSub.next_plan, downSub.status], ['t5', null, 'active'], 'the downgrade to a hidden plan is called off; the business keeps its own plan');
+
+  const keptSub = await kept.sub();
+  assert.deepEqual([keptSub.plan, keptSub.status], ['t4', 'active'], 'a business on the plan itself keeps it');
+
+  // Run again: nothing more to do.
+  assert.equal((await w.billing.renewals()).failed, 0);
+  assert.equal((await down.sub()).next_plan, null);
+});

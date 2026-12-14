@@ -24,7 +24,8 @@ import { createReferralDays, paidUntil } from './referral-days.js';
  *   addItem({ code, quantity, requestKey }, user) / removeItem(id, user)   only an offered add-on is bought; what is held stays
  *   invoices.list(query) / invoices.get(id)    Bhava's invoices and credit notes to this business
  *   applyCharge / applyFailure / ...           what the provider's webhooks do (webhooks.js routes them here)
- *   renewals()                                 queues the next period's add-on lines; makes the monthly pass-through bills
+ *   renewals()                                 queues the next period's add-on lines; makes the monthly pass-through bills;
+ *                                              ends what is unpaid of a plan or add-on no longer offered (retireNotOffered)
  *   applyBill / openBill / expireBill          one-off bills (billing_charges): an add-on charged when bought and granted
  *                                              once paid (M-1), an upgrade's difference (M3), the monthly and the final pass-through bill (M-2)
  *   graceSweep()                               reminders during grace, then the owner-locked pause (or Free) after it; the
@@ -486,7 +487,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     const tenant = await tenantOf(db);
     if (!targetPlan.offered && target !== tenant.plan) throw notOffered('plan');
     const cycle = target === 'free' ? tenant.billing_cycle : wanted ?? before?.next_cycle ?? before?.cycle ?? tenant.billing_cycle ?? 'monthly';
-    const actor = `user:${user.id}`;
+    const actor = user.actor ?? `user:${user.id}`;
 
     // The provider's plans for both prices this change could need, made before the lock: with the offer and without.
     const ids = {};
@@ -722,6 +723,8 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     return locked(async (t) => {
       const [bill] = await t.query('SELECT * FROM billing_charges WHERE tenant_id = $1 AND id = $2 FOR UPDATE', [tenantId(), id]);
       if (!bill || bill.status !== 'open') return null;
+      // A bill for a plan or an add-on no longer offered is never made payable (renewals ends it: retireNotOffered).
+      if (await billNotOffered(t, bill)) return null;
       if (bill.provider_invoice_id) return bill.provider_url || null;
       if (bill.expires_at && new Date(bill.expires_at) <= at()) return null;
       const customerId = await customerOf(t);
@@ -902,6 +905,9 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
         const [again] = await t.query('SELECT * FROM subscription_items WHERE tenant_id = $1 AND request_key = $2', [tenantId(), requestKey]);
         if (again) {
           if (again.addon_code !== addon.code || Number(again.quantity) !== quantity) throw new ApiError('conflict', 'That request was already used for something else.', { reason: 'request_key' });
+          // A purchase still unpaid of an add-on no longer offered is not answered with its checkout: it is ended below.
+          // One paid (held) stays as it is and is answered.
+          if (!addon.offered && !again.granted_at && !again.ends_at) return { row: again, fresh: false, retire: true };
           return { row: again, fresh: false };
         }
         // A new purchase only of an offered add-on; an item already held keeps running, and a repeated request answers it.
@@ -951,6 +957,10 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     } catch (err) {
       throw providerFailure(err);
     }
+    if (created.retire) {
+      await endNotOfferedItem(created.row.id, `user:${user.id}`);
+      throw notOffered('add-on');
+    }
     if (created.granted && addon.kind === 'pack') await Promise.resolve(ctx.compliance?.releaseDmLimit?.()).catch((err) => reportError(err, { msg: 'billing.release_dm_limit' }));
     // The provider's page to pay on. With its answer lost the purchase waits unpaid; the same request again asks with the same receipt.
     const [bill] = await db.query(`SELECT id FROM billing_charges WHERE tenant_id = $1 AND item_id = $2 AND status = 'open'`, [tenantId(), created.row.id]);
@@ -993,6 +1003,105 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     // Whatever is waiting at the provider for this line is taken back: removed is never charged again (money-4).
     const [now] = await db.query('SELECT * FROM subscription_items WHERE tenant_id = $1 AND id = $2', [tenantId(), id]);
     if (now) await dropPending(now, removed.s);
+  }
+
+  /** Whether an open bill is for a plan or an add-on the owner's screens no longer offer (migration 1053). */
+  async function billNotOffered(q, bill) {
+    if (bill.kind === 'plan') return !(await planOf(q, bill.plan_code))?.offered;
+    if (bill.kind !== 'item') return false;
+    const [row] = await q.query('SELECT a.offered FROM subscription_items i JOIN addons a ON a.code = i.addon_code WHERE i.tenant_id = $1 AND i.id = $2', [tenantId(), bill.item_id]);
+    return row ? !row.offered : false;
+  }
+
+  /**
+   * Ends a purchase not yet paid of an add-on that is no longer offered: it can no longer be paid (its bill is cancelled at
+   * the provider and here, dropPending). A paid one is never touched. -> true when it was ended
+   */
+  async function endNotOfferedItem(id, actor) {
+    const ended = await locked(async (t) => {
+      const [row] = await t.query(
+        `UPDATE subscription_items i SET ends_at = GREATEST(i.starts_at, now()) FROM addons a
+         WHERE i.tenant_id = $1 AND i.id = $2 AND a.code = i.addon_code AND NOT a.offered AND i.granted_at IS NULL AND i.ends_at IS NULL RETURNING i.*`,
+        [tenantId(), id],
+      );
+      if (row) await writeAudit(t, { actor, action: 'billing.items_ended', target: `item:${row.id}`, details: { items: [Number(row.id)], reason: 'not_offered' } });
+      return row ?? null;
+    });
+    if (!ended) return false;
+    await dropPending(ended, await subOf(db));
+    return true;
+  }
+
+  /**
+   * Nothing that is no longer offered can still be paid (migration 1053; the Platform Console may stop offering more later).
+   * What was started while it was offered and is not paid yet is ended: an upgrade bill waiting for its payment, a purchase
+   * of an add-on waiting for its payment, and a first subscription never paid. A move to a hidden plan scheduled for the
+   * period's end is called off: the business stays on its own plan. What is paid stays as it is, and so does a business on
+   * a hidden plan itself. Run by renewals; each business on its own, a failure left for the next run. -> how many were ended
+   */
+  async function retireNotOffered(done) {
+    const actor = 'billing';
+    let ended = 0;
+    const each = async (rows, msg, fn) => {
+      for (const row of rows) {
+        try {
+          if (await withTenant(row.tenant_id, () => fn(row))) ended += 1;
+        } catch (err) {
+          done.failed += 1;
+          reportError(err, { msg, tenantId: row.tenant_id });
+        }
+      }
+    };
+    const bills = await platformDb.query(
+      `SELECT c.tenant_id, c.id FROM billing_charges c JOIN plans p ON p.code = c.plan_code WHERE c.kind = 'plan' AND c.status = 'open' AND NOT p.offered ORDER BY c.id`,
+    );
+    await each(bills, 'billing.retire_bill_failed', ({ id }) => locked(async (t) => {
+      const [bill] = await t.query(`SELECT * FROM billing_charges WHERE tenant_id = $1 AND id = $2 AND status = 'open' FOR UPDATE`, [tenantId(), id]);
+      if (!bill || !(await billNotOffered(t, bill)) || !(await closeBill(t, bill))) return false;
+      await writeAudit(t, { actor, action: 'billing.upgrade_cancelled', target: `bill:${bill.id}`, details: { plan: bill.plan_code, cycle: bill.plan_cycle, reason: 'not_offered' } });
+      return true;
+    }));
+    const items = await platformDb.query(
+      `SELECT i.tenant_id, i.id FROM subscription_items i JOIN addons a ON a.code = i.addon_code WHERE i.granted_at IS NULL AND i.ends_at IS NULL AND NOT a.offered ORDER BY i.id`,
+    );
+    await each(items, 'billing.retire_item_failed', ({ id }) => endNotOfferedItem(id, actor));
+    const firsts = await platformDb.query(
+      `SELECT s.tenant_id FROM subscriptions s JOIN plans p ON p.code = s.plan JOIN tenants t ON t.id = s.tenant_id
+       WHERE s.status = ANY($1::text[]) AND s.provider_subscription_id IS NOT NULL AND s.current_period_end IS NULL AND NOT p.offered AND s.plan <> t.plan
+       ORDER BY s.tenant_id`,
+      [LIVE],
+    );
+    await each(firsts, 'billing.retire_subscription_failed', async () => {
+      const cancelled = await locked(async (t) => {
+        const s = await subOf(t, { forUpdate: true });
+        const tNow = await tenantOf(t);
+        if (!s?.provider_subscription_id || !LIVE.includes(s.status) || s.current_period_end || s.plan === tNow.plan || (await planOf(t, s.plan))?.offered) return false;
+        // Never paid: the offer place it held goes back (M-8), and the provider's subscription is cancelled (settleProviderCancel).
+        if (s.offer_code) await t.query('SELECT release_offer_hold($1, false)', [s.offer_code]);
+        await t.query(
+          `UPDATE subscriptions SET status = 'cancelled', cancelled_at = now(), next_plan = NULL, next_cycle = NULL, offer_code = NULL,
+             provider_cancel_pending = provider_subscription_id, updated_at = now() WHERE id = $1`,
+          [s.id],
+        );
+        await writeAudit(t, { actor, action: 'billing.change', target: 'plan', details: { from: s.plan, to: tNow.plan, effective: 'now', reason: 'not_offered' } });
+        return true;
+      });
+      if (cancelled) await settleProviderCancel();
+      return cancelled;
+    });
+    const scheduled = await platformDb.query(
+      `SELECT s.tenant_id, s.plan, s.cycle FROM subscriptions s JOIN plans p ON p.code = s.next_plan
+       WHERE s.status = ANY($1::text[]) AND s.provider_subscription_id IS NOT NULL AND s.next_plan <> 'free' AND s.next_plan <> s.plan AND NOT p.offered
+       ORDER BY s.tenant_id`,
+      [LIVE],
+    );
+    // Back to the plan the business is on, as the owner asking for it would (change: the provider's plan for it from the
+    // next cycle, and next_plan cleared).
+    await each(scheduled, 'billing.retire_next_plan_failed', async ({ plan: own, cycle }) => {
+      await change({ plan: own, cycle }, { actor });
+      return true;
+    });
+    return ended;
   }
 
   /**
@@ -1505,6 +1614,7 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     done.fellBack = await fallBackEnded(done);
     done.offerHoldsReleased = await releaseOfferHolds(done);
     done.referralDays = await referralDays.grantAll(done);
+    done.notOfferedEnded = await retireNotOffered(done);
     if (!complete(settings)) return done;
     // Cancelled subscriptions: lines still open, or a paid period that has since ended with its feature still on (money-10).
     const ending = await platformDb.query(
