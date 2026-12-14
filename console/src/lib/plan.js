@@ -31,3 +31,12 @@ export function limit(planFeatures, feature) {
 /** The name a seller knows a plan by (the plans table's names), never its code: "Store", not "t3". */
 const PLAN_NAMES = Object.freeze({ free: 'Free', t1: 'Automation', t2: 'Catalog', t3: 'Store', t4: 'Android app', t5: 'iOS app' });
 export const planName = (code) => PLAN_NAMES[code] ?? '';
+
+/**
+ * Did the server refuse this because of the plan? A 403 with a plan code (plan.feature_off, plan.limit_reached) or a plan reason
+ * ('plan', 'plan.not_included', 'plan.fair_use'): the same test as src/contracts/api/plan.js isPlanRefusal, written out here
+ * because the console imports nothing of the contract but its plain access rules and switches (home-free-plan.test.js keeps the
+ * two equal). A screen shows it as an upgrade note or leaves the card out, never as a failure. No answer at all is status 0.
+ */
+export const planRefused = (error) => error?.status === 403
+  && (error.code === 'plan.feature_off' || error.code === 'plan.limit_reached' || /^plan(\.|$)/.test(String(error.reason ?? '')));

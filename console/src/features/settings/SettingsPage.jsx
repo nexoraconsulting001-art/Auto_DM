@@ -4,6 +4,7 @@ import { MANAGERS, OWNER_ONLY, isAllowed } from '@contracts/access.js';
 import { useFeedback } from '../../components/feedback.jsx';
 import { Badge, Banner, Button, FieldGroup, ListCard, ListRow, Loadable, PageHeader, Panel, TextAreaField, TextField } from '../../design/index.jsx';
 import { api } from '../../lib/api/index.js';
+import { SETTINGS_SETUP_KEY } from '../../lib/api/keys.js';
 import { useForm } from '../../lib/forms.js';
 import { useAllowed, useRefresh } from '../../lib/query.js';
 import { useSwitches } from '../../lib/usePlan.js';
@@ -13,7 +14,7 @@ import { features } from '../index.js';
 import { RENAME, formToSettings, settingsToForm } from './form.js';
 
 function InstagramPanel() {
-  const setup = useQuery({ queryKey: ['setup'], queryFn: api.settings.setup });
+  const setup = useQuery({ queryKey: SETTINGS_SETUP_KEY, queryFn: api.settings.setup });
   return (
     <Panel title="Instagram connection">
       <Loadable query={setup} label="Checking your connection" errorTitle="We couldn’t check your connection">

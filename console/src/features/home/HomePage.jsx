@@ -3,14 +3,17 @@ import { Link } from 'react-router-dom';
 import { Check } from 'lucide-react';
 import { MANAGERS, staffWith } from '@contracts/access.js';
 import { useFeedback } from '../../components/feedback.jsx';
-import { Badge, Banner, Button, Card, EmptyState, ListRow, Loadable, PageHeader, Panel, Ring, Thumb } from '../../design/index.jsx';
+import { Badge, Banner, Button, Card, CardBoundary, EmptyState, ListRow, Loadable, PageHeader, Panel, Ring, Thumb } from '../../design/index.jsx';
 import { api } from '../../lib/api/index.js';
+import { SETTINGS_SETUP_KEY } from '../../lib/api/keys.js';
 import { formatPaise, plural } from '../../lib/format.js';
 import { useAllowed, useRefresh } from '../../lib/query.js';
+import { usePlanFeatures } from '../../lib/usePlan.js';
 import { useSession } from '../../lib/session.jsx';
 import { ResultBadge } from '../activity/ResultBadge.jsx';
 import { OrderStatusBadge } from '../orders/OrderStatusBadge.jsx';
 import { checklistView } from './checklist.js';
+import { hasStore, homePanels, statTiles } from './panels.js';
 
 function StepAction({ step }) {
   const variant = step.next ? 'primary' : 'soft';
@@ -56,7 +59,7 @@ function Checklist({ checklist }) {
 }
 
 function SetupPanel() {
-  const setup = useQuery({ queryKey: ['setup'], queryFn: api.settings.setup });
+  const setup = useQuery({ queryKey: SETTINGS_SETUP_KEY, queryFn: api.settings.setup });
   return (
     <Loadable query={setup} label="Checking your setup" errorTitle="We couldn’t check your setup">
       {(status) => (
@@ -105,7 +108,14 @@ function NeedsYou({ stats }) {
   );
 }
 
-function StatsPanel() {
+const TILES = Object.freeze({
+  dms: (numbers) => <StatTile key="dms" value={numbers.dms.toLocaleString('en-IN')} label="DMs sent" today={`${numbers.dmsToday} today`} />,
+  visits: (numbers) => <StatTile key="visits" value={numbers.visits.toLocaleString('en-IN')} label="Store visits" today={`${numbers.visitsToday} today`} />,
+  orders: (numbers) => <StatTile key="orders" value={numbers.orders.toLocaleString('en-IN')} label="Orders" today={`${numbers.ordersToday} today`} />,
+  revenue: (numbers) => <StatTile key="revenue" value={formatPaise(numbers.revenuePaise)} label="Revenue" today="Paid and shipped" highlight />,
+});
+
+function StatsPanel({ planFeatures }) {
   const stats = useQuery({ queryKey: ['stats'], queryFn: api.stats.dashboard });
   return (
     <Loadable query={stats} label="Loading your numbers" errorTitle="We couldn’t load your numbers">
@@ -117,13 +127,10 @@ function StatsPanel() {
               <span className="flow-range">All time</span>
             </div>
             <div className="flow">
-              <StatTile value={numbers.dms.toLocaleString('en-IN')} label="DMs sent" today={`${numbers.dmsToday} today`} />
-              <StatTile value={numbers.visits.toLocaleString('en-IN')} label="Store visits" today={`${numbers.visitsToday} today`} />
-              <StatTile value={numbers.orders.toLocaleString('en-IN')} label="Orders" today={`${numbers.ordersToday} today`} />
-              <StatTile value={formatPaise(numbers.revenuePaise)} label="Revenue" today="Paid and shipped" highlight />
+              {statTiles(planFeatures).map((tile) => TILES[tile](numbers))}
             </div>
           </Card>
-          <NeedsYou stats={numbers} />
+          {hasStore(planFeatures) && <NeedsYou stats={numbers} />}
         </>
       )}
     </Loadable>
@@ -189,19 +196,23 @@ function ActivityPanel() {
   );
 }
 
-/** Each panel loads on its own and is shown only to someone the API would answer. */
-const PANELS = [
-  { access: MANAGERS, Section: SetupPanel },
-  { access: staffWith('analytics'), Section: StatsPanel },
-  { access: staffWith('automations'), Section: ReelsPanel },
-  { access: staffWith('orders'), Section: OrdersPanel },
-  { access: staffWith('automations'), Section: ActivityPanel },
-];
+/**
+ * Each card loads on its own, in a boundary of its own, and is shown only to someone the API would answer on a plan that
+ * includes it (panels.js): Free never asks for orders. The access each card needs, by its key in panels.js.
+ */
+const PANELS = Object.freeze({
+  setup: { access: MANAGERS, Section: SetupPanel },
+  stats: { access: staffWith('analytics'), Section: StatsPanel },
+  reels: { access: staffWith('automations'), Section: ReelsPanel },
+  orders: { access: staffWith('orders'), Section: OrdersPanel },
+  activity: { access: staffWith('automations'), Section: ActivityPanel },
+});
 
 export default function HomePage() {
   const { session } = useSession();
   const allowed = useAllowed();
-  const panels = PANELS.filter(({ access }) => allowed(access));
+  const planFeatures = usePlanFeatures();
+  const panels = homePanels({ planFeatures, allowed: (key) => allowed(PANELS[key].access) });
   return (
     <>
       <PageHeader
@@ -209,7 +220,10 @@ export default function HomePage() {
         title={`Hello, ${session.user.name.split(' ')[0]}`}
         actions={<Button as="a" variant="outline" href="/">View your store</Button>}
       />
-      {panels.map(({ Section }, index) => <Section key={index} />)}
+      {panels.map((key) => {
+        const { Section } = PANELS[key];
+        return <CardBoundary key={key}><Section planFeatures={planFeatures} /></CardBoundary>;
+      })}
       {panels.length === 0 && <EmptyState title="Your console is ready">Your orders, products and reels will show up here.</EmptyState>}
     </>
   );

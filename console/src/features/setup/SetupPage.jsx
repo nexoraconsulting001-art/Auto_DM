@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Badge, Banner, Button, EmptyState, FieldGroup, PageHeader, Panel, Ring, SelectField, Sheet, TextField } from '../../design/index.jsx';
 import { useFeedback } from '../../components/feedback.jsx';
 import { api } from '../../lib/api/index.js';
+import { SETUP_KEY } from '../../lib/api/keys.js';
 import { formatDateTime } from '../../lib/format.js';
 import { useForm } from '../../lib/forms.js';
 import { useRefresh } from '../../lib/query.js';
@@ -185,7 +186,7 @@ function Checklist({ checklist }) {
 }
 
 export default function SetupPage() {
-  const checklist = useQuery({ queryKey: ['setup'], queryFn: () => api.setup.get(), refetchInterval: (query) => (query.state.data?.steps.some((step) => step.status === 'waiting') ? 15_000 : false) });
+  const checklist = useQuery({ queryKey: SETUP_KEY, queryFn: () => api.setup.get(), refetchInterval: (query) => (query.state.data?.steps?.some((step) => step.status === 'waiting') ? 15_000 : false) });
   return (
     <div className="p7-stack">
       <PageHeader eyebrow="Getting set up" title="Setup checklist" />

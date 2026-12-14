@@ -8,27 +8,32 @@ import { FreshProvider } from './features/account/fresh.jsx';
 import { PLAN_REFUSAL_TITLE, UPGRADE_PATH } from './features/billing/contract.js';
 import { features } from './features/index.js';
 import { queryClient } from './lib/api/index.js';
+import { isChunkLoadError } from './lib/screen-error.js';
 import { switchesOf, usePlanFeatures } from './lib/usePlan.js';
 import { SessionProvider, useSession } from './lib/session.jsx';
 import { AppShell } from './shell/AppShell.jsx';
 import { LoginPage } from './shell/LoginPage.jsx';
 import { pageGate } from './shell/menu.js';
 
-/** A screen that can't render, or a page that won't download after a new deploy, costs that screen and not the whole console. */
+/**
+ * A screen that can't render, or a page that won't download after a new deploy, costs that screen and not the whole console.
+ * Only a page that didn't download is a connection problem (HOME-FREE-PLAN-2026-12-14: a screen that threw while rendering said
+ * "check your connection", which sent the seller and us the wrong way).
+ */
 class ScreenBoundary extends Component {
-  state = { failed: false };
+  state = { error: null };
 
-  static getDerivedStateFromError() {
-    return { failed: true };
+  static getDerivedStateFromError(error) {
+    return { error: error ?? new Error('screen.render_failed') };
   }
 
   render() {
-    if (!this.state.failed) return this.props.children;
-    return (
-      <EmptyState title="This page didn’t load" action={<Button onClick={() => window.location.reload()}>Reload</Button>}>
-        Check your connection and reload the page.
-      </EmptyState>
-    );
+    if (!this.state.error) return this.props.children;
+    const reload = <Button onClick={() => window.location.reload()}>Reload</Button>;
+    if (isChunkLoadError(this.state.error)) {
+      return <EmptyState title="This page didn’t load" action={reload}>Check your connection and reload the page.</EmptyState>;
+    }
+    return <EmptyState title="Something went wrong on this page" action={reload}>Reload the page. If it happens again, use the menu to carry on and tell us.</EmptyState>;
   }
 }
 

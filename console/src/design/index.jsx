@@ -1,6 +1,8 @@
-import { forwardRef, useId, useState } from 'react';
+import { Component, forwardRef, useId, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, ImageOff, Search, X } from 'lucide-react';
+import { PLAN_REFUSAL_TITLE, UPGRADE_PATH } from '../features/billing/contract.js';
+import { planRefused } from '../lib/plan.js';
 
 /**
  * Base components of Neel and Haldi, mobile first. Tap targets are at least 44px. Build screens from these
@@ -195,15 +197,43 @@ export function Thumb({ src, alt = '', tall }) {
   return <img className={className} src={src} alt={alt} loading="lazy" onError={() => setFailedSrc(src)} />;
 }
 
-/** The same shape as EmptyState, for when the server let us down. "Try again" re-runs what failed. */
+/**
+ * The same shape as EmptyState, for when the server let us down. "Try again" re-runs what failed. The server's own sentence says
+ * what went wrong; the connection words are only for a request that never got an answer (status 0).
+ */
 export function ErrorState({ title = 'We couldn’t load this', error, onRetry }) {
+  const words = error?.status === 0 ? 'Check your connection and try again.' : error?.message || 'Something went wrong. Try again in a minute.';
   return (
     <div role="alert">
       <EmptyState title={title} action={onRetry && <Button variant="soft" onClick={onRetry}>Try again</Button>}>
-        {error?.message || 'Check your connection and try again.'}
+        {words}
       </EmptyState>
     </div>
   );
+}
+
+/** A part the plan doesn't include reads as that, with the server's own sentence and the way to Plan and billing: never as a failure. */
+export function PlanNote({ error }) {
+  return (
+    <EmptyState title={PLAN_REFUSAL_TITLE} action={<Button as={Link} variant="soft" to={UPGRADE_PATH}>See plans</Button>}>
+      {error?.message || 'Upgrade your plan to use this. Everything you already have stays as it is.'}
+    </EmptyState>
+  );
+}
+
+/**
+ * One card of a page: when it throws while rendering, that card is left out and the rest of the page stays. HOME-FREE-PLAN-2026-12-14: one card must never cost the whole page.
+ */
+export class CardBoundary extends Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
 }
 
 export function NotFoundState() {
@@ -220,6 +250,7 @@ const isMissing = (error) => error?.status === 404 || error?.status === 501;
 export function Loadable({ query, label, errorTitle, detail, children }) {
   if (query.isPending) return <Spinner label={label} />;
   if (query.isError) {
+    if (planRefused(query.error)) return <PlanNote error={query.error} />;
     if (detail && isMissing(query.error)) return <NotFoundState />;
     return <ErrorState title={errorTitle} error={query.error} onRetry={() => query.refetch()} />;
   }
