@@ -5,7 +5,7 @@ import { requireOwnMedia } from './media.js';
 export const MAX_IMAGES = 6;
 
 const COLS = `id, name, slug, description, price_paise, mrp_paise, images, option_label, option_values, stock, active,
-  featured, created_at, updated_at`;
+  featured, created_at, updated_at, external_url`;
 
 export const SORTS = {
   popular: { label: 'Most popular', sql: 'featured DESC, sold DESC, created_at DESC, id DESC' },

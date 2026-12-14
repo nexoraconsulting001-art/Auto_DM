@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addProduct, cards, open, setPlan, shop } from '../../p3/pages/support.js';
+import { addProduct, cards, decode, open, setPlan, shop } from '../../p3/pages/support.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const read = (file) => fs.readFileSync(path.join(repoRoot, file), 'utf8');
@@ -109,6 +109,33 @@ test('Free and t1: a tap opens the product\'s own link; without a link there is 
     noProductPage(await open(s.app, `/r/${slug}/p/${products[1].slug}`), `${plan} /r/…/p/`);
     noProductPage(await open(s.app, `/p/${products[1].slug}`), `${plan} /p/`);
   }
+});
+
+test('Free and t1: the store home, /shop and the reels feed never link to a product page; a tile opens the product\'s own link or has none', async (t) => {
+  const s = await shop(t);
+  const { slug } = await reelPage(s, { n: 2, withUrl: 1 });
+  for (const plan of ['free', 't1']) {
+    await setPlan(s.app, s.tenant, plan);
+    for (const path of ['/', '/shop']) {
+      const page = await open(s.app, path);
+      assert.equal(page.status, 200, `${plan} ${path}`);
+      assert.doesNotMatch(page.text, /href="\/p\//, `${plan} ${path}: no link to /p/`);
+      assert.equal(page.text.includes(`/r/${slug}/p/`), false, `${plan} ${path}: no link to a reel's product page`);
+      const external = /href="(https:\/\/seller\.example\/piece-1[^"]*)"/.exec(page.text);
+      assert.ok(external, `${plan} ${path}: the linked product opens its own page`);
+      assert.match(decode(external[1]), /[?&]utm_source=instagram/, `${plan} ${path}: with the usual tags`);
+      assert.doesNotMatch(page.text, /<a\b[^>]*>(?:(?!<\/a>)[\s\S])*Piece 2/, `${plan} ${path}: the product with no link is in no anchor`);
+      assert.match(page.text, /Piece 2/, `${plan} ${path}: but it is still shown`);
+    }
+    const feed = await (await fetch(`${s.app.base}/api/reels`)).json();
+    const hrefs = feed.reels.flatMap((r) => r.products.map((p) => p.href));
+    assert.ok(hrefs.length > 0, `${plan}: the feed lists the reel's products`);
+    for (const href of hrefs) assert.ok(href === '' || href.startsWith('https://seller.example/'), `${plan} /api/reels: ${href}`);
+    assert.doesNotMatch(read('public/reels.js'), /href="\/r\/\$\{esc\(r\.slug\)\}\/p\//, 'the feed script takes the server\'s link');
+  }
+  // Catalog keeps its product pages on the same screens.
+  await setPlan(s.app, s.tenant, 't2');
+  assert.match((await open(s.app, '/shop')).text, /href="\/p\/piece-2"/);
 });
 
 test('Catalog is unchanged: the in-Bhava product page, its View product button, and the reel page in full', async (t) => {

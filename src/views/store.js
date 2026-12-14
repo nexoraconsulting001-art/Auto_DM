@@ -143,14 +143,23 @@ function priceLine(p, { badge = false } = {}) {
   return html`<b>${formatMoney(p.price_paise)}</b>${off ? html`<s>${formatMoney(p.mrp_paise)}</s>${off >= 5 ? (badge ? html`<span class="off-badge">${off}% off</span>` : html`<span class="off">${off}% off</span>`) : ''}` : ''}`;
 }
 
+/**
+ * Where a product's tile goes. `p.link` is set by the store's routes when the plan has no in-Bhava product page
+ * (`product_page`, migration 1080): the product's own web link with its tags, or '' for no link at all. Otherwise `fallback`.
+ */
+const linkOf = (p, fallback) => (p.link === undefined ? fallback : p.link);
+const outsideAttr = (href) => (/^https?:/i.test(href) ? raw(' rel="noopener"') : '');
+
 const productImage = (p) =>
   p.images[0] ? html`<img src="${p.images[0]}" alt="${p.name}" loading="lazy">` : html`<span class="noimg" aria-hidden="true">${p.name.slice(0, 1)}</span>`;
 
-function productCard(p, { href = `/p/${p.slug}`, seq = null, admin = false } = {}) {
+function productCard(p, { href: given = `/p/${p.slug}`, seq = null, admin = false } = {}) {
+  const href = linkOf(p, given);
+  const seqBadge = seq ? html`<span class="seq" title="Appears ${seq} in the reel">${seq}</span>` : '';
   return html`<li class="card ${p.stock === 0 ? 'is-soldout' : ''}">
-    <a class="card-img" href="${href}">${productImage(p)}${seq ? html`<span class="seq" title="Appears ${seq} in the reel">${seq}</span>` : ''}</a>
+    ${href ? html`<a class="card-img" href="${href}"${outsideAttr(href)}>${productImage(p)}${seqBadge}</a>` : html`<span class="card-img">${productImage(p)}${seqBadge}</span>`}
     ${admin ? html`<a class="edit-chip" href="/admin/products/${p.id}">Edit</a>` : ''}
-    <a class="card-name" href="${href}">${p.name}</a>
+    ${href ? html`<a class="card-name" href="${href}"${outsideAttr(href)}>${p.name}</a>` : html`<span class="card-name">${p.name}</span>`}
     <div class="price">${priceLine(p)}</div>
     ${p.stock === 0 ? html`<span class="soldout">Sold out</span>` : html`<button type="button" class="add-btn" data-add="${p.id}">Add to bag</button>`}
   </li>`;
@@ -179,6 +188,19 @@ function trustStrip(settings) {
 }
 
 // ---------------------------------------------------------------- home
+function dealCard(p) {
+  const href = linkOf(p, `/p/${p.slug}`);
+  const inner = html`${productImage(p)}<div><small>Today's top deal</small><b>${p.name}</b><div class="price">${priceLine(p)}</div></div>`;
+  return href ? html`<a class="deal-card" href="${href}"${outsideAttr(href)}>${inner}</a>` : html`<div class="deal-card">${inner}</div>`;
+}
+
+function collageTile(p) {
+  const href = linkOf(p, `/p/${p.slug}`);
+  const off = discountPercent(p.price_paise, p.mrp_paise);
+  const inner = html`${productImage(p)}<span>${formatMoney(p.price_paise)}${off >= 5 ? html`<em>${off}% off</em>` : ''}</span>`;
+  return href ? html`<a href="${href}"${outsideAttr(href)}>${inner}</a>` : html`<span>${inner}</span>`;
+}
+
 export function homePage({ settings, user, categories, reels, deals }) {
   const top = deals[0];
   const admin = user?.role === 'owner';
@@ -189,9 +211,9 @@ export function homePage({ settings, user, categories, reels, deals }) {
     <h1>${settings.hero_title || settings.store_name}</h1>
     ${settings.hero_subtitle ? html`<p>${settings.hero_subtitle}</p>` : ''}
     <div class="hero-btns"><a class="btn btn-gold btn-lg" href="/shop?sort=discount">Shop deals</a>${reels.length ? html`<a class="btn btn-line btn-lg" href="/reels">Watch reels</a>` : ''}</div>
-    ${top ? html`<a class="deal-card" href="/p/${top.slug}">${productImage(top)}<div><small>Today's top deal</small><b>${top.name}</b><div class="price">${priceLine(top)}</div></div></a>` : ''}
+    ${top ? dealCard(top) : ''}
   </div>
-  ${deals.length >= 4 ? html`<div class="collage">${deals.slice(0, 4).map((p) => html`<a href="/p/${p.slug}">${productImage(p)}<span>${formatMoney(p.price_paise)}${discountPercent(p.price_paise, p.mrp_paise) >= 5 ? html`<em>${discountPercent(p.price_paise, p.mrp_paise)}% off</em>` : ''}</span></a>`)}</div>` : ''}
+  ${deals.length >= 4 ? html`<div class="collage">${deals.slice(0, 4).map(collageTile)}</div>` : ''}
 </section>
 
 ${categories.length ? html`<section class="section cats-wrap">
@@ -373,7 +395,8 @@ export const reelForClient = (r) => ({
   thumb: r.thumbnail_url || '',
   permalink: r.permalink || '',
   count: r.product_count,
-  products: (r.preview || []).map((p) => ({ name: p.name, slug: p.slug, price: formatMoney(p.price_paise), image: p.images[0] || '' })),
+  // href: the product inside this reel, or (no in-Bhava product page) its own web link, or '' for no link.
+  products: (r.preview || []).map((p) => ({ name: p.name, slug: p.slug, price: formatMoney(p.price_paise), image: p.images[0] || '', href: linkOf(p, `/r/${r.slug}/p/${p.slug}`) })),
 });
 
 export function reelsFeedPage({ settings, user, feed }) {

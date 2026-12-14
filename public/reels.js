@@ -26,7 +26,13 @@
       <div class="slide-info">
         <h2>${esc(r.headline)}</h2>
         <span class="slide-meta">${r.count} ${r.count === 1 ? 'piece' : 'pieces'} from this reel${!r.video && r.permalink ? ` · <a href="${esc(r.permalink)}" style="color:#fff">Watch on Instagram</a>` : ''}</span>
-        ${r.products.length ? `<div class="slide-products">${r.products.map((p) => `<a href="/r/${esc(r.slug)}/p/${esc(p.slug)}">${p.image ? `<img src="${esc(p.image)}" alt="">` : ''}<span>${esc(p.price)}<small>${esc(p.name)}</small></span></a>`).join('')}</div>` : ''}
+        ${r.products.length ? `<div class="slide-products">${r.products.map((p) => {
+          const inner = `${p.image ? `<img src="${esc(p.image)}" alt="">` : ''}<span>${esc(p.price)}<small>${esc(p.name)}</small></span>`;
+          // href is set by the server: the product inside this reel, its own web link, or '' for no link at all.
+          const href = typeof p.href === 'string' ? p.href : `/r/${r.slug}/p/${p.slug}`;
+          if (!href) return `<span class="slide-product">${inner}</span>`;
+          return `<a href="${esc(href)}"${/^https?:/i.test(href) ? ' rel="noopener"' : ''}>${inner}</a>`;
+        }).join('')}</div>` : ''}
         <a class="btn btn-gold btn-wide btn-lg" href="/r/${esc(r.slug)}">Shop now</a>
       </div>
     </section>`;
