@@ -38,7 +38,7 @@ export function BusinessesPage() {
                   as={Link}
                   to={`/businesses/${business.id}`}
                   title={business.name}
-                  meta={[business.slug, PLAN_LABELS[business.plan] ?? business.plan].filter(Boolean).join(" · ")}
+                  meta={[business.slug, PLAN_LABELS[business.plan] ?? business.plan, business.held ? 'Sign-up held' : ''].filter(Boolean).join(" · ")}
                   trailing={<Badge tone={statusTone(business)}>{business.status}</Badge>}
                 />
               ))}
@@ -212,6 +212,8 @@ export function BusinessPage() {
                 ['Meta access', business.partial ? '' : business.accessLevel === 'advanced' ? 'Advanced' : 'Standard'],
                 ['Sending breaker', business.partial ? '' : business.breaker.replace('_', ' ')],
                 ['Health score', business.partial ? '' : business.score === null ? 'Not checked yet' : `${business.score} of 100`],
+                ['Sign-up held', business.partial ? '' : business.held ? 'Yes' : 'No'],
+                ['Set up so far', business.counts ? `${business.counts.team} in the team, ${business.counts.products} products, ${business.counts.reels} reel pages, ${business.counts.automations} automations` : ''],
                 ['Created', business.createdAt ? <When key="c" value={business.createdAt} /> : ''],
               ]}
               />

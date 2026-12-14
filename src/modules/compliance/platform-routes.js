@@ -3,6 +3,7 @@ import { platformRoutes as ROUTES } from '../../contracts/api/platform.js';
 import { log } from '../../platform/log.js';
 import { withTenant } from '../../tenancy.js';
 import { writeAudit } from '../audit/index.js';
+import { businessDetail as readBusinessDetail } from '../platform-console/business-read.js';
 
 const LIVE_STATUSES = `('closed', 'killed')`;
 
@@ -42,17 +43,8 @@ export function registerPlatformRoutes(router, ctx) {
     });
   };
 
-  async function businessDetail(id) {
-    const [t] = await db.platform.query('SELECT id, slug, name, status, plan, created_at, website, legal_name FROM tenants WHERE id = $1', [id]);
-    if (!t) return null;
-    const [s] = await db.platform.query('SELECT paused, paused_by, access_level, score FROM compliance_settings WHERE tenant_id = $1', [id]);
-    const [a] = await db.platform.query(`SELECT 1 FROM ig_accounts WHERE tenant_id = $1 AND status <> 'active' LIMIT 1`, [id]);
-    const [b] = await db.platform.query(`SELECT state FROM breakers WHERE tenant_id = $1 AND channel = 'instagram'`, [id]);
-    return {
-      id: t.id, slug: t.slug, name: t.name, status: t.status, plan: t.plan, createdAt: t.created_at, website: t.website, legalName: t.legal_name,
-      paused: Boolean(s?.paused), pausedBy: s?.paused_by ?? null, accessLevel: s?.access_level ?? 'standard', reconnectNeeded: Boolean(a), breaker: b?.state ?? 'closed', score: s?.score == null ? null : Number(s.score),
-    };
-  }
+  /** The business page the console shows after a change: the same answer as platform.business. */
+  const businessDetail = (id) => readBusinessDetail(db, id);
 
   route('platform.switches', async () => ({ items: (await db.platform.query('SELECT * FROM platform_switches ORDER BY key')).map(toSwitch) }));
 

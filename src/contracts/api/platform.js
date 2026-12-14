@@ -34,7 +34,10 @@ export const BusinessCreate = z.object({
   ownerPhone: required(20, 'Enter the owner’s phone'),
   ownerEmail: text(200).default(''),
 });
-export const BusinessSummary = z.object({ id: Id, slug: z.string(), name: z.string(), status: z.string(), plan: z.string(), createdAt: Timestamp });
+/** `held`: the business's sign-up is held for review (tenants.signup_held, migration 926). */
+export const BusinessSummary = z.object({ id: Id, slug: z.string(), name: z.string(), status: z.string(), plan: z.string(), createdAt: Timestamp, held: z.boolean() });
+/** How much the business has set up: its team (owner and staff), products, reel pages and automations not archived. */
+export const BusinessCounts = z.object({ team: Count, products: Count, reels: Count, automations: Count });
 export const BusinessDetail = BusinessSummary.extend({
   website: z.string(),
   legalName: z.string(),
@@ -44,6 +47,7 @@ export const BusinessDetail = BusinessSummary.extend({
   reconnectNeeded: z.boolean(),
   breaker: z.enum(['closed', 'open', 'half_open']),
   score: z.number().nullable(),
+  counts: BusinessCounts,
 });
 export const BusinessCreated = z.object({
   tenant: BusinessSummary,

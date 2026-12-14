@@ -5,6 +5,7 @@ import { log, reportError } from '../../platform/log.js';
 import { withTenant } from '../../tenancy.js';
 import { ValidationError, normalizePhone, slugify } from '../../util.js';
 import { RESERVED_LABELS } from '../domains/rules.js';
+import { SUMMARY_COLUMNS as SUMMARY, businessDetail, listBusinesses, toSummary } from './business-read.js';
 import { createRawExport } from './raw-export.js';
 import { BlockedAddressError } from './safe-fetch.js';
 import { brandFrom, cleanWebsite, productsFrom, readSite, websiteKey } from './site-read.js';
@@ -12,7 +13,6 @@ import { brandFrom, cleanWebsite, productsFrom, readSite, websiteKey } from './s
 const NOT_REACHABLE = 'Website not reachable. Check the address and try again.';
 const CREATE_LOCK = 72015; // one business at a time, so two tabs can't both pass the duplicate-website check
 const IMPORT_LOCK_SECONDS = 30;
-const SUMMARY = 'id, slug, name, status, plan, created_at';
 
 class Refusal extends Error {
   constructor(status, message) {
@@ -21,7 +21,6 @@ class Refusal extends Error {
   }
 }
 
-const toSummary = (t) => ({ id: t.id, slug: t.slug, name: t.name, status: t.status, plan: t.plan, createdAt: t.created_at });
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const IG_HANDLE = /^[a-z0-9._]{1,30}$/;
 
@@ -74,7 +73,7 @@ function cleanForm(body) {
   return { ...body, ownerPhone, igHandle, website };
 }
 
-/** The Platform Console's create-a-business form (PRD 5.5) and what it leads to. */
+/** The Platform Console's businesses: the list and the business page (read-only), the create-a-business form (PRD 5.5) and what it leads to. */
 export function registerBusinessRoutes(router, ctx) {
   const { db, repos, config, platform } = ctx;
   const usedBy = async (runner, website) => {
@@ -83,6 +82,17 @@ export function registerBusinessRoutes(router, ctx) {
     return rows.length > 0;
   };
   const duplicate = () => new Refusal(409, 'This website is already used by another business. Nothing was created.');
+
+  // The list and the business page every console screen about a business opens (PAGE-SWEEP-2026-12-14: declared in the
+  // contract since Phase 1, never mounted, so the console fell back to the onboarding list). Read-only; the roles are the
+  // route table's (onboarding team and up).
+  mount(router, 'platform.businesses', ({ query }) => listBusinesses(db, { cursor: /^\d{1,18}$/.test(query.cursor ?? '') ? query.cursor : null, limit: query.limit }));
+
+  mount(router, 'platform.business', async ({ params }) => {
+    const detail = await businessDetail(db, params.id);
+    if (!detail) throw new Refusal(404, 'Not found.');
+    return detail;
+  });
 
   /** Fills a business's draft from its site. Kit changes are left alone once someone has saved a kit; products already there are not added twice. */
   async function applyRead(tenant, html, website, { firstTime }) {
