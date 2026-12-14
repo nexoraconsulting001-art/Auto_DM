@@ -20,15 +20,24 @@ import { OrderStateError } from '../orders/state.js';
 export const STORE_FEATURE = 'store.checkout';
 
 /**
- * Where a shopper goes instead of the in-Bhava product page when the plan does not have it (`product_page`, Catalog and up,
- * migration 1080): the business's live creator page, or null for the branded 404. Undefined when the plan has the page.
+ * Where a shopper goes instead of a buyer page the plan does not have (`feature`): the business's live creator page, which is the
+ * shop of a plan without one, or null for the branded 404. Undefined when the plan has the page.
  */
-export async function productPageOff(repos) {
-  if (await repos.entitlements.can('product_page')) return undefined;
+async function pageOff(repos, feature) {
+  if (await repos.entitlements.can(feature)) return undefined;
   const page = await repos.creatorPages.get();
   if (page?.enabled && page.slug && (await repos.entitlements.can('creator_page'))) return `/${encodeURIComponent(page.slug)}`;
   return null;
 }
+
+/** The in-Bhava product page (/p/<product>, /r/<page>/p/<product>): `product_page`, Catalog and up (migration 1080). */
+export const productPageOff = (repos) => pageOff(repos, 'product_page');
+
+/**
+ * The shop page (/shop and the category pages /c/<slug>): `shop_page`, Catalog and up (migration 004). Free and Automation have
+ * the creator page as their shop (src/modules/creator/pages.js), so /shop sends the buyer there as /p/ does (PAGE-SWEEP-2026-12-14).
+ */
+export const shopPageOff = (repos) => pageOff(repos, 'shop_page');
 
 /** True when this business has the Phase 4 store. Read per request: a plan change applies at once. */
 export async function storeOn(repos) {

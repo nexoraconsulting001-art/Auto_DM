@@ -111,12 +111,16 @@ test('Free and t1: a tap opens the product\'s own link; without a link there is 
   }
 });
 
-test('Free and t1: the store home, /shop and the reels feed never link to a product page; a tile opens the product\'s own link or has none', async (t) => {
+test('Free and t1: the store home and the reels feed never link to a product page; a tile opens the product\'s own link or has none; there is no /shop', async (t) => {
   const s = await shop(t);
   const { slug } = await reelPage(s, { n: 2, withUrl: 1 });
   for (const plan of ['free', 't1']) {
     await setPlan(s.app, s.tenant, plan);
-    for (const path of ['/', '/shop']) {
+    // No shop page below Catalog (shop_page, PAGE-SWEEP-2026-12-14): /shop is the creator page's redirect or the 404, like /p/.
+    const noShop = await open(s.app, '/shop');
+    assert.ok([302, 404].includes(noShop.status), `${plan} /shop: ${noShop.status}`);
+    assert.doesNotMatch(noShop.text, /Piece 1|Piece 2/, `${plan} /shop: no product tiles`);
+    for (const path of ['/']) {
       const page = await open(s.app, path);
       assert.equal(page.status, 200, `${plan} ${path}`);
       assert.doesNotMatch(page.text, /href="\/p\//, `${plan} ${path}: no link to /p/`);

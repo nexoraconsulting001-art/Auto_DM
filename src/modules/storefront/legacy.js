@@ -4,7 +4,7 @@ import { SORTS } from '../../repos/products.js';
 import { buyerSettings } from '../brand/index.js';
 import { log } from '../../platform/log.js';
 import { directLink } from '../links/rules.js';
-import { productPageOff } from './http.js';
+import { productPageOff, shopPageOff } from './http.js';
 import {
   HOME_PAGE_SIZE, aboutPage, homePage, notFoundPage, productForClient, productPage, reelForClient, reelStorePage, reelsFeedPage, shopPage,
 } from '../../views/store.js';
@@ -91,9 +91,21 @@ export function legacyStorePages({ repos, ig }) {
     }));
   }
 
-  r.get('/shop', (req, res) => shop(req, res, null));
+  /** The shop page is `shop_page` (Catalog and up): below that, the creator page or the 404, as /p/ does for `product_page`. */
+  async function shopGate(req, res) {
+    const instead = await shopPageOff(repos);
+    if (instead) res.redirect(302, instead);
+    else if (instead === null) await notFound(req, res, 'This page isn’t available.');
+    return instead !== undefined;
+  }
+
+  r.get('/shop', async (req, res) => {
+    if (await shopGate(req, res)) return;
+    await shop(req, res, null);
+  });
 
   r.get('/c/:slug', async (req, res) => {
+    if (await shopGate(req, res)) return;
     const category = await repos.categories.getBySlug(req.params.slug);
     if (!category) return notFound(req, res, 'This category isn’t available.');
     await shop(req, res, category);
