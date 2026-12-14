@@ -1,0 +1,19 @@
+{
+  "siteUrl": "TODO: the site's address, e.g. https://bhava.in. On the server it comes from SITE_URL in deploy/.env",
+  "app": {
+    "signupUrl": "TODO: Bhava app sign-up URL for the \"Start free\" buttons, set when the app goes live",
+    "ctaLabel": "Start free"
+  },
+  "company": {
+    "name": "Nexora Consulting",
+    "legalName": "TODO: registered company name, once Nexora Consulting is registered",
+    "address": "TODO: registered address",
+    "supportEmail": "TODO: support email to publish on the site",
+    "phone": "TODO: phone number to publish on the site",
+    "grievanceOfficer": "TODO: grievance officer name",
+    "courtsCity": "TODO: city whose courts the terms name"
+  },
+  "policyDate": "TODO: effective date of the legal pages, e.g. 1 December 2026",
+  "pricesConfirmed": false,
+  "legalReviewed": false
+}

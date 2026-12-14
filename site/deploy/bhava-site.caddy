@@ -1,0 +1,6 @@
+# Server Caddy site block for Bhava's company website. Goes in /etc/caddy/sites/.
+# Replace SITE_HOST with the host name in SITE_URL (deploy/.env). The port must match PORT in deploy/.env.
+SITE_HOST {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8150
+}

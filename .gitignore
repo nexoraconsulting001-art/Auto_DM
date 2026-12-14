@@ -15,3 +15,5 @@ apps/*/dist/
 .expo/
 # One folder per brand build (tools/build-brand): brand files, images and what was built
 .brand-builds/
+site/dist/
+site/preview/
