@@ -55,7 +55,7 @@ export function pagesApi(ctx) {
   const previews = createSharePreviews(ctx);
   const base = (req) => storeBaseUrl(req, config);
 
-  /** How many products a page may show on this plan: 1 below tier 2, then 20 (K-41). */
+  /** How many products a page may show on this plan: 3 on Free, 5 on tier 1, then 20 (K-41, migration 1053). */
   async function productLimit() {
     return Math.min(await repos.entitlements.limit('reel.products'), L.landingProducts);
   }
@@ -66,7 +66,7 @@ export function pagesApi(ctx) {
     const limit = await productLimit();
     if (unique.length > limit) {
       const message = limit < L.landingProducts
-        ? `Your plan links ${limit} product to each page. Upgrade to show up to ${L.landingProducts}.`
+        ? `Your plan links ${limit} ${limit === 1 ? 'product' : 'products'} to each page. Upgrade to show up to ${L.landingProducts}.`
         : `A page can show at most ${L.landingProducts} products`;
       throw new ApiError('forbidden', message, { reason: PLAN_REASON, fields: { productIds: message } });
     }

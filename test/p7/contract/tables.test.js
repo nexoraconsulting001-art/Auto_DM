@@ -85,7 +85,7 @@ test('which plan has which Phase 7 feature', async () => {
     assert.equal((await sql(w, 'SELECT 1 FROM addons WHERE feature = $1', [addonOnly])).length, 1, `${addonOnly} has its add-on`);
   }
   const limits = Object.fromEntries((await sql(w, `SELECT plan_code, limit_value FROM plan_features WHERE feature = 'dms.monthly'`)).map((r) => [r.plan_code, r.limit_value]));
-  assert.deepEqual(PLANS.map((p) => limits[p]), [500, 5000, 15000, 50000, 50000, 50000], 'included DMs a month');
+  assert.deepEqual(PLANS.map((p) => limits[p]), [500, 10000, 25000, 50000, 50000, 50000], 'included DMs a month (approved pricing, migration 1053)');
 });
 
 test('every business table is fenced; the price list is read-only to business code; the rest of the platform tables are out of reach', async () => {

@@ -15,17 +15,21 @@ async function onPlans() {
   return { db, platform, ...out };
 }
 
-test('the plans have the limits in the PRD', async () => {
+// The approved pricing of 2026-12-14 (migration 1053) replaced the PRD's first numbers: t1 10 automations, 5 products a page
+// and 10,000 DMs; Free 3 products a page; t2 25,000 DMs.
+test('the plans have the limits of the approved pricing', async () => {
   const p = await onPlans();
   assert.equal(await p.free.limit('automations'), 3);
   assert.equal(await p.free.limit('dms.monthly'), 500);
   assert.equal(await p.free.limit('insights.days'), 7);
-  assert.equal(await p.t1.limit('dms.monthly'), 5000);
-  assert.equal(await p.t2.limit('dms.monthly'), 15000);
+  assert.equal(await p.free.limit('reel.products'), 3);
+  assert.equal(await p.t1.limit('dms.monthly'), 10000);
+  assert.equal(await p.t2.limit('dms.monthly'), 25000);
   assert.equal(await p.t3.limit('dms.monthly'), 50000);
-  assert.equal(await p.t1.limit('automations'), Infinity);
+  assert.equal(await p.t1.limit('automations'), 10);
+  assert.equal(await p.t2.limit('automations'), Infinity);
   assert.equal(await p.t1.limit('insights.days'), Infinity);
-  assert.equal(await p.t1.limit('reel.products'), 1);
+  assert.equal(await p.t1.limit('reel.products'), 5);
   assert.equal(await p.t2.limit('reel.products'), 20);
 });
 
@@ -34,7 +38,7 @@ test('features start at the right tier', async () => {
   const expected = [
     ['links.two_tap', 0], ['analytics', 0], ['reach_guard', 0], ['owner_app', 0],
     ['links.one_tap', 1], ['facebook', 1],
-    ['catalog', 2], ['lead_form', 2],
+    ['catalog', 0], ['catalog.import', 0], ['lead_form', 2], ['shop_page', 2],
     ['triggers.story_dm', 3], ['store.checkout', 3], ['shopify.sync', 3],
     ['app.android', 4], ['loyalty', 4],
     ['app.ios', 5],
@@ -92,7 +96,7 @@ test('an override can add a feature, change a limit or switch one off, for one b
   const { platform, db } = await onPlans();
   const another = bindTenant(platform, await platform.tenants.create({ slug: 'another', name: 'Another', plan: 't1' })).entitlements;
   assert.equal(await another.can('triggers.story_dm'), false);
-  assert.equal(await another.limit('dms.monthly'), 5000);
+  assert.equal(await another.limit('dms.monthly'), 10000);
   assert.ok(db);
 });
 

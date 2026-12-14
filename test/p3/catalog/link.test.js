@@ -177,9 +177,16 @@ test('K-07: a page that takes 12 s is given up on at 8 s, and the owner gets the
   assert.ok(took >= 7500 && took < 11_000, `stopped at about 8 s (took ${took} ms)`);
 });
 
+// Since the approved pricing (migration 1053) every plan includes catalog.import, so "a business without it" is one whose own
+// tenant_features row switches it off, the way the router reads any plan that lacks it.
 test('importing is part of the plan: a business without it is refused, and nothing is fetched', async (t) => {
   const world = await openWorld(t);
-  const [free, paid] = [await world.addShop({ plan: 'free' }), await world.addShop({ plan: 't2' })];
+  const withoutImport = async () => {
+    const shop = await world.addShop({ plan: 'free' });
+    await shop.inside(() => shop.repos.entitlements.setOverride('catalog.import', { enabled: false }));
+    return shop;
+  };
+  const [free, paid] = [await withoutImport(), await world.addShop({ plan: 't2' })];
   for (const [path, body] of [['/imports/link', { url: 'https://shop.example/products/brass-planter' }], ['/imports/bulk', { urls: ['https://shop.example/products/brass-planter'] }], ['/imports/shopify', { storeUrl: STORE }]]) {
     const res = await free.call(path, { method: 'POST', body });
     assert.equal(res.status, 403, path);
@@ -191,7 +198,7 @@ test('importing is part of the plan: a business without it is refused, and nothi
   // F-96: switched on for one business, it appears for no other.
   await free.inside(() => free.repos.entitlements.setOverride('catalog.import', { enabled: true }));
   assert.equal((await link(free, 'https://shop.example/products/brass-planter')).status, 'draft');
-  const third = await world.addShop({ plan: 'free' });
+  const third = await withoutImport();
   assert.equal((await third.call('/imports/link', { method: 'POST', body: { url: 'https://shop.example/products/brass-planter' } })).status, 403);
 });
 

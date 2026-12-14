@@ -290,24 +290,25 @@ test('K-34: an error on a buyer page is still the seller\'s page: no stack trace
 
 // ---- K-41 ------------------------------------------------------------------------------------------------------------------
 
-test('K-41: on tier 1 a second product on a reel is blocked with an upgrade note; on tier 2 the same reel accepts up to 20', async () => {
+// Approved pricing (migration 1053): tier 1 links up to 5 products to a reel (it was 1), Free up to 3; tier 2 still 20.
+test('K-41: on tier 1 a sixth product on a reel is blocked with an upgrade note; on tier 2 the same reel accepts up to 20', async () => {
   // The products are made before the plan is set, so this is only about linking them to a reel.
   const shop = await addP3Shop(world);
   const ids = [];
   for (let i = 0; i < 21; i++) ids.push((await shop.product({ name: `Tiered ${i + 1}` })).id);
   await setTier(world, shop, 't1');
   const mediaId = await shop.reel();
-  const two = await shop.send('POST', '/pages', { kind: 'reel', mediaId, productIds: ids.slice(0, 2) });
-  assert.equal(two.status, 403, `Two products on tier 1 answered ${two.status}: ${two.text.slice(0, 200)}`);
+  const two = await shop.send('POST', '/pages', { kind: 'reel', mediaId, productIds: ids.slice(0, 6) });
+  assert.equal(two.status, 403, `Six products on tier 1 answered ${two.status}: ${two.text.slice(0, 200)}`);
   assert.equal(two.json().reason, PLAN_REASON);
   assert.match(two.json().error, /upgrade|plan/i, `An upgrade note: ${two.json().error}`);
-  const landing = await shop.must('POST', '/pages', { kind: 'reel', mediaId, productIds: [ids[0]] }, 201, 'One product on tier 1');
-  assert.equal(landing.productLimit, 1);
-  const second = await shop.send('PATCH', `/pages/${landing.id}`, { productIds: [ids[0], ids[1]] });
+  const landing = await shop.must('POST', '/pages', { kind: 'reel', mediaId, productIds: ids.slice(0, 5) }, 201, 'Five products on tier 1');
+  assert.equal(landing.productLimit, 5);
+  const second = await shop.send('PATCH', `/pages/${landing.id}`, { productIds: ids.slice(0, 6) });
   assert.equal(second.status, 403);
   assert.equal(second.json().reason, PLAN_REASON);
-  assert.deepEqual((await shop.must('GET', `/pages/${landing.id}`)).products.map((p) => p.id), [ids[0]], 'Nothing changed');
-  assert.deepEqual(productIdsOf(await html(shop, landing)).length <= 1, true);
+  assert.deepEqual((await shop.must('GET', `/pages/${landing.id}`)).products.map((p) => p.id), ids.slice(0, 5), 'Nothing changed');
+  assert.deepEqual(productIdsOf(await html(shop, landing)).length <= 5, true);
 
   await setTier(world, shop, 't2');
   const twenty = await shop.must('PATCH', `/pages/${landing.id}`, { productIds: ids.slice(0, 20) }, 200, 'Twenty products on tier 2');
@@ -319,18 +320,19 @@ test('K-41: on tier 1 a second product on a reel is blocked with an upgrade note
   await setTier(world, shop, 't1');
   const back = await shop.open(`/r/${landing.slug}`);
   assert.equal(back.status, 200, 'After a downgrade the link in old DMs still opens');
-  assert.equal((await shop.send('PATCH', `/pages/${landing.id}`, { productIds: ids.slice(0, 3) })).status, 403, 'But the page can\'t be given several products again');
+  assert.equal((await shop.send('PATCH', `/pages/${landing.id}`, { productIds: ids.slice(0, 6) })).status, 403, 'But the page can\'t be given more than tier 1\'s 5 products again');
 });
 
 test('K-41: the limit is the plan\'s, for the free plan too, and can\'t be talked around', async () => {
   const shop = await addP3Shop(world);
-  const a = await shop.product({ name: 'Free one' });
-  const b = await shop.product({ name: 'Free two' });
+  // Free links up to 3 (migration 1053): four is one past it.
+  const four = [];
+  for (const name of ['Free one', 'Free two', 'Free three', 'Free four']) four.push((await shop.product({ name })).id);
   await setTier(world, shop, 'free');
   const mediaId = await shop.reel();
-  for (const body of [{ kind: 'reel', mediaId, productIds: [a.id, b.id] }, { kind: 'reel', mediaId, productIds: [a.id, b.id], productLimit: 20 }, { kind: 'post', mediaId, productIds: [a.id, b.id], plan: 't5' }]) {
+  for (const body of [{ kind: 'reel', mediaId, productIds: four }, { kind: 'reel', mediaId, productIds: four, productLimit: 20 }, { kind: 'post', mediaId, productIds: four, plan: 't5' }]) {
     const res = await shop.send('POST', '/pages', body);
-    assert.ok([400, 403].includes(res.status), `Free plan, two products: ${res.status}`);
+    assert.ok([400, 403].includes(res.status), `Free plan, four products: ${res.status}`);
   }
   assert.equal((await shop.sql('SELECT count(*)::int AS n FROM reels WHERE tenant_id = $1', [shop.tenantId]))[0].n, 0);
 });

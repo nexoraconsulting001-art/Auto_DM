@@ -17,7 +17,8 @@ import { createReferralDays, paidUntil } from './referral-days.js';
  * Bhava's own billing (PRD 3, 5.12), for one process's ctx. Prices, add-ons, the offer and every open rule are rows
  * (migration 700); nothing here names a price. No method takes an amount, a price or a discount from a caller.
  *
- *   catalog() / plan()                         what the owner may buy, and what the business is on
+ *   catalog() / plan()                         what the owner may buy (the offered plans and add-ons, migration 1053, and
+ *                                              always the business's own plan), and what the business is on
  *   change({ plan, cycle }, user)              an upgrade once its difference is paid (M3); a downgrade or a cycle change at the period's end
  *   addItem({ code, quantity, requestKey }, user) / removeItem(id, user)
  *   invoices.list(query) / invoices.get(id)    Bhava's invoices and credit notes to this business
@@ -380,10 +381,12 @@ export function createBilling(ctx, { now = () => new Date() } = {}) {
     const plans = await q.query(
       `SELECT p.code, p.name, p.rank, m.amount_paise AS monthly, y.amount_paise AS yearly, f.limit_value AS dms, (f.plan_code IS NOT NULL) AS has_dms
        FROM plans p JOIN plan_prices m ON m.plan_code = p.code AND m.cycle = 'monthly' JOIN plan_prices y ON y.plan_code = p.code AND y.cycle = 'yearly'
-       LEFT JOIN plan_features f ON f.plan_code = p.code AND f.feature = 'dms.monthly' ORDER BY p.rank`,
+       LEFT JOIN plan_features f ON f.plan_code = p.code AND f.feature = 'dms.monthly'
+       WHERE p.offered OR p.code = $1 ORDER BY p.rank`,
+      [tenant.plan],
     );
     const items = await runningItems(q);
-    const addons = await q.query('SELECT * FROM addons WHERE active ORDER BY position, code');
+    const addons = await q.query('SELECT * FROM addons WHERE active AND offered ORDER BY position, code');
     const out = [];
     for (const a of addons) {
       const why = await unavailable(q, a, { tenant, settings, items });

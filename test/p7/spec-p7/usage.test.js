@@ -14,11 +14,11 @@ const usedNow = async (shop) => Number((await one(world, `SELECT used FROM usage
 const alerts = (shop, kind) => sql(world, `SELECT id FROM notification_events WHERE tenant_id = $1 AND kind = $2`, [shop.tenantId, kind]);
 
 /**
- * A business on tier 1 (5,000 included) with a live automation, its meter at `used`. `paying`: on the plan the way an owner
+ * A business on tier 1 (10,000 included since the approved pricing, migration 1053; it was 5,000) with a live automation, its meter at `used`. `paying`: on the plan the way an owner
  * gets there (chosen, authorised and charged), so it has the subscription a DM pack is billed on (PRD 5.12: packs, like
  * every add-on, are lines on the Razorpay subscription).
  */
-async function meterShop(used, plan = 't1', included = 5000, { paying = false } = {}) {
+async function meterShop(used, plan = 't1', included = 10000, { paying = false } = {}) {
   const shop = await shopOn(world, paying ? 'free' : plan);
   if (paying) await subscribe(world, shop, plan);
   await setDmUsed(world, shop, used, { included });
@@ -28,10 +28,10 @@ async function meterShop(used, plan = 't1', included = 5000, { paying = false } 
 const comments = (shop, auto, n) => Promise.all(Array.from({ length: n }, () => shop.comment(auto.mediaId, { from: world.fan() })));
 
 test('F-86: at 79% nothing is said; the DM that reaches 80% alerts the owner once, with counts, and later DMs do not repeat it', async () => {
-  const { shop, auto } = await meterShop(3998);
+  const { shop, auto } = await meterShop(7998);
   await comments(shop, auto, 1);
   await shop.settle();
-  assert.equal(await usedNow(shop), 3999, 'a DM counts once when Meta accepts it');
+  assert.equal(await usedNow(shop), 7999, 'a DM counts once when Meta accepts it');
   assert.equal((await dmMeter(shop)).percent, 79);
   assert.equal((await alerts(shop, 'dm.usage_80')).length, 0, 'no alert at 79%');
   await comments(shop, auto, 1);
@@ -46,12 +46,12 @@ test('F-86: at 79% nothing is said; the DM that reaches 80% alerts the owner onc
   const row = await one(world, `SELECT alert_80_at, alert_100_at FROM usage_months WHERE tenant_id = $1 AND meter = 'dms'`, [shop.tenantId]);
   assert.ok(row.alert_80_at && !row.alert_100_at);
   const data = (await one(world, `SELECT data FROM notification_events WHERE tenant_id = $1 AND kind = 'dm.usage_80'`, [shop.tenantId])).data;
-  assert.ok(JSON.stringify(data).match(/80|4000|5000/), 'the alert carries the numbers');
+  assert.ok(JSON.stringify(data).match(/80|8000|10000/), 'the alert carries the numbers');
   assert.doesNotMatch(JSON.stringify(data), /\+?91\d{10}/, 'no phone number in an alert');
 });
 
 test('F-86: reaching 100% alerts once more, a pack lifts it, and crossing 80% again of the new allowance is not a second 80% alert in the same month', async () => {
-  const { shop, auto } = await meterShop(4999, 't1', 5000, { paying: true });
+  const { shop, auto } = await meterShop(9999, 't1', 10000, { paying: true });
   await comments(shop, auto, 1);
   await shop.settle();
   await world.quiet(600);
@@ -68,7 +68,7 @@ test('F-86: reaching 100% alerts once more, a pack lifts it, and crossing 80% ag
   await buyItem(world, shop, { code: 'dm_pack', quantity: 1, requestKey: key() }, 'Buying a pack');
   const meter = await dmMeter(shop);
   assert.equal(meter.over, false, 'the pack lifts the hold');
-  assert.ok(meter.allowance > 5000);
+  assert.ok(meter.allowance > 10000);
   await world.until(async () => (await shop.dms()).length >= sentAtLimit + 2);
   await sql(world, `UPDATE usage_months SET used = $2 WHERE tenant_id = $1 AND meter = 'dms' AND month = $3`, [shop.tenantId, Math.ceil(meter.allowance * 0.8) - 1, usageMonthOf()]);
   await comments(shop, auto, 2);
@@ -102,18 +102,18 @@ test('F-112: a Free account at 500 DMs has the next automated DM held with held.
 });
 
 test('F-112: one DM over the limit is held, never counted, and the count never passes the allowance, also when ten shoppers comment at once', async () => {
-  const { shop, auto } = await meterShop(4994);
+  const { shop, auto } = await meterShop(9994);
   await comments(shop, auto, 10);
   await shop.settle({ ms: 20_000 });
   const sent = (await shop.dms()).length;
   assert.equal(sent, 6, `6 places were left, ${sent} went`);
-  assert.equal(await usedNow(shop), 5000, 'exactly the allowance');
+  assert.equal(await usedNow(shop), 10000, 'exactly the allowance');
   assert.equal((await heldJobs(shop)).length, 4);
   assert.equal((await dmMeter(shop)).left, 0);
 });
 
 test('F-112: an expired held DM is not sent when the limit lifts, and a pack lifts the hold for the ones that are still good', async () => {
-  const { shop, auto } = await meterShop(5000, 't1', 5000, { paying: true });
+  const { shop, auto } = await meterShop(10000, 't1', 10000, { paying: true });
   await comments(shop, auto, 2);
   await shop.settle();
   assert.equal((await heldJobs(shop)).length, 2);

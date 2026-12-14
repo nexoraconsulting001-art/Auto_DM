@@ -98,7 +98,10 @@ test('what may not be bought is refused: an unknown code, a plan too low, someth
   assert.equal((await free.api('POST', '/billing/items', item('dm_pack'))).json.code, 'plan.feature_off', 'Free buys no packs while the setting says so');
   assert.equal((await free.api('POST', '/billing/items', item('setup_automation'))).status, 409, 'nothing to charge it to yet');
   const catalog = (await free.api('GET', '/billing/catalog')).json;
-  assert.deepEqual(['whatsapp', 'dm_pack', 'story_dm_triggers'].map((c) => catalog.addons.find((a) => a.code === c).unavailable), ['needs_plan', 'needs_plan', 'needs_plan']);
+  // Since the approved pricing (migration 1053) the catalog offers only extra DMs and an extra team member; WhatsApp and story
+  // triggers are no longer listed there (buying one by code is still refused above for the plan).
+  assert.deepEqual(['dm_pack', 'extra_seat'].map((c) => catalog.addons.find((a) => a.code === c).unavailable), ['needs_plan', 'needs_plan']);
+  assert.deepEqual(['whatsapp', 'story_dm_triggers'].map((c) => catalog.addons.find((a) => a.code === c)), [undefined, undefined]);
 });
 
 test('a provider timeout with delivery unknown: the line is retried only with the same key, so it is charged once', async (t) => {

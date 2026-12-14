@@ -395,17 +395,18 @@ test('F-33: a downgrade waits for the end of the period and a second one replace
   assert.equal((await subscriptionOf(world, shop)).next_plan, null);
 });
 
-test('F-81: 6,000 DMs on tier 1 with one pack: 5,000 included plus 1,000 from the pack, and the invoice shows 1 pack at 299 rupees', async () => {
+// Approved pricing (migration 1053): tier 1 includes 10,000 DMs a month (it was 5,000), so the month is 11,000 DMs.
+test('F-81: 11,000 DMs on tier 1 with one pack: 10,000 included plus 1,000 from the pack, and the invoice shows 1 pack at 299 rupees', async () => {
   const shop = await freeShop();
   await subscribe(world, shop, 't1');
   await buyItem(world, shop, { code: 'dm_pack', quantity: 1, requestKey: key() }, 'Buying a pack');
-  await setDmUsed(world, shop, 6000);
-  await sql(world, `UPDATE usage_months SET included = 5000 WHERE tenant_id = $1 AND meter = 'dms'`, [shop.tenantId]);
+  await setDmUsed(world, shop, 11_000);
+  await sql(world, `UPDATE usage_months SET included = 10000 WHERE tenant_id = $1 AND meter = 'dms'`, [shop.tenantId]);
   const meter = json(need(await shop.send('GET', '/billing/usage'), 200, 'Usage')).meters.find((m) => m.meter === 'dms');
-  assert.equal(meter.used, 6000);
-  assert.equal(meter.included, 5000);
+  assert.equal(meter.used, 11_000);
+  assert.equal(meter.included, 10_000);
   assert.equal(meter.packUnits, 10_000);
-  assert.equal(meter.allowance, 15_000);
+  assert.equal(meter.allowance, 20_000);
   assert.equal(meter.left, 9000);
   assert.equal(meter.over, false);
   // The pack's own invoice, after the plan invoice subscribe() already waited for.

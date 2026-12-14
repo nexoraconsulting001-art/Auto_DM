@@ -13,7 +13,7 @@ export const CATALOG_LIMITS = Object.freeze({
   tags: 50,
   nameLength: 120,
   descriptionLength: 5000,
-  landingProducts: 20, // tier 2 and above (8.10); tier 1 is entitlements.limit('reel.products'), which is 1
+  landingProducts: 20, // tier 2 and above (8.10); below that, entitlements.limit('reel.products'): 3 on Free, 5 on tier 1
   bulkLinks: 25, // per submit (8.6, to confirm)
   csvRows: 2000,
   csvBytes: 2_000_000,

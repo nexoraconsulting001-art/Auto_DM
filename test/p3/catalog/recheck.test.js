@@ -177,7 +177,9 @@ test('a business whose plan no longer includes imports is skipped, and a paused 
   const a = await imported(lapsed, '/products/price');
   world.sites.page(SITE, '/products/other', productPage({ name: 'Other bottle' }));
   const b = await imported(closed, '/products/other');
-  await lapsed.sql(`UPDATE tenants SET plan = 'free' WHERE id = $1`, [lapsed.tenantId]);
+  // Every plan includes catalog.import since the approved pricing (migration 1053), Free too, so the business loses it by its
+  // own tenant_features row switching it off, which the sweep reads like any plan without it.
+  await lapsed.sql(`INSERT INTO tenant_features (tenant_id, feature, enabled) VALUES ($1, 'catalog.import', false)`, [lapsed.tenantId]);
   await closed.sql(`UPDATE tenants SET status = 'suspended' WHERE id = $1`, [closed.tenantId]);
   world.sites.page(SITE, '/products/price', productPage({ price: '1' }));
   world.sites.page(SITE, '/products/other', productPage({ name: 'Other bottle', price: '1' }));

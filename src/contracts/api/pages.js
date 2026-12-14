@@ -8,7 +8,7 @@ import { Count, Id, IdParams, ListQuery, MediaLinkOrEmpty, Paise, Timestamp, pag
  * Landing pages (PRD 8.10), the WhatsApp order button (8.11), share previews (8.12) and the business's blocks (5.18),
  * answered by src/modules/pages. A landing page is a row of `reels`: one per automated reel, post or story, with its slug and
  * its products in the owner's order. Its address is the DM link, on the business's own host, with no redirect (K-32).
- * Tier 1 links one product to a page; tier 2 and above up to 20 (entitlements.limit('reel.products'), K-41).
+ * Free links up to 3 products to a page, tier 1 up to 5, tier 2 and above up to 20 (entitlements.limit('reel.products'), K-41).
  */
 const access = staffWith('catalog');
 

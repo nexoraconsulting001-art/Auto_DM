@@ -124,15 +124,15 @@ test('F-81 and F-112: held DMs go when a pack is added or the plan goes up mid-m
   await w.inBusiness(() => meter.record({ meter: 'dms', quantity: 500, key: 'bulk-free-month' }));
   assert.equal(await w.inBusiness(() => meter.hasDmsLeft({ kind: 'private_reply', purpose: 'trigger' })), false, 'Free: 500 used of 500');
 
-  // The plan goes up: tier 1 includes 5,000, at once, for this month.
+  // The plan goes up: tier 1 includes 10,000 (approved pricing, migration 1053; it was 5,000), at once, for this month.
   await w.db.platform.query(`INSERT INTO plan_changes (tenant_id, to_plan, to_cycle, actor, source, reason) VALUES ($1, 't1', 'monthly', 'platform:1', 'console', 'test')`, [w.tenant.id]);
   assert.equal(await w.inBusiness(() => meter.hasDmsLeft({ kind: 'private_reply', purpose: 'trigger' })), true);
   let view = await w.inBusiness(() => meter.view());
-  assert.deepEqual((({ used, included, packUnits, allowance }) => ({ used, included, packUnits, allowance }))(view.meters[0]), { used: 500, included: 5000, packUnits: 0, allowance: 5000 });
+  assert.deepEqual((({ used, included, packUnits, allowance }) => ({ used, included, packUnits, allowance }))(view.meters[0]), { used: 500, included: 10000, packUnits: 0, allowance: 10000 });
   assert.equal(view.canBuyPacks, true, 'tier 1 may buy packs');
 
-  // F-81: tier 1 sends 6,000 with one pack: 5,000 included and 1,000 from the pack.
-  await w.inBusiness(() => meter.record({ meter: 'dms', quantity: 4500, key: 'bulk-t1-month' }));
+  // F-81: tier 1 sends 11,000 with one pack: 10,000 included and 1,000 from the pack.
+  await w.inBusiness(() => meter.record({ meter: 'dms', quantity: 9500, key: 'bulk-t1-month' }));
   assert.equal(await w.inBusiness(() => meter.hasDmsLeft({ kind: 'dm', purpose: 'trigger' })), false);
   for (let i = 0; i < 3; i++) await w.inBusiness(() => w.compliance.enqueue(privateReply(w, { personId: `waiting-${i}` })));
   await w.settle();
@@ -150,7 +150,7 @@ test('F-81 and F-112: held DMs go when a pack is added or the plan goes up mid-m
   assert.deepEqual(await statuses(w), ['sent', 'sent', 'sent']);
   await w.inBusiness(() => meter.record({ meter: 'dms', quantity: 997, key: 'bulk-pack-month' }));
   view = await w.inBusiness(() => meter.view());
-  assert.deepEqual((({ used, included, packUnits, allowance, left }) => ({ used, included, packUnits, allowance, left }))(view.meters[0]), { used: 6000, included: 5000, packUnits: 10000, allowance: 15000, left: 9000 });
+  assert.deepEqual((({ used, included, packUnits, allowance, left }) => ({ used, included, packUnits, allowance, left }))(view.meters[0]), { used: 11000, included: 10000, packUnits: 10000, allowance: 20000, left: 9000 });
 
   // And down again: a downgrade applies at once too.
   await w.db.platform.query(`INSERT INTO plan_changes (tenant_id, to_plan, to_cycle, actor, source) VALUES ($1, 'free', 'monthly', 'platform:1', 'console')`, [w.tenant.id]);

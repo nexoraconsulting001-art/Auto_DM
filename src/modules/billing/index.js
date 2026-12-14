@@ -108,7 +108,7 @@ const monthOf = (row) => new Date(row.month).toISOString().slice(0, 7);
 export const billing = {
   name: 'billing',
   owns: {
-    migrations: ['700_plans_and_prices.sql', '701_billing.sql'],
+    migrations: ['700_plans_and_prices.sql', '701_billing.sql', '1053_plan_limits.sql'],
     tables: ['plan_prices', 'addons', 'offers', 'billing_settings', 'provider_plans', 'subscriptions', 'subscription_items', 'plan_changes', 'offer_claims', 'bhava_invoice_sequences', 'bhava_invoices', 'bhava_invoice_lines', 'billing_payments', 'pass_through_charges', 'settlement_statements', 'billing_charges'],
     api: API,
     store: [],

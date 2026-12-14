@@ -183,7 +183,9 @@ test('a running app: the router answers for the plan before the handler, from th
     assert.deepEqual([off.status, off.json.code, off.json.feature, off.json.plan, off.json.reason], [403, 'plan.feature_off', 'store.coupons', 't3', 'plan'], 'the plan is answered before the input is read');
     assert.match(off.json.error, /Store plan/);
     assert.deepEqual((({ status, json }) => [status, json.code, json.plan])(await call('GET', '/loyalty/settings')), [403, 'plan.feature_off', 't4'], 'loyalty is in the plans from tier 4');
-    assert.deepEqual((({ status, json }) => [status, json.code, json.plan, json.reason])(await call('POST', '/imports/link', { url: 'https://shop.example/p/1' })), [403, 'plan.feature_off', 't2', 'plan.not_included']);
+    // Importing is on Free since the approved pricing (migration 1053); the lead form is still Catalog and up, and its screen
+    // looks for the Phase 3 reason.
+    assert.deepEqual((({ status, json }) => [status, json.code, json.plan, json.reason])(await call('PATCH', '/lead-forms', { nonsense: true })), [403, 'plan.feature_off', 't2', 'plan.not_included']);
     assert.deepEqual((({ status, json }) => [status, json.code, json.feature])(await call('GET', '/store-access')), [403, 'plan.feature_off', 'app.android']);
 
     // F-33: the upgrade applies to the very next request, with no restart.
@@ -219,7 +221,7 @@ test('a running app: the router answers for the plan before the handler, from th
     const features = await call('GET', '/billing/features');
     assert.equal(features.status, 200);
     assert.equal(features.json.plan, 't2');
-    assert.deepEqual([features.json.features.catalog, features.json.features['dms.monthly'], features.json.features.loyalty, features.json.features['staff.seats']], [{ on: true, limit: null }, { on: true, limit: 15000 }, { on: true, limit: null }, { on: false, limit: null }]);
+    assert.deepEqual([features.json.features.catalog, features.json.features['dms.monthly'], features.json.features.loyalty, features.json.features['staff.seats']], [{ on: true, limit: null }, { on: true, limit: 25000 }, { on: true, limit: null }, { on: false, limit: null }]);
     assert.equal(features.json.features['store.checkout'], undefined, 'what the plan does not have is not listed');
 
     // Each Phase 7 module's read routes are built (the stub era answered 501 for them): they answer 200 on the owner's own plan.

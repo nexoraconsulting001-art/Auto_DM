@@ -342,23 +342,25 @@ test('8.12: a reel\'s own thumbnail is read once through safeFetch for the previ
   assert.ok(changed, 'K-39: the og:image address changed with the thumbnail');
 });
 
-test('K-41: below tier 2 a page links one product; on tier 2 the same page takes up to 20', async (t) => {
+// Approved pricing (migration 1053): tier 1 links up to 5 products to a page (it was 1); tier 2 still 20.
+test('K-41: below tier 2 a page links up to 5 products; on tier 2 the same page takes up to 20', async (t) => {
   const s = await shop(t, { plan: 't1' });
   const products = [];
   for (let i = 0; i < 21; i++) products.push(await addProduct(s.app, s.repos, s.tenant, { name: `Thing ${i + 1}`, externalUrl: `https://shop.example/thing-${i + 1}` }));
   const ids = products.map((p) => p.id);
 
-  const two = await s.api('POST', '/pages', { kind: 'reel', mediaId: '17900000000000040', headline: 'Things', productIds: ids.slice(0, 2) });
+  const two = await s.api('POST', '/pages', { kind: 'reel', mediaId: '17900000000000040', headline: 'Things', productIds: ids.slice(0, 6) });
   assert.equal(two.status, 403);
   assert.equal(two.body.reason, 'plan.not_included');
   assert.match(two.body.error, /Upgrade/);
-  const one = await s.api('POST', '/pages', { kind: 'reel', mediaId: '17900000000000040', headline: 'Things', productIds: ids.slice(0, 1) });
+  assert.match(two.body.error, /links 5 products/);
+  const one = await s.api('POST', '/pages', { kind: 'reel', mediaId: '17900000000000040', headline: 'Things', productIds: ids.slice(0, 5) });
   assert.equal(one.status, 201);
-  assert.equal(one.body.productLimit, 1);
-  const second = await s.api('PATCH', `/pages/${one.body.id}`, { productIds: ids.slice(0, 2) });
+  assert.equal(one.body.productLimit, 5);
+  const second = await s.api('PATCH', `/pages/${one.body.id}`, { productIds: ids.slice(0, 6) });
   assert.equal(second.status, 403);
   assert.equal(second.body.reason, 'plan.not_included');
-  assert.equal(cards((await open(s.app, '/r/things')).text).length, 1);
+  assert.equal(cards((await open(s.app, '/r/things')).text).length, 5);
 
   await setPlan(s.app, s.tenant, 't2');
   const twenty = await s.api('PATCH', `/pages/${one.body.id}`, { productIds: ids.slice(0, 20) });
