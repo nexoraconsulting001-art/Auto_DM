@@ -73,7 +73,7 @@ function OneLink() {
           {view.text && <Banner tone={view.tone}>{view.text}</Banner>}
           {view.productId && <Button as={Link} variant="soft" to={`/catalog/${view.productId}`}>Open the product</Button>}
           {view.review && !reviewing && <Button variant="soft" onClick={() => setReviewing(true)}>Check what we read</Button>}
-          {view.manual && !reviewing && <Button as={Link} variant="outline" to="/catalog/new" state={{ draft: result.draft ?? { externalUrl: url.trim() } }}>Add the details yourself</Button>}
+          {view.manual && !reviewing && <Button as={Link} variant="outline" to="/catalog/new" state={{ draft: result.draft ?? { externalUrl: url.trim() }, note: result.status === 'manual' ? result.message : '' }}>Add the details yourself</Button>}
         </Panel>
       )}
       {reviewing && (

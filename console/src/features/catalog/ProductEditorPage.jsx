@@ -63,7 +63,7 @@ function ImportedPanel({ product }) {
   );
 }
 
-function ProductEditor({ product, draft, categories }) {
+function ProductEditor({ product, draft, note = '', categories }) {
   const navigate = useNavigate();
   const { toast, confirm } = useFeedback();
   const refresh = useRefresh();
@@ -103,7 +103,7 @@ function ProductEditor({ product, draft, categories }) {
     <>
       <BackLink to="/catalog">Catalog</BackLink>
       <PageHeader title={product ? product.name : 'Add product'} actions={product?.active ? <Button as="a" variant="outline" href={`/p/${product.slug}`} target="_blank" rel="noreferrer">View in store</Button> : undefined} />
-      {draft && !product && <Banner tone="info">We filled in what we could read from the page. Check each detail before you save.</Banner>}
+      {draft && !product && <Banner tone="info">{note || 'We filled in what we could read from the page. Check each detail before you save.'}</Banner>}
       {product && isImported(product) && <ImportedPanel product={product} />}
       <form className="stack" onSubmit={save} noValidate>
         <ProductForm form={form} categories={categories} />
@@ -124,7 +124,8 @@ export default function ProductEditorPage() {
   const categories = useQuery({ queryKey: ['categories', 'all'], queryFn: () => fetchAll(api.categories.list) });
   const product = useQuery({ queryKey: ['products', id], queryFn: () => api.products.get(id), enabled: id !== undefined });
   // A link that couldn't be imported hands over whatever was read, so the owner starts from that and not from nothing (8.7).
-  if (id === undefined) return <ProductEditor draft={location.state?.draft ?? null} categories={categories} />;
+  // A marketplace link brings its own note: nothing was read, only the link is kept.
+  if (id === undefined) return <ProductEditor draft={location.state?.draft ?? null} note={typeof location.state?.note === 'string' ? location.state.note : ''} categories={categories} />;
   return (
     <Screen query={product} detail label="Loading this product" errorTitle="We couldn’t load this product">
       {(data) => <ProductEditor key={`${data.id}-${data.updatedAt}`} product={data} categories={categories} />}
