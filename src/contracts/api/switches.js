@@ -28,3 +28,12 @@ export function switchedOn(name, switches = null) {
   const set = { ...SWITCHES, ...(switches ?? {}) };
   return Object.hasOwn(SWITCHES, name) && set[name] === true;
 }
+
+/**
+ * Every switch, on or off, as switchedOn() reads it with `switches`: what billing.features tells the console, so the console's
+ * menu, its page guard and its WhatsApp fields follow the server's config.switches as the buyer pages do (CI-FIX-PIECE-C-2026-12-14).
+ * Unknown names are left out.
+ */
+export function switchSet(switches = null) {
+  return Object.fromEntries(SWITCH_NAMES.map((name) => [name, switchedOn(name, switches)]));
+}

@@ -39,9 +39,15 @@ export const pickedProduct = (product) => ({ id: product.id, name: product.name,
 /** How many products this page may show: the plan's number, never more than the catalog's own limit. */
 export const productLimit = (limit) => Math.min(limit ?? CATALOG.landingProducts, CATALOG.landingProducts);
 
+/**
+ * Under the catalog's own limit the number is the plan's, so the note says so: Free shows 3 and Automation 5 since the limits of
+ * 2026-12-14 (migration 1053), where it was 1 on tier 1 before (CI-FIX-PIECE-C-2026-12-14).
+ */
+const planLimited = (max) => max < CATALOG.landingProducts;
+
 export function limitNote(limit) {
   const max = productLimit(limit);
-  return max <= 1 ? 'Your plan shows 1 product on a page. A higher plan shows up to 20.' : `Up to ${max} products, in the order they appear in the post.`;
+  return planLimited(max) ? `Your plan shows ${plural(max, 'product')} on a page. A higher plan shows up to ${CATALOG.landingProducts}.` : `Up to ${max} products, in the order they appear in the post.`;
 }
 
 /** The form as the API wants it (PageUpdate), or `errors` by field. `limit` is the page's productLimit, when known. */
@@ -53,7 +59,7 @@ export function formToPage(form, { limit } = {}) {
   if (form.description.trim().length > 300) errors.description = 'Use 300 characters or fewer';
   const max = productLimit(limit);
   if (!form.products.length) errors.products = 'Pick at least 1 product';
-  else if (form.products.length > max) errors.products = max <= 1 ? 'Your plan shows 1 product on a page. Remove the others, or ask about a higher plan.' : `A page can show at most ${plural(max, 'product')}`;
+  else if (form.products.length > max) errors.products = planLimited(max) ? `Your plan shows ${plural(max, 'product')} on a page. Remove the others, or ask about a higher plan.` : `A page can show at most ${plural(max, 'product')}`;
   if (Object.keys(errors).length) return { errors };
   return {
     body: {

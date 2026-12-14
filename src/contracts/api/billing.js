@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ACCOUNT_TYPES, BILLING_CYCLES, ITEM_CYCLES, ITEM_KINDS, METERS, PLANS, REFERRAL_STAGES, REFERRAL_STATES, SIGNUP_MODES, SIGNUP_STEPS, SUBSCRIPTION_STATUSES } from '../billing.js';
 import { MANAGERS, OWNER_ONLY, PUBLIC, SIGNED_IN, staffWith } from './access.js';
+import { SWITCH_NAMES } from './switches.js';
 import { Count, Id, IdParams, ListQuery, OwedBalance, Paise, Timestamp, page, required, text } from './common.js';
 
 /**
@@ -223,6 +224,8 @@ export const PaymentMethodPage = z.object({ url: z.string(), expiresAt: Timestam
 export const PlanFeatures = z.object({
   plan: Plan,
   features: z.record(z.string(), z.object({ on: z.boolean(), limit: Count.nullable() })),
+  /** The parts switched off for every business (switches.js), as this server has them: the console hides what is off. */
+  switches: z.object(Object.fromEntries(SWITCH_NAMES.map((name) => [name, z.boolean()]))),
 });
 
 export const SellerReferrals = z.object({

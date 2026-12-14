@@ -3,7 +3,8 @@
  * menu. Pure: no JSX, and only lib/plan.js imported, so tests read it directly. The shell passes in what it knows (MENU-CLEANUP-2026-12-14):
  *
  *   planFeatures  billing.features' answer, or undefined while it loads, or null when it can't be read (see lib/plan.js)
- *   switches      SWITCHES from @contracts/switches.js: the parts switched off for every business, one switch each
+ *   switches      the parts switched off for every business, one switch each: @contracts/switches.js as the server has them
+ *                 (billing.features' switches, lib/usePlan.js switchesOf), or as built until that answer is in
  *   allowed       (featureName) => boolean: may this person open that feature (its `access`, from features/<name>/index.jsx)
  *   setupDone     true once every required step of the setup checklist is done
  *
@@ -122,7 +123,8 @@ const ENTRIES = new Map([...MENU.flatMap(({ items }) => items), ...SETTINGS_LINK
 export function pageGate(feature, { planFeatures, switches } = {}) {
   const entry = ENTRIES.get(feature) ?? PAGE_GATES[feature] ?? null;
   if (!entry) return 'open';
-  if (entry.switch && !isOn(switches, entry.switch)) return 'unavailable';
+  // The switches come with the plan (billing.features), so a switched-off page waits for that answer before saying so.
+  if (entry.switch && !isOn(switches, entry.switch)) return planLoading(planFeatures) ? 'loading' : 'unavailable';
   if (!entry.plan) return 'open';
   if (planLoading(planFeatures)) return 'loading';
   return can(planFeatures, entry.plan) ? 'open' : 'upgrade';

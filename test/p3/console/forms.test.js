@@ -270,6 +270,9 @@ test('K-41: a page shows as many products as the plan allows, and the form says 
   assert.match(limitNote(1), /Your plan shows 1 product/);
   assert.match(limitNote(20), /Up to 20 products/);
   assert.match(formToPage({ ...EMPTY_PAGE, products: [picked(1), picked(2)] }, { limit: 1 }).errors.products, /Your plan shows 1 product/);
+  // The plan limits of 2026-12-14 (Free 3, Automation 5): any number under the catalog's own is said to be the plan's.
+  assert.equal(limitNote(5), 'Your plan shows 5 products on a page. A higher plan shows up to 20.');
+  assert.match(formToPage({ ...EMPTY_PAGE, products: Array.from({ length: 6 }, (_, i) => picked(i + 1)) }, { limit: 5 }).errors.products, /^Your plan shows 5 products on a page\. Remove the others/);
   const full = Array.from({ length: L.landingProducts + 1 }, (_, i) => picked(i + 1));
   assert.match(formToPage({ ...EMPTY_PAGE, products: full }, { limit: 20 }).errors.products, /at most 20 products/);
   ok(PageUpdate, formToPage({ ...EMPTY_PAGE, products: full.slice(0, 20) }, { limit: 20 }).body, '20 products');

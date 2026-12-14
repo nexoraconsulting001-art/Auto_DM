@@ -1,5 +1,6 @@
 import { BILLING_PLATFORM_OWNERS } from '../../contracts/api/platform.js';
 import { APP_ENTITLEMENTS } from '../../contracts/apps.js';
+import { switchSet } from '../../contracts/api/switches.js';
 import { tenantId } from '../../tenancy.js';
 import { automationLimitHook } from './plan-changes.js';
 import { flagsRepo, flagRoutes } from './flags.js';
@@ -138,7 +139,8 @@ export const entitlements = {
   owns: { migrations: ['740_plan_effects.sql'], tables: ['plans', 'plan_features', 'tenant_features', 'feature_flags', 'tenant_flags'], api: ['billing.features'], store: [], platform: BILLING_PLATFORM_OWNERS.entitlements, jobs: [] },
   repos: (db) => ({ entitlements: entitlementsRepo(db), flags: flagsRepo(db) }),
   api: (ctx) => ({
-    'billing.features': () => ctx.repos.entitlements.all(),
+    // With the switches (contracts/api/switches.js) as this server has them, so the console hides the same parts the buyer pages do.
+    'billing.features': async () => ({ ...(await ctx.repos.entitlements.all()), switches: switchSet(ctx.config?.switches) }),
   }),
   /** Switching an automation on (Test or Live) counts against the plan's automations limit (F-35, F-123). */
   beforeAutomationLaunch: automationLimitHook,

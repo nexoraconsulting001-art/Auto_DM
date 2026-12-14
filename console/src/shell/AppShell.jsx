@@ -3,14 +3,13 @@ import { useQuery } from '@tanstack/react-query';
 import { NavLink, useLocation } from 'react-router-dom';
 import { ChevronDown, Circle, LogOut, Menu } from 'lucide-react';
 import { MANAGERS, isAllowed, staffWith } from '@contracts/access.js';
-import { SWITCHES } from '@contracts/switches.js';
 import { Avatar, Sheet } from '../design/index.jsx';
 import { features } from '../features/index.js';
 import { progress } from '../features/setup/model.js';
 import { api } from '../lib/api/index.js';
 import { useSession } from '../lib/session.jsx';
 import { planName } from '../lib/plan.js';
-import { usePlanFeatures } from '../lib/usePlan.js';
+import { switchesOf, usePlanFeatures } from '../lib/usePlan.js';
 import { buildMenu, entryOf } from './menu.js';
 import { OperatorBanner } from './OperatorBanner.jsx';
 
@@ -147,7 +146,7 @@ export function AppShell({ children }) {
   const planFeatures = usePlanFeatures();
   const setupDone = useSetupDone(session.user);
   const allowed = (name) => Boolean(byName.get(name)?.nav) && isAllowed(session.user, byName.get(name).access);
-  const menu = buildMenu({ planFeatures, switches: SWITCHES, allowed, setupDone }).map(({ group, items }) => ({
+  const menu = buildMenu({ planFeatures, switches: switchesOf(planFeatures), allowed, setupDone }).map(({ group, items }) => ({
     group,
     items: items.map(({ feature, label, to }) => {
       const { nav } = byName.get(feature);

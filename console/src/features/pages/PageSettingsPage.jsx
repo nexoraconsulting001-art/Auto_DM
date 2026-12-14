@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { MANAGERS } from '@contracts/access.js';
-import { switchedOn } from '@contracts/switches.js';
 import { useFeedback } from '../../components/feedback.jsx';
 import { Banner, Button, EmptyState, FieldGroup, PageHeader, Panel, TextAreaField, Toggle } from '../../design/index.jsx';
 import { api } from '../../lib/api/index.js';
 import { useForm } from '../../lib/forms.js';
 import { useAllowed, useRefresh } from '../../lib/query.js';
+import { useSwitches } from '../../lib/usePlan.js';
 import { AreaTabs, Screen } from '../catalog/shared/ui.jsx';
 import { PAGE_TABS, formToSettings, settingsToForm, templatePreview } from './form.js';
 
@@ -14,6 +14,7 @@ function SettingsForm({ settings }) {
   const { toast } = useFeedback();
   const refresh = useRefresh();
   const form = useForm(settingsToForm(settings));
+  const switches = useSwitches();
 
   async function save(event) {
     event.preventDefault();
@@ -29,7 +30,7 @@ function SettingsForm({ settings }) {
   return (
     <form className="stack" onSubmit={save} noValidate>
       {/* Off with the WhatsApp switch (@contracts/switches.js), as the button on the buyer pages is. */}
-      {switchedOn('whatsapp') && (
+      {switches.whatsapp && (
         <Panel title="Order on WhatsApp">
           <p className="muted">A second button on each product that opens the shopper’s WhatsApp with a message to you. A product can show or hide it for itself.</p>
           {settings.whatsappAvailable

@@ -2,14 +2,13 @@ import { Component, Suspense } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { Link, Outlet, RouterProvider, createBrowserRouter, useLocation } from 'react-router-dom';
 import { OWNER_ONLY, SELLER_ROLES, isAllowed } from '@contracts/access.js';
-import { SWITCHES } from '@contracts/switches.js';
 import { Button, EmptyState, Spinner } from './design/index.jsx';
 import { FeedbackProvider } from './components/feedback.jsx';
 import { FreshProvider } from './features/account/fresh.jsx';
 import { PLAN_REFUSAL_TITLE, UPGRADE_PATH } from './features/billing/contract.js';
 import { features } from './features/index.js';
 import { queryClient } from './lib/api/index.js';
-import { usePlanFeatures } from './lib/usePlan.js';
+import { switchesOf, usePlanFeatures } from './lib/usePlan.js';
 import { SessionProvider, useSession } from './lib/session.jsx';
 import { AppShell } from './shell/AppShell.jsx';
 import { LoginPage } from './shell/LoginPage.jsx';
@@ -89,7 +88,7 @@ function Allowed({ access, children }) {
 function PlanGate({ feature, children }) {
   const { session } = useSession();
   const planFeatures = usePlanFeatures();
-  const gate = pageGate(feature, { planFeatures, switches: SWITCHES });
+  const gate = pageGate(feature, { planFeatures, switches: switchesOf(planFeatures) });
   if (gate === 'open') return children;
   if (gate === 'loading') return <Spinner label="Opening this page" />;
   if (gate === 'unavailable') {

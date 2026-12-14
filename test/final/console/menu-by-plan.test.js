@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SWITCHES, SWITCH_NAMES, switchedOn } from '../../../src/contracts/api/switches.js';
+import { SWITCHES, SWITCH_NAMES, switchSet, switchedOn } from '../../../src/contracts/api/switches.js';
 import { MENU, PAGE_GATES, SETTINGS_LINKS, buildMenu, entryOf, pageGate, settingsLinks } from '../../../console/src/shell/menu.js';
 import { can, limit } from '../../../console/src/lib/plan.js';
 import * as catalogForm from '../../../console/src/features/catalog/form.js';
@@ -105,7 +105,8 @@ test('the menu follows the entitlements, never a plan name: the same plan code w
   for (const code of ["'free'", "'t1'", "'t2'", "'t3'", "'t4'", "'t5'"]) assert.ok(!source.includes(code), `menu.js names the plan ${code}`);
   const shell = read('console/src/shell/AppShell.jsx');
   assert.match(shell, /usePlanFeatures\(\)/, 'the shell reads billing.features');
-  assert.match(shell, /buildMenu\(\{ planFeatures, switches: SWITCHES, allowed, setupDone \}\)/);
+  // The switches as the server has them (billing.features' switches, CI-FIX-PIECE-C-2026-12-14), as built until that answer is in.
+  assert.match(shell, /buildMenu\(\{ planFeatures, switches: switchesOf\(planFeatures\), allowed, setupDone \}\)/);
   assert.match(read('console/src/lib/usePlan.js'), /api\.billing\.features\(\)/);
 });
 
@@ -166,7 +167,7 @@ test('Settings is one item; its page links to the settings pages; Categories, Tr
   ]);
   assert.deepEqual(settingsLinks({ ...owner, allowed: (name) => name === 'account' }).map(({ label }) => label), ['Your account'], 'each link shows to whoever may open it');
   const page = read('console/src/features/settings/SettingsPage.jsx');
-  assert.match(page, /settingsLinks\(\{ switches: SWITCHES/);
+  assert.match(page, /const switches = useSwitches\(\);\n\s+const links = settingsLinks\(\{ switches,/);
   assert.match(page, /\{allowed\(MANAGERS\) && <StoreSettings \/>\}/, 'the store form, and its settings.get, only for owners and managers');
   assert.ok(catalogForm.CATALOG_TABS.some(([to, label]) => to === '/categories' && label === 'Categories'), 'Categories is a tab of Products');
   assert.match(read('console/src/features/categories/CategoriesPage.jsx'), /<AreaTabs label="Catalog pages" tabs=\{CATALOG_TABS\} current="\/categories" \/>/);
@@ -203,12 +204,13 @@ test('the direct-link guard: a page the plan leaves out shows the upgrade note, 
   }
   assert.equal(pageGate('whatsapp', { planFeatures: EVERYTHING, switches: { ...SWITCHES, whatsapp: true } }), 'open', 'its switch brings it back');
   assert.equal(at('orders', undefined), 'loading');
+  assert.equal(at('devices', undefined), 'loading', 'the switches come with the plan: a switched-off page waits for them before saying so');
   assert.equal(at('orders', null), 'open', 'unknown: the page opens and the server decides');
   // Every page of the console goes through the guard, and the guard never renders the page it refuses.
   const app = read('console/src/App.jsx');
   assert.match(app, /<Allowed access=\{feature\.access\}><PlanGate feature=\{feature\.name\}>\{route\.element\}<\/PlanGate><\/Allowed>/);
   const gate = app.slice(app.indexOf('function PlanGate'), app.indexOf('function NotFound'));
-  assert.match(gate, /pageGate\(feature, \{ planFeatures, switches: SWITCHES \}\)/);
+  assert.match(gate, /pageGate\(feature, \{ planFeatures, switches: switchesOf\(planFeatures\) \}\)/);
   assert.match(gate, /if \(gate === 'open'\) return children;/);
   assert.equal(gate.split('children').length - 1, 2, 'children is rendered only when open');
   assert.match(gate, /<EmptyState title="This isn’t available yet">/);
@@ -285,10 +287,18 @@ test('the WhatsApp switch: off for everyone, read by the console and the server 
   assert.equal(switchedOn('nonsense', { nonsense: true }), false, 'an unknown switch is off');
   assert.doesNotMatch(read('src/contracts/api/switches.js'), /^import /m, 'plain data the console can load');
   const form = read('console/src/features/catalog/ProductForm.jsx');
-  assert.match(form, /import \{ switchedOn \} from '@contracts\/switches\.js';/);
-  assert.match(form, /\{switchedOn\('whatsapp'\) && \(\n\s+<SelectField label="Order on WhatsApp button"/, 'the product field hides with the switch');
+  assert.match(form, /import \{ switchesOf, usePlanFeatures \} from '\.\.\/\.\.\/lib\/usePlan\.js';/);
+  assert.match(form, /\{switchesOf\(planFeatures\)\.whatsapp && \(\n\s+<SelectField label="Order on WhatsApp button"/, 'the product field hides with the switch');
   const pageSettings = read('console/src/features/pages/PageSettingsPage.jsx');
-  assert.match(pageSettings, /\{switchedOn\('whatsapp'\) && \(\n\s+<Panel title="Order on WhatsApp">/, 'and so does the page setting');
+  assert.match(pageSettings, /const switches = useSwitches\(\);/);
+  assert.match(pageSettings, /\{switches\.whatsapp && \(\n\s+<Panel title="Order on WhatsApp">/, 'and so does the page setting');
+  // The console reads the switches from @contracts/switches.js, as the server has them (billing.features), falling back to them as built.
+  const usePlan = read('console/src/lib/usePlan.js');
+  assert.match(usePlan, /import \{ SWITCHES \} from '@contracts\/switches\.js';/);
+  assert.match(usePlan, /if \(!told\) return SWITCHES;/);
+  assert.deepEqual(switchSet(), SWITCHES, 'billing.features tells the switches as built when the server sets none');
+  assert.deepEqual(switchSet({ whatsapp: true, nonsense: true }), { ...SWITCHES, whatsapp: true }, 'a server\'s own set (tests) turns one on; an unknown name is left out');
+  assert.match(read('src/modules/entitlements/index.js'), /'billing\.features': async \(\) => \(\{ \.\.\.\(await ctx\.repos\.entitlements\.all\(\)\), switches: switchSet\(ctx\.config\?\.switches\) \}\)/);
   const routes = read('src/modules/pages/routes.js');
   assert.match(routes, /import \{ switchedOn \} from '\.\.\/\.\.\/contracts\/api\/switches\.js';/);
   assert.match(routes, /switchedOn\('whatsapp', config\.switches\) && repos\.entitlements\.can\('whatsapp_order'\)/, 'the buyer page draws the button only with the switch on');
