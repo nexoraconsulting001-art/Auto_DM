@@ -9,7 +9,7 @@
     {
       "id": "phone",
       "what": "Phone number",
-      "why": "Signing in with a WhatsApp code, the account's own number, inviting team members, the business's payment and courier details and its grievance contact.",
+      "why": "Signing in with a WhatsApp code, the account's own number, inviting team members, the business's payment and courier details, its grievance contact, and an optional number to reach the seller about a beta request.",
       "apple": "NSPrivacyCollectedDataTypePhoneNumber",
       "play": {
         "category": "Personal info",
@@ -25,6 +25,7 @@
       "sources": [
         "apps/owner/src/shell/SignInScreen.js",
         "apps/owner/src/features/account/AccountScreen.js",
+        "apps/owner/src/features/connect/BetaCard.js",
         "apps/owner/src/features/payments/PaymentsScreen.js",
         "apps/owner/src/features/privacy/PrivacyScreen.js",
         "apps/owner/src/features/shipping/ShippingScreen.js"

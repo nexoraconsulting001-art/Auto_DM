@@ -8,7 +8,7 @@ What Bhava for Business collects, and the files that collect it. The privacy man
 
 | Data | Why | Required | Tracking |
 | --- | --- | --- | --- |
-| Phone number | Signing in with a WhatsApp code, the account's own number, inviting team members, the business's payment and courier details and its grievance contact. | no | no |
+| Phone number | Signing in with a WhatsApp code, the account's own number, inviting team members, the business's payment and courier details, its grievance contact, and an optional number to reach the seller about a beta request. | no | no |
 | Email address | Signing in with Google or Apple, inviting team members, where reports are sent, and the business's payment, courier and store contact details. | no | no |
 | Name | The account holder's name, team members' names, and the legal and contact names the payment account needs. | no | no |
 | Physical address | The business's pickup address for couriers, the address printed on its invoices, and its grievance contact address. | no | no |
