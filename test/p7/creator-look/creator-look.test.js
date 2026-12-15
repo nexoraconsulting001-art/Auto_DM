@@ -1,5 +1,6 @@
 // PRD 8.14 and 5.20: how the creator page is put together (the profile header, the search field, link blocks, the tiles) in
-// every preset, and the Free plan's footer badge with the business's referral link, which no paid plan carries.
+// every preset, and the footer badge with the business's referral link, which Free and Automation carry and no page plan does
+// (BRANDING-BY-PLAN-2026-12-15, migration 1096).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { platformSiteUrlOf } from '../../../src/config.js';
@@ -79,14 +80,16 @@ test('K-64, F-127: on Free the footer badge opens the sign-up page with this bus
   assert.equal((await codesOf(w)).length, 1);
   assert.equal(await w.repos.referralCodes.code(), row.code);
 
-  // The tiles fragment and the landing page a tile opens are not the creator page: no badge, no link.
-  for (const path of ['/zari/_tiles?shelf=_more&offset=0', `/r/${reel.slug}`]) {
-    const res = await w.page(path, { headers: BROWSER });
-    assert.doesNotMatch(res.text, /bhava|[?&;]ref=/i, path);
-  }
+  // The tiles fragment is not a page: no badge, no link. The landing page a tile opens is a buyer page of this business, so
+  // since BRANDING-BY-PLAN-2026-12-15 it carries the same badge in its footer, and names the platform nowhere else.
+  const tiles = await w.page('/zari/_tiles?shelf=_more&offset=0', { headers: BROWSER });
+  assert.doesNotMatch(tiles.text, /bhava|[?&;]ref=/i, 'the tiles fragment');
+  const landing = await w.page(`/r/${reel.slug}`, { headers: BROWSER });
+  assert.equal(badgeOf(landing.text)?.[1], badge[1], 'the landing page carries the same badge');
+  assert.doesNotMatch(landing.text.replace(/<footer\b[\s\S]*?<\/footer>/i, ''), /bhava|[?&;]ref=/i, 'the landing page names the platform in its footer only');
 });
 
-test('K-52, K-64, U-08: tier 1 and above carry no badge, no referral link and no platform name', async (t) => {
+test('K-52, K-64, U-08: tier 1 keeps the badge; tier 2 and above carry no badge, no referral link and no platform name', async (t) => {
   const w = await world(t, { plan: 'free' });
   await w.repos.settings.update({ store_name: 'Zari & Co' });
   await addPage(w, { headline: 'Brass lamp' });
@@ -95,7 +98,10 @@ test('K-52, K-64, U-08: tier 1 and above carry no badge, no referral link and no
   const code = (await codesOf(w))[0].code;
   assert.ok(badgeOf(free.text));
 
-  for (const plan of ['t1', 't2', 't3', 't5']) {
+  // Automation keeps the badge on its free pages (BRANDING-BY-PLAN-2026-12-15, migration 1096), with the same link.
+  await setPlan(w, 't1');
+  assert.equal(badgeOf((await w.page('/zari', { headers: BROWSER })).text)?.[1], `https://app.bhava.test/signup?ref=${code}`, 't1 keeps the badge');
+  for (const plan of ['t2', 't3', 't5']) {
     await setPlan(w, plan);
     for (const path of ['/zari', '/zari?q=lamp', '/zari/_tiles?shelf=_more&offset=0']) {
       const res = await w.page(path, { headers: BROWSER });

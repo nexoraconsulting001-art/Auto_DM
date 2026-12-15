@@ -1,6 +1,6 @@
 // BUYER-PAGES-2026-12-14: what buyers see on Free and Automation (t1), driven by plan features and never by plan names.
 //   - The creator / link-in-bio page (creator_page, every plan) shows the business's products as cards in its look, with the
-//     owner's name; Free keeps the "Made with Bhava" badge. Nothing here is gated on link_in_bio, which Free and t1 now have.
+//     owner's name; Free and t1 carry the "Made with Bhava" badge (BRANDING-BY-PLAN-2026-12-15, migration 1096). Nothing here is gated on link_in_bio, which Free and t1 now have.
 //   - A reel's DM link opens its page listing that reel's products, up to the plan's reel.products (3 Free, 5 t1, 20 t2+).
 //   - Without `product_page` (migration 1080, Catalog and up) a product opens its own web link; one with no link shows no
 //     button, and the in-Bhava product page is never offered (404 or a redirect to a page that is not a product page).
@@ -73,11 +73,14 @@ test('Free creator page at /<slug>: product cards in its look with the owner nam
   assert.equal(shown.find((c) => c.name === 'Piece 3').href, '', 'no web link: no button at all');
   assert.doesNotMatch(page.text, /href="\/p\//, 'never a link to the in-Bhava product page');
 
-  // Automation: the same cards, no badge.
+  // Automation: the same cards, and the badge too (the owner's decision, BRANDING-BY-PLAN-2026-12-15); Catalog carries none.
   await setPlan(s.app, s.tenant, 't1');
   const t1 = await open(s.app, `/${slug}`);
   assert.equal(t1.status, 200);
-  assert.doesNotMatch(t1.text, MARK);
+  assert.match(t1.text, MARK);
+  await setPlan(s.app, s.tenant, 't2');
+  assert.doesNotMatch((await open(s.app, `/${slug}`)).text, MARK, 'Catalog has no badge');
+  await setPlan(s.app, s.tenant, 't1');
   assert.equal(cards(t1.text).length, 3);
 });
 

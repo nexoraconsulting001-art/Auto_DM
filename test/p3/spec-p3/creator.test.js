@@ -201,14 +201,15 @@ test('K-51: the creator page itself is a bio visit, every link on it is direct, 
 
 // ---- K-52 ------------------------------------------------------------------------------------------------------------------
 
-test('K-52: on tier 1 the page source and response headers carry the seller\'s name and logo only: no platform name, no badge', async () => {
+// BRANDING-BY-PLAN-2026-12-15: Automation (tier 1) now carries the footer badge (migration 1096); the clean page is a page plan's.
+test('K-52: on a page plan (tier 2) the page source and response headers carry the seller\'s name and logo only: no platform name, no badge', async () => {
   const shop = await addP3Shop(world, { name: 'Priya Picks' });
   const logo = await shop.upload('#774411', { width: 300, height: 300, filename: 'logo.png' });
   await shop.must('PATCH', '/brand-kit', { logoUrl: logo });
   const r = await reels(shop, ['A', 'B']);
   const kitchen = await categoryWith(shop, 'Kitchen', [r.A, r.B]);
   const creator = await creatorPage(shop, { displayName: 'Priya Picks', bio: 'Things I actually use' });
-  await setTier(world, shop, 't1');
+  await setTier(world, shop, 't2');
   assert.equal((await shop.must('GET', '/creator-page')).badge, false);
   for (const path of [`/${creator.slug}`, `/${creator.slug}/${kitchen.slug}`, `/${creator.slug}?q=reel`, `/${creator.slug}/_tiles`, `/${creator.slug}/no-such-shelf`, '/robots.txt']) {
     const res = await shop.open(path);
@@ -461,7 +462,9 @@ test('K-63: an Amazon product link opens the Amazon URL itself, with the creator
 
 // ---- K-64 ------------------------------------------------------------------------------------------------------------------
 
-test('K-64: the Free plan shows "Made with Bhava" in the footer; after an upgrade to tier 1 the badge is gone', async () => {
+// BRANDING-BY-PLAN-2026-12-15: Automation (tier 1) keeps the badge on its free pages (migration 1096); the upgrade that removes it
+// is the one to a page plan (tier 2).
+test('K-64: the Free plan shows "Made with Bhava" in the footer; tier 1 keeps it; after an upgrade to tier 2 the badge is gone', async () => {
   const shop = await addP3Shop(world, { name: 'Free Creator' });
   const r = await reels(shop, ['A']);
   await categoryWith(shop, 'Shelf', [r.A]);
@@ -481,21 +484,25 @@ test('K-64: the Free plan shows "Made with Bhava" in the footer; after an upgrad
   assert.ok(textOf(free).includes('Free Creator'));
 
   await setTier(world, shop, 't1');
+  assert.equal((await shop.must('GET', '/creator-page')).badge, true, 'Tier 1 keeps the badge');
+  await setTier(world, shop, 't2');
   assert.equal((await shop.must('GET', '/creator-page')).badge, false);
   const paid = await eventually(shop, async () => {
     const res = await shop.open(`/${creator.slug}`);
     return /bhava/i.test(res.text) ? null : res;
   }, { ms: 60_000, every: 1_000, settle: false });
-  assert.ok(paid, 'On tier 1 the badge is gone');
-  noPlatformName('The tier 1 headers', paid.headers);
+  assert.ok(paid, 'On tier 2 the badge is gone');
+  noPlatformName('The tier 2 headers', paid.headers);
   assert.equal(paid.status, 200);
-  for (const plan of ['t2', 't3', 't5']) {
+  for (const plan of ['t3', 't5']) {
     await setTier(world, shop, plan);
     assert.equal((await shop.must('GET', '/creator-page')).badge, false, `No badge on ${plan}`);
   }
 });
 
-test('K-64: the badge is the plan\'s doing: a seller can\'t switch it off on Free, and it never shows on a landing page', async () => {
+// BRANDING-BY-PLAN-2026-12-15: every buyer page of a Free business now carries the footer badge, the landing page too; the
+// rest of the landing page still names no platform.
+test('K-64: the badge is the plan\'s doing: a seller can\'t switch it off on Free, and on a landing page it is only the footer badge', async () => {
   const shop = await addP3Shop(world);
   const r = await reels(shop, ['A']);
   const creator = await creatorPage(shop);
@@ -511,6 +518,9 @@ test('K-64: the badge is the plan\'s doing: a seller can\'t switch it off on Fre
   }, { ms: 60_000, every: 1_000, settle: false });
   assert.ok(html, 'Still badged');
   const landing = await shop.open(`/r/${r.A.slug}`);
-  if (landing.status === 200) noPlatformName('A landing page on the Free plan', landing.text.replace(/<footer\b[\s\S]*?<\/footer>/i, ''));
+  if (landing.status === 200) {
+    assert.match(/<footer\b[\s\S]*?<\/footer>/i.exec(landing.text)?.[0] ?? '', /Made with Bhava/, 'The landing page footer carries the badge');
+    noPlatformName('A landing page on the Free plan', landing.text.replace(/<footer\b[\s\S]*?<\/footer>/i, ''));
+  }
   noPlatformName('Free plan headers', (await shop.open(`/${creator.slug}`)).headers);
 });

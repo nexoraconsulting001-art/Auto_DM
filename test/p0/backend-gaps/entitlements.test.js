@@ -48,10 +48,10 @@ test('features start at the right tier', async () => {
   }
 });
 
-test('only Free carries the made-with mark', async () => {
+test('only Free and Automation carry the made-with mark (BRANDING-BY-PLAN-2026-12-15, migration 1096)', async () => {
   const p = await onPlans();
-  assert.equal(await p.free.can('badge.made_with'), true);
-  for (const plan of PLANS.slice(1)) assert.equal(await p[plan].can('badge.made_with'), false, plan);
+  for (const plan of PLANS.slice(0, 2)) assert.equal(await p[plan].can('badge.made_with'), true, plan);
+  for (const plan of PLANS.slice(2)) assert.equal(await p[plan].can('badge.made_with'), false, plan);
 });
 
 test('no plan loses a feature of the plan below it', async () => {

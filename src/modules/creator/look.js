@@ -66,8 +66,6 @@ const BASE = [
   '.creator .more-tiles .btn-quiet{align-self:center;padding:0 20px;border-radius:999px;background:var(--chip);font-size:14px;text-decoration:none}',
   '.shelf-link{display:inline-flex;align-items:center;min-height:44px;font-size:14px;font-weight:600}',
   '.creator .site-footer{align-items:center;text-align:center;margin-top:40px}',
-  '.made-with{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--ink);font-size:13px;font-weight:600;text-decoration:none}',
-  '.made-with svg{color:var(--primary)}',
 ].join('');
 
 /** The page's own rules for this theme, to go after the layout's stylesheet. */
@@ -86,7 +84,6 @@ export function creatorCss(theme) {
 export const CREATOR_BODY = 'creator';
 
 const chevron = raw('<svg width="20" height="20" viewBox="0 0 22 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4l7 7-7 7"></path></svg>');
-const spark = raw('<svg width="14" height="14" viewBox="0 0 22 22" aria-hidden="true" fill="currentColor"><path d="M11 1l2.6 7.4L21 11l-7.4 2.6L11 21l-2.6-7.4L1 11l7.4-2.6z"></path></svg>');
 
 /**
  * The profile header: the cover, the photo or the name's initials, the name, the about line, and up to two buttons (the
@@ -129,11 +126,5 @@ export function searchBox(slug, q = '') {
 <button class="btn" type="submit" aria-label="Search">${icon('search', 20)}</button></form>`;
 }
 
-/**
- * The Free plan's footer badge (K-64): the one place the platform is named on a buyer page. `link` is the sign-up page with
- * this business's referral code (5.20); without one the badge is words only.
- */
-export function madeWithBadge(link = '') {
-  const href = /^https:\/\//i.test(link) ? safeHref(link) : '';
-  return href ? html`<a class="made-with" href="${href}" rel="noopener">${spark}Made with Bhava</a>` : html`<span class="made-with">${spark}Made with Bhava</span>`;
-}
+/** The "Made with Bhava" badge (K-64) is drawn by every buyer page's shell now (views/buyer/made-with.js); kept here by name for older imports. */
+export { madeWithBadge } from '../../views/buyer/made-with.js';

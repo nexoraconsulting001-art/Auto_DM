@@ -6,6 +6,7 @@ import { PRICE_BANDS } from '../../util.js';
 import { hero, priceText, safeHref, section, ticker, trustRow } from '../../views/buyer/index.js';
 import { html, raw } from '../../views/html.js';
 import { tenantId } from '../../tenancy.js';
+import { directLink } from '../links/rules.js';
 import { BAG_JS, SERVICE_WORKER_JS, manifestFor } from './assets.js';
 import { SORTS, bandOf, searchTerms, sortOf, storeCatalog } from './catalog.js';
 import { productPageOff, shopperFrom, storeCall, storeOn } from './http.js';
@@ -57,6 +58,17 @@ const listQuery = (req) => ({
   sort: sortOf(req.query.sort),
   page: Math.max(1, Math.min(50, Number.parseInt(String(req.query.page ?? '1'), 10) || 1)),
 });
+
+/**
+ * A product with its own web page (external_url): a small "View on website" link under the form, opening it in a new tab with the
+ * usual tags (6.6, as the tiles of a plan without the product page do). "Add to bag" stays the main button. '' without a link.
+ */
+export function websiteLink(product, { utmEnabled = true, campaign = 'store' } = {}) {
+  const url = safeHref(product.external_url);
+  if (!/^https?:\/\//i.test(url)) return '';
+  const href = directLink({ url, linkType: 'seller_site', channel: 'instagram', automationSlug: campaign, utmEnabled });
+  return html`<p class="small"><a class="muted" href="${href}" target="_blank" rel="noopener nofollow">View on website</a></p>`;
+}
 
 function productForm(product) {
   const sold = product.price.soldOut;
@@ -153,7 +165,7 @@ ${q ? html`<p class="muted small">${found.total} found</p>${found.products.lengt
     if (instead === null) return sendStoreNotFound(ctx, req, res, 'This product isn’t available.');
     const product = await catalog.bySlug(req.params.productSlug);
     if (!product) return sendStoreNotFound(ctx, req, res, 'This product isn’t available.');
-    const related = await catalog.related(product, 4);
+    const [related, utmEnabled] = await Promise.all([catalog.related(product, 4), repos.landingPages.utmEnabled().catch(() => true)]);
     const price = shown(product);
     const images = (Array.isArray(product.images) ? product.images : []).map(safeHref).filter(Boolean).slice(0, 6);
     const base = baseOf(req);
@@ -167,6 +179,7 @@ ${images.length ? html`<div class="gallery">${images.map((src, i) => html`<img s
 <h1 id="product-h" style="font-family:var(--display);font-size:30px">${product.name}</h1>
 <div class="row"><span class="price">${price.now}</span>${price.was ? html`<span class="muted"><s>${price.was}</s></span>` : ''}${price.off ? html`<span class="off">${price.off}</span>` : ''}</div>
 ${productForm(product)}
+${websiteLink(product, { utmEnabled, campaign: fromPage || 'store' })}
 ${product.description ? html`<div class="stack"><h2 style="font-size:20px">Details</h2><p style="white-space:pre-line">${product.description}</p></div>` : ''}
 </section>
 ${related.length ? section({ theme, id: 'related-h', kicker: 'More', title: 'You may also like', body: grid(related) }) : ''}`,

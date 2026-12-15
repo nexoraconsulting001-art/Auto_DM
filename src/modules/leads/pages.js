@@ -31,7 +31,7 @@ export function registerLeadPages(app, ctx) {
   const { db, repos, config, platform } = ctx;
   const secret = config.sessionSecret;
 
-  const layout = () => loadBuyerLayout(repos);
+  const layout = () => loadBuyerLayout(repos, config);
 
   async function notFound(res, message = 'This page isn’t available.') {
     const { theme, business } = await layout();

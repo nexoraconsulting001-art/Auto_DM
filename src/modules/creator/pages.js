@@ -1,6 +1,4 @@
-import { platformSiteUrlOf } from '../../config.js';
 import { switchedOn } from '../../contracts/api/switches.js';
-import { referralLink } from '../../contracts/billing.js';
 import { BUYER_ROUTES, DEFAULT_BLOCKS, isReservedPath } from '../../contracts/buyer-pages.js';
 import { whatsappDigits } from '../../contracts/catalog.js';
 import { sealBadge, buyerPage, gzipOnEnd, loadBuyerLayout, notFoundPage, safeHref, section, sendBuyerPage, ticker } from '../../views/buyer/index.js';
@@ -10,7 +8,7 @@ import { tileImage } from '../categories/repo.js';
 import { leadFormFor } from '../leads/form.js';
 import { createSharePreviews } from '../pages/share.js';
 import { sized } from '../pages/variants.js';
-import { CREATOR_BODY, creatorCss, linkBlock, madeWithBadge, profileHead, searchBox } from './look.js';
+import { CREATOR_BODY, creatorCss, linkBlock, profileHead, searchBox } from './look.js';
 import { CREATOR_SLUG } from './repo.js';
 
 /**
@@ -25,8 +23,8 @@ import { CREATOR_SLUG } from './repo.js';
  * A plan without the shop page (`shop_page`: Free and Automation) has this page as its shop: the business's products as cards
  * at the top, in the business's look. Without the in-Bhava product page (`product_page`, migration 1080) a card opens the
  * product's own link, and a product with no link shows no button. Nothing here reads `link_in_bio`. It wears the seller's
- * brand only; the one exception is the small badge in the footer of a Free plan page (K-64), which opens the sign-up page
- * with this business's referral code (5.20). How it all looks is look.js.
+ * brand only; the one exception is the small "Made with Bhava" footer badge of a business with badge.made_with (Free and
+ * Automation, K-64, migration 1096), which buyerPage adds to every buyer page (views/buyer/made-with.js). How it all looks is look.js.
  *
  * /<slug> is a wildcard, so anything that isn't this business's saved, switched-on page goes on to the next route untouched.
  */
@@ -67,10 +65,9 @@ ${more ? html`<div class="more-tiles" data-more="${more.url}" data-grid="${id}">
 
   /** What every view of the page shares: the layout, the page's name and photo, and the parts around the shelves. */
   async function frame(req, page) {
-    const [{ theme, business, settings }, blocks, badge, whatsappAllowed, productPage, shopPage] = await Promise.all([
-      loadBuyerLayout(repos),
+    const [{ theme, business, settings }, blocks, whatsappAllowed, productPage, shopPage] = await Promise.all([
+      loadBuyerLayout(repos, config),
       repos.creatorPages.blocks(),
-      repos.entitlements.can('badge.made_with'),
       // The chat button needs the plan and the WhatsApp switch, as the landing page's Order on WhatsApp button does (pages/routes.js).
       switchedOn('whatsapp', config.switches) && repos.entitlements.can('whatsapp_order'),
       repos.entitlements.can('product_page'),
@@ -95,22 +92,9 @@ ${more ? html`<div class="more-tiles" data-more="${more.url}" data-grid="${id}">
       return html`${tileStyles()}<style>${raw(creatorCss(theme))}</style>${out}`;
     }
 
-    const footer = badge ? { extra: madeWithBadge(await badgeLink()) } : {};
+    // The badge of a business with badge.made_with is buyerPage's own (business.madeWith), as on every buyer page.
+    const footer = {};
     return { theme, business, name, photo, body, footer, base: pageBase(req, config), productPage, shopPage };
-  }
-
-  /**
-   * Where the Free plan's badge goes: the sign-up page with this business's referral code. The badge never breaks the page, so
-   * a code that can't be read leaves the plain address, and no address leaves the badge as words.
-   */
-  async function badgeLink() {
-    const site = platformSiteUrlOf(config);
-    if (!site) return '';
-    try {
-      return referralLink(site, await repos.referralCodes.code()) || site;
-    } catch {
-      return site;
-    }
   }
 
   /** The share image of the creator page or a shelf (PRD 8.12): drawn at 1200 x 630 from the first picture there is, so its size is known. */
@@ -250,7 +234,7 @@ ${sections.length ? sections : section({ theme, id: 'shelf-none-h', kicker: 'Ree
       const slug = one(req.params.shelf).toLowerCase();
       const category = CATEGORY_SLUG.test(slug) ? await repos.categories.getBySlug(slug) : null;
       if (!category) {
-        const { theme, business } = await loadBuyerLayout(repos);
+        const { theme, business } = await loadBuyerLayout(repos, config);
         return sendBuyerPage(res, notFoundPage({ theme, business, message: 'This shelf isn’t available.' }), { status: 404 });
       }
       const now = nowOf(config);

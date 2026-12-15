@@ -1,4 +1,5 @@
 import { esc, html, raw } from '../html.js';
+import { madeWithFooter } from './made-with.js';
 import { FLOURISH_PATHS, SEAL_ICON_PATHS, themeCss, themeFontsHref } from './theme.js';
 
 /**
@@ -8,7 +9,8 @@ import { FLOURISH_PATHS, SEAL_ICON_PATHS, themeCss, themeFontsHref } from './the
  * sections with a heading flourish, product cards, a strip of more reels, a trust row and the footer.
  *
  * It wears the seller's brand only. Nothing here writes the platform's name, logo or link, in the HTML or in a header (K-34,
- * K-52); a test renders every preset and checks. Every interpolated value is escaped, every link is checked to be a direct web
+ * K-52); a test renders every preset and checks. The one exception is the small "Made with Bhava" footer badge of a business
+ * with badge.made_with (business.madeWith from loadBuyerLayout, made-with.js), which buyerPage adds itself so no page misses it. Every interpolated value is escaped, every link is checked to be a direct web
  * link or a path on this host, and the stylesheet is built from validated tokens (theme.js). No outside script is loaded.
  *
  *   const theme = buyerTheme(await repos.brandKit.get());
@@ -52,7 +54,7 @@ ${canonical ? html`<link rel="canonical" href="${canonical}">` : ''}
 }
 
 /**
- * The whole document. `business` is { name, logoUrl? } (the logo defaults to the theme's), `meta` the head tags above, `main` the
+ * The whole document. `business` is { name, logoUrl?, madeWith? } (madeWith: loadBuyerLayout's badge, drawn in the footer) (the logo defaults to the theme's), `meta` the head tags above, `main` the
  * page's sections, `headerEnd` what sits at the header's right (a chip, a bag), `footer` { note?, whatsappHref?, whatsappLabel?, links? }.
  * Send it with sendBuyerPage (index.js), which also tells the traffic counter what kind of page it is.
  */
@@ -84,13 +86,13 @@ ${headerEnd}
 <main id="main">
 ${main}
 </main>
-${siteFooter(footer)}
+${siteFooter({ ...footer, badge: madeWithFooter(business.madeWith) })}
 </div>
 </body>
 </html>`;
 }
 
-function siteFooter({ note = '', whatsappHref = '', whatsappLabel = 'Chat with us on WhatsApp', links = [], extra = '' } = {}) {
+function siteFooter({ note = '', whatsappHref = '', whatsappLabel = 'Chat with us on WhatsApp', links = [], extra = '', badge = '' } = {}) {
   const wa = safeHref(whatsappHref);
   const items = links.map((l) => ({ href: safeHref(l.href), label: l.label })).filter((l) => l.href);
   return html`<footer class="site-footer">
@@ -98,6 +100,7 @@ ${note ? html`<span>${note}</span>` : ''}
 ${wa ? html`<a class="outline-btn" href="${wa}"${wa.startsWith('http') ? raw(' rel="noopener"') : ''}>${icon('chat', 18)}${whatsappLabel}</a>` : ''}
 ${items.length ? html`<nav aria-label="More">${items.map((l) => html`<a href="${l.href}">${l.label}</a> `)}</nav>` : ''}
 ${extra}
+${badge}
 </footer>`;
 }
 
@@ -207,9 +210,10 @@ export function trustRow(items = []) {
 
 /** The branded 404 (K-33, K-59): the seller's look and name, and a way back to their home page. */
 export function notFoundPage({ theme, business, message = 'This page isn’t available.' }) {
+  // A 404 is not a page the business offers, so it is the seller's alone: no "Made with Bhava" badge (made-with.js).
   return buyerPage({
     theme,
-    business,
+    business: { ...business, madeWith: null },
     meta: { title: `Not found · ${String(business?.name ?? '').trim() || 'Shop'}`, description: message, indexable: false },
     main: html`<section class="notice"><h1>Not found</h1><p>${message}</p><a class="btn" href="/">Go to the home page</a></section>`,
   });

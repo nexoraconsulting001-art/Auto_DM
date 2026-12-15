@@ -34,7 +34,7 @@ export function registerCategoryPages(app, ctx) {
   }
 
   async function notFound(res, message) {
-    const { theme, business } = await loadBuyerLayout(repos);
+    const { theme, business } = await loadBuyerLayout(repos, config);
     return sendBuyerPage(res, notFoundPage({ theme, business, message }), { status: 404 });
   }
 
@@ -46,7 +46,7 @@ export function registerCategoryPages(app, ctx) {
       if (!category) return notFound(res, 'This category isn’t available.');
       const now = nowOf(config);
       const [{ theme, business }, reels, products] = await Promise.all([
-        loadBuyerLayout(repos),
+        loadBuyerLayout(repos, config),
         repos.categorySequences.live(category.id, { now, limit: 60 }),
         categoryProducts(db, category.id, { limit: 48 }),
       ]);
@@ -79,7 +79,7 @@ ${products.length ? section({ theme, id: 'category-products-h', kicker: 'Shop', 
       if (!(await included())) return next();
       const now = nowOf(config);
       const [{ theme, business }, shelves, uncategorized] = await Promise.all([
-        loadBuyerLayout(repos),
+        loadBuyerLayout(repos, config),
         repos.categorySequences.liveShelves({ now, perCategory: 60 }),
         repos.categorySequences.liveUncategorized({ limit: 60 }),
       ]);

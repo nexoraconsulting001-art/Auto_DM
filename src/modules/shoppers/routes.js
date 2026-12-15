@@ -72,7 +72,7 @@ export function shopperRoutes(ctx, { service, shared, google }) {
     } catch (err) {
       reportError(err, { msg: 'shopper.notice_failed' });
     }
-    const { business } = await loadBuyerLayout(repos);
+    const { business } = await loadBuyerLayout(repos, config);
     return FALLBACK_NOTICE(business.name || 'This store');
   }
 
@@ -106,7 +106,7 @@ export function shopperRoutes(ctx, { service, shared, google }) {
    * sendBuyerPage (compressed, 8.12). These pages hold a person's details, so no cache keeps them, the browser's included.
    */
   async function page(res, build, status = 200) {
-    const layout = await loadBuyerLayout(repos);
+    const layout = await loadBuyerLayout(repos, config);
     const view = build({ ...layout, chrome: storeChrome(res.req, layout) });
     res.set('Cache-Control', 'no-store');
     return sendBuyerPage(res, withStoreHead(res.req, view), { status });

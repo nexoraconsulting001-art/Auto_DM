@@ -77,7 +77,7 @@ test('the price list is data, with the current values of PRD 3 and 5.12 as its d
 test('which plan has which Phase 7 feature', async () => {
   const w = await world();
   const plansOf = async (feature) => (await sql(w, 'SELECT plan_code FROM plan_features WHERE feature = $1 ORDER BY plan_code', [feature])).map((r) => r.plan_code);
-  assert.deepEqual(await plansOf('badge.made_with'), ['free'], 'U-07, U-08: the mark is on the free plan only');
+  assert.deepEqual(await plansOf('badge.made_with'), ['free', 't1'], 'U-07, U-08: the mark is on Free and Automation only (BRANDING-BY-PLAN-2026-12-15, migration 1096)');
   assert.deepEqual(await plansOf('service.performance_report'), ['t2', 't3', 't4', 't5'], 'included from tier 2');
   assert.deepEqual(await plansOf('staff.seats'), [...PLANS].sort());
   for (const addonOnly of ['ai_replies', 'whatsapp_automation', 'service.reel_management', 'service.reel_backlog', 'service.merchandising', 'service.catalog_management']) {

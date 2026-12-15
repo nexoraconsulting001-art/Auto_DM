@@ -281,12 +281,14 @@ test('U-07: a Free creator\'s page shows the made-with mark and the DM does not'
   assertSellerBrand(await shop.sent(), 'The DM');
 });
 
-test('U-08: upgrading from Free removes the mark at the very next request, and the page keeps its address', async () => {
+// BRANDING-BY-PLAN-2026-12-15: Automation (t1) keeps the mark on its free pages (migration 1096), so the upgrade checked here is
+// the one to a page plan, Catalog (t2).
+test('U-08: upgrading from Free to a page plan removes the mark at the very next request, and the page keeps its address', async () => {
   const shop = await shopOn(world, 'free');
   need(await shop.send('PATCH', '/creator-page', { slug: `u8-${unique()}`.slice(0, 20), enabled: true }), 200, 'Turning the page on');
   const slug = json(need(await shop.send('GET', '/creator-page'), 200, 'Page')).slug;
   assert.match((await hit(world, `/${slug}`, { host: shop.host })).text, MARK);
-  await subscribe(world, shop, 't1');
+  await subscribe(world, shop, 't2');
   const after = await hit(world, `/${slug}`, { host: shop.host });
   assert.equal(after.status, 200);
   assert.doesNotMatch(after.text, MARK);

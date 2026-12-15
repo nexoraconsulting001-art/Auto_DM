@@ -163,7 +163,7 @@ export function mountFeedRoutes(app, ctx) {
     if (!POLICY_KINDS.includes(kind)) throw notFound('This page isn’t available.');
     const [[row], layout] = await Promise.all([
       db.query('SELECT body, updated_at FROM policy_pages WHERE tenant_id = $1 AND kind = $2', [tenantId(), kind]),
-      loadBuyerLayout(repos),
+      loadBuyerLayout(repos, config),
     ]);
     const store = layout.business.name || 'This store';
     const body = row?.body?.trim() || (kind === 'privacy' ? defaultPrivacy(store) : OTHER_POLICY[kind](store));

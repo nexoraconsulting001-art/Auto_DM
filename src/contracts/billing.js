@@ -24,7 +24,7 @@ export const PROVIDER_PAYMENT_STATUSES = Object.freeze(['captured', 'failed', 'r
 
 /**
  * Entitlement names added in Phase 7. The first two are switched on by an add-on, the services by a managed service
- * (5.17), `staff.seats` is a limit, and `badge.made_with` is on the free plan only (U-07, U-08).
+ * (5.17), `staff.seats` is a limit, and `badge.made_with` is on Free and Automation (U-07, U-08; migration 1096).
  */
 export const BILLING_FEATURES = Object.freeze({
   aiReplies: 'ai_replies',

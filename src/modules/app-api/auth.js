@@ -56,7 +56,7 @@ export function mountAuthRoutes(app, ctx) {
     const { platform, config: row } = req.appRequest;
     const { repos } = ctx;
     const [layout, minimum, push, payments, loyalty, notice] = await Promise.all([
-      loadBuyerLayout(repos),
+      loadBuyerLayout(repos, config),
       repos.appVersions.minimum({ app: 'shopper', platform, tenantId: tenantId() }),
       ctx.db.query('SELECT fcm_status, apns_status FROM app_push_credentials WHERE tenant_id = $1', [tenantId()]).then((r) => r[0] ?? null),
       ctx.db.query('SELECT cod FROM payment_settings WHERE tenant_id = $1', [tenantId()]).then((r) => r[0] ?? null),

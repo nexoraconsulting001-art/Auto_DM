@@ -259,7 +259,10 @@ test('F-101: a level 5 feature enabled later for a second business works with th
   assert.ok(!form.text.includes(first.shop.name), 'Not the first');
   assert.ok(page.includes('Get our deal alerts'), 'Its own setting shows');
   assert.ok(cssOf(page).toLowerCase().includes('#0e1120'), 'In its own brand kit (Gadget Galli)');
-  noPlatformName('The second business\'s page', page);
+  // On tier 1 the page carries the small "Made with Bhava" footer badge (BRANDING-BY-PLAN-2026-12-15, migration 1096); the rest
+  // of the page, the form included, is the second business's own.
+  assert.match(page, /Made with Bhava/, 'Tier 1 carries the footer badge');
+  noPlatformName('The second business\'s page', page.replace(/<style>[^<]*<\/style><div class="made-with-foot">[\s\S]*?<\/div>/, ''));
   const sent = await submitLead(world, second.shop, `/r/${second.landing.slug}`, { firstName: 'Ravi', email: 'ravi@example.com' });
   assert.ok(sent.landed.status < 400);
   assert.ok(sent.landed.text.includes(second.shop.name), 'The thank-you page is the second business\'s');

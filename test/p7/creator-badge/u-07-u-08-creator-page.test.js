@@ -25,17 +25,24 @@ test('U-07: a Free creator\'s page shows the made-with mark', async (t) => {
   assert.match(res.text, MARK);
 });
 
-test('U-08: upgrading from Free to Tier 1 removes the mark at once, and no buyer surface shows the platform', async (t) => {
+// BRANDING-BY-PLAN-2026-12-15: the owner's decision puts the mark on Automation (Tier 1) too, on the pages it is given free
+// (migration 1096). So the upgrade that removes the mark at once is now the one to a page plan, Catalog (Tier 2).
+test('U-08: Tier 1 keeps the mark; upgrading to a page plan (Tier 2) removes it at once, and no buyer surface shows the platform', async (t) => {
   const { app, priya, page } = await creator(t);
   assert.match(need(await page(), 200, 'The creator page on Free').text, MARK);
   await setPlan(app, priya, 't1');
+  assert.match(need(await page(), 200, 'The creator page on Tier 1').text, MARK, 'Automation carries the mark on its free pages');
+  await setPlan(app, priya, 't2');
   const after = need(await page(), 200, 'The creator page after upgrading');
   assert.doesNotMatch(after.text, MARK);
   noPlatformName('The creator page after upgrading', after.text);
   noPlatformName('The creator page headers after upgrading', after.headers);
   await assertBuyerPageClean(app, priya, '/');
-  // Tier 1 has no shop page (shop_page is Catalog and up, migration 004): /shop sends the buyer to the creator page checked
-  // above, and the redirect itself names no platform (PAGE-SWEEP-2026-12-14 PS-3).
+  // Tier 2 has the shop page (shop_page, Catalog and up), and it is clean too.
+  await assertBuyerPageClean(app, priya, '/shop');
+  // Tier 1 has no shop page (shop_page is Catalog and up, migration 004): /shop sends the buyer to the creator page, and the
+  // redirect itself names no platform (PAGE-SWEEP-2026-12-14 PS-3).
+  await setPlan(app, priya, 't1');
   const shop = need(await hit(app, '/shop', { host: priya.host }), 302, 'The shop address on Tier 1');
   assert.equal(shop.headers.location, buyerPaths.creatorPage('priya'), 'to the creator page');
   noPlatformName('The shop redirect', shop.text);

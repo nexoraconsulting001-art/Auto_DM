@@ -52,7 +52,7 @@ function describe(entry) {
 }
 
 export function mountOrderRoutes(app, ctx) {
-  const { db, repos } = ctx;
+  const { db, repos, config } = ctx;
   const carts = cartRepo(db);
 
   async function ownOrder(shopperId, orderNumber) {
@@ -231,7 +231,7 @@ export function mountOrderRoutes(app, ctx) {
       // The business's own address: its verified primary domain, else the address its app opens links for, else this host.
       const host = currentTenant()?.primary_domain || req.appRequest.config.shop_domain || req.hostname;
       const url = `https://${host}/refer/${encodeURIComponent(code)}`;
-      const { business } = await loadBuyerLayout(repos);
+      const { business } = await loadBuyerLayout(repos, config);
       referral = { code, url, text: `Shop at ${business.name || 'my favourite store'} with my link: ${url}` };
     }
     return {

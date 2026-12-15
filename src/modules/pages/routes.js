@@ -37,7 +37,7 @@ export function mountBuyerRoutes(app, ctx) {
   const refreshMedia = createMediaRefresher({ repos, ig });
 
   async function notFound(req, res, message) {
-    const { theme, business } = await loadBuyerLayout(repos);
+    const { theme, business } = await loadBuyerLayout(repos, config);
     gzipOnEnd(req, res);
     return sendBuyerPage(res, notFoundPage({ theme, business, message }), { status: 404 });
   }
@@ -65,7 +65,7 @@ export function mountBuyerRoutes(app, ctx) {
 
   app.get(BUYER_ROUTES.landing.path, async (req, res) => {
     const slug = String(req.params.slug);
-    const [layout, page] = await Promise.all([loadBuyerLayout(repos), SLUG.test(slug) ? repos.landingPages.getBySlug(slug) : null]);
+    const [layout, page] = await Promise.all([loadBuyerLayout(repos, config), SLUG.test(slug) ? repos.landingPages.getBySlug(slug) : null]);
     if (!page || !page.active) {
       gzipOnEnd(req, res);
       return sendBuyerPage(res, notFoundPage({ theme: layout.theme, business: layout.business, message: 'This page isn’t open right now.' }), { status: 404 });

@@ -110,7 +110,7 @@ function withHead(document, extra) {
 }
 
 export async function renderStorePage(ctx, req, { title, description = '', main, scripts = [], indexable = false, url = '', image = null, data = null }) {
-  const { theme, business, settings } = await loadBuyerLayout(ctx.repos);
+  const { theme, business, settings } = await loadBuyerLayout(ctx.repos, ctx.config);
   if (typeof main === 'function') main = main({ theme, business, settings });
   const view = buyerPage({
     theme,
@@ -142,6 +142,6 @@ export async function sendStorePage(ctx, req, res, { kind = 'store', ref = '', s
 }
 
 export async function sendStoreNotFound(ctx, req, res, message = 'This page doesn’t exist.') {
-  const { theme, business } = await loadBuyerLayout(ctx.repos);
+  const { theme, business } = await loadBuyerLayout(ctx.repos, ctx.config);
   return sendBuyerPage(res, withHead(notFoundPage({ theme, business, message }), '<link rel="manifest" href="/manifest.webmanifest">'), { status: 404 });
 }

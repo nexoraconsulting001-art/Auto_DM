@@ -29,7 +29,7 @@ export function legacyAccountRoutes({ repos, auth, config }) {
   const route = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
   r.post('/login', sameSite, route(async (req, res) => {
-    const settings = await buyerSettings(repos);
+    const settings = await buyerSettings(repos, config);
     const next = safeNext(field(req.body, 'next', 500), '');
     const phone = field(req.body, 'phone', 20);
     const password = field(req.body, 'password', 200);
@@ -48,11 +48,11 @@ export function legacyAccountRoutes({ repos, auth, config }) {
 
   r.get('/signup', route(async (req, res) => {
     if (req.user) return res.redirect(home(req.user));
-    return page(res, signupPage({ settings: await buyerSettings(repos), next: safeNext(req.query.next, '/') }));
+    return page(res, signupPage({ settings: await buyerSettings(repos, config), next: safeNext(req.query.next, '/') }));
   }));
 
   r.post('/signup', sameSite, route(async (req, res) => {
-    const settings = await buyerSettings(repos);
+    const settings = await buyerSettings(repos, config);
     const next = safeNext(field(req.body, 'next', 500), '/');
     const values = { name: field(req.body, 'name', 80), phone: field(req.body, 'phone', 20) };
     const password = field(req.body, 'password', 200);
@@ -77,7 +77,7 @@ export function legacyAccountRoutes({ repos, auth, config }) {
 
   r.post('/account/password', auth.requireUser, route(async (req, res) => {
     const renderError = async (message) => {
-      const settings = await buyerSettings(repos);
+      const settings = await buyerSettings(repos, config);
       const orders = await repos.orders.listForUser(req.user.id);
       const view = String(accountPage({ settings, user: req.user, isEnvOwner: isEnvOwner(req.user), csrf: req.csrf, orders }));
       // Show the problem above the password form without a separate page.
@@ -111,7 +111,7 @@ export function legacyAccountPage({ repos, config }) {
       if (!req.user) return res.redirect(`/login?next=${encodeURIComponent(req.originalUrl)}`);
       res.set('Cache-Control', 'no-store');
       return res.type('html').send(String(accountPage({
-        settings: await buyerSettings(repos),
+        settings: await buyerSettings(repos, config),
         user: req.user,
         isEnvOwner: isEnvOwner(req.user),
         csrf: req.csrf,

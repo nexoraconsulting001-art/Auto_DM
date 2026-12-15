@@ -67,13 +67,15 @@ test('U-07: a Free creator\'s page shows the made-with mark in its footer on a p
   expect(sent).not.toMatch(/bhava/i);
 });
 
-test('U-08: paying for tier 1 removes the mark at the next page load, at the same address', async ({ page }) => {
+// BRANDING-BY-PLAN-2026-12-15: Automation (tier 1) keeps the mark on its free pages (migration 1096); paying for a page plan
+// (tier 2) is what removes it.
+test('U-08: paying for tier 2 removes the mark at the next page load, at the same address', async ({ page }) => {
   const shop = await shopOn(world, 'free');
   const slug = `u8${unique()}`.slice(0, 20);
   need(await shop.send('PATCH', '/creator-page', { slug, enabled: true }), 200, 'Turning the creator page on');
   await page.goto(at(shop, `/${slug}`));
   await expect(page.getByText(MARK).first()).toBeVisible();
-  await subscribe(world, shop, 't1');
+  await subscribe(world, shop, 't2');
   const again = await page.reload();
   expect(again?.status()).toBe(200);
   await expect(page.getByText(MARK)).toHaveCount(0);

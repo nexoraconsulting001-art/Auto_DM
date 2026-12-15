@@ -2,6 +2,7 @@ import { PRICE_BANDS, discountPercent, formatMoney } from '../util.js';
 import { ORDER_STATUSES } from '../repos/orders.js';
 import { SORTS } from '../repos/products.js';
 import { asset } from './assets.js';
+import { madeWithFooter } from './buyer/made-with.js';
 import { html, jsonScript, raw } from './html.js';
 import { brandCss, brandFontsHref } from '../modules/brand/theme.js';
 
@@ -36,7 +37,9 @@ const igLink = (h) => `https://instagram.com/${String(h).replace(/^@/, '')}`;
 /**
  * Page shell. nav: 'home' | 'shop' | 'reels' | 'account' | null. owner: the logged-in admin's
  * "Edit this page" target ({ href, label }) — the owner bar only renders for owners. settings.brand is the
- * business's brand kit, which sets the colours, fonts, logo and favicon.
+ * business's brand kit, which sets the colours, fonts, logo and favicon. settings.madeWith (buyerSettings) is the "Made with Bhava"
+ * badge of a business with badge.made_with: the shell draws it in the footer (on the full-screen reels feed, which has no footer,
+ * as a small corner badge), so no store page misses it.
  */
 export function storeLayout({ settings, user, title, body, pageData = {}, nav = null, edit = null, tabs = true, bodyClass = '', escape = false }) {
   const isAdmin = user?.role === 'owner';
@@ -86,7 +89,7 @@ ${escape ? html`<section class="escape" data-escape hidden>
   <a class="escape-btn" href="/shop" data-escape-link>Open full store in Chrome</a>
   <p class="escape-tip" data-escape-tip hidden>If nothing happens, tap ⋯ at the top and choose “Open in external browser”.</p>
 </section>` : ''}</main>
-${bodyClass.includes('reels-body') ? '' : footer(settings)}
+${bodyClass.includes('reels-body') ? madeWithFooter(settings.madeWith) : footer(settings)}
 ${tabs ? html`<nav class="tabbar" aria-label="Store sections">
   <a class="tab" href="/" ${current('home')}>${icon('home')}Home</a>
   <a class="tab" href="/shop" ${current('shop')}>${icon('grid')}Shop</a>
@@ -110,6 +113,7 @@ function footer(settings) {
     ${settings.instagram_handle ? html`<a href="${igLink(settings.instagram_handle)}">Instagram</a>` : ''}
   </nav>
   <span>© ${settings.store_name}${settings.gstin ? `. GSTIN ${settings.gstin}` : ''}</span>
+  ${madeWithFooter(settings.madeWith)}
 </footer>`;
 }
 
@@ -584,8 +588,9 @@ export function accountPage({ settings, user, isEnvOwner = false, csrf, orders, 
 }
 
 export function notFoundPage({ settings, user = null, message = 'This page doesn’t exist.' }) {
+  // A 404 is not a page the business offers, so it is the seller's alone: no "Made with Bhava" badge (buyer/made-with.js).
   return storeLayout({
-    settings, user, title: 'Not found',
+    settings: { ...settings, madeWith: null }, user, title: 'Not found',
     body: html`<section class="empty-page"><h1>Nothing here</h1><p class="muted">${message}</p><a class="btn btn-gold" href="/shop">Go to the shop</a></section>`,
   });
 }

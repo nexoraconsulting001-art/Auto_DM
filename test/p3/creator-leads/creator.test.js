@@ -195,7 +195,11 @@ test('K-52, K-64: the Free plan page carries the badge; a paid page names the se
   // The badge opens the sign-up page with this business's referral code (5.20).
   assert.match(free.text, /<a class="made-with" href="https:\/\/app\.bhava\.test\/signup\?ref=[a-z0-9]{6,20}" rel="noopener">(<svg.*?<\/svg>)?Made with Bhava<\/a>/);
 
+  // Automation keeps the badge too (BRANDING-BY-PLAN-2026-12-15, migration 1096); a page plan (Catalog, t2) names the seller only.
   await setPlan(w, 't1');
+  assert.equal((await w.api('/creator-page')).body.badge, true);
+  assert.match((await w.page('/zari', { headers: BROWSER })).text, /Made with Bhava/);
+  await setPlan(w, 't2');
   assert.equal((await w.api('/creator-page')).body.badge, false);
   for (const path of ['/zari', '/zari?q=reel', '/zari/_tiles?shelf=_more&offset=0', '/zari/missing-shelf']) {
     const res = await w.page(path, { headers: BROWSER });

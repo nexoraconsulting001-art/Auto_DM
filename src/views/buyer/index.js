@@ -1,22 +1,28 @@
 import zlib from 'node:zlib';
 import { discountPercent, formatRupees } from '../../contracts/catalog.js';
+import { loadMadeWith } from './made-with.js';
 import { buyerTheme } from './theme.js';
 
 /**
  * The shared buyer layout (PRD 5.18), for every Phase 3 buyer page and later the store. See layout.js for the document and its
  * sections and theme.js for how a brand kit becomes its stylesheet.
  *
- *   const { theme, business, settings } = await loadBuyerLayout(repos);
+ *   const { theme, business, settings } = await loadBuyerLayout(repos, config);
  *   sendBuyerPage(res, buyerPage({ theme, business, meta, main }), { page: { kind: 'creator', ref: slug } });
  */
 export * from './layout.js';
 export { FALLBACK_COLORS, buyerTheme, themeCss, themeFontsHref } from './theme.js';
+export { MADE_WITH_FEATURE, loadMadeWith, madeWithBadge, madeWithFooter } from './made-with.js';
 
-/** The current business's theme, its name and logo for the header, and its settings. Reads the database only. */
-export async function loadBuyerLayout(repos) {
-  const [settings, kit] = await Promise.all([repos.settings.getAll(), repos.brandKit.get()]);
+/**
+ * The current business's theme, its name and logo for the header, its settings, and business.madeWith: the "Made with Bhava"
+ * badge when the business carries it (badge.made_with, made-with.js), which buyerPage draws in the footer. `config` is the
+ * server's (ctx.config), for the badge's sign-up address. Reads the database only.
+ */
+export async function loadBuyerLayout(repos, config) {
+  const [settings, kit, madeWith] = await Promise.all([repos.settings.getAll(), repos.brandKit.get(), loadMadeWith(repos, config)]);
   const theme = buyerTheme(kit);
-  return { theme, business: { name: settings.store_name, logoUrl: theme.logoUrl }, settings, kit };
+  return { theme, business: { name: settings.store_name, logoUrl: theme.logoUrl, madeWith }, settings, kit };
 }
 
 /** A card's price as text (K-03): "₹599", the MRP struck through and "-N%", or Sold out. Takes displayPrice()'s answer. */

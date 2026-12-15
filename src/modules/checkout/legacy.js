@@ -20,21 +20,21 @@ import { storeOn } from '../storefront/http.js';
 const page = (res, view, status = 200) => res.status(status).type('html').send(String(view));
 const notForStore = (repos) => async (req, res, next) => ((await storeOn(repos)) ? next('router') : next());
 
-export function legacyCheckoutPages({ repos, auth }) {
+export function legacyCheckoutPages({ repos, auth, config }) {
   const r = express.Router();
   const notFound = async (req, res, message) =>
-    page(res, notFoundPage({ settings: await buyerSettings(repos), user: req.user, message }), 404);
+    page(res, notFoundPage({ settings: await buyerSettings(repos, config), user: req.user, message }), 404);
 
   // Browsing is open to everyone; placing an order needs an account.
   r.get('/checkout', auth.requireUser, async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    page(res, checkoutPage({ settings: await buyerSettings(repos), user: req.user, csrf: req.csrf }));
+    page(res, checkoutPage({ settings: await buyerSettings(repos, config), user: req.user, csrf: req.csrf }));
   });
 
   r.get('/order/:token', async (req, res) => {
     const order = await repos.orders.getByToken(req.params.token);
     if (!order) return notFound(req, res, 'We couldn’t find that order.');
-    const settings = await buyerSettings(repos);
+    const settings = await buyerSettings(repos, config);
     let qrSvg = '';
     let upiLink = '';
     if (order.status === 'awaiting_payment') {

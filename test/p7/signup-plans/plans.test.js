@@ -64,7 +64,8 @@ test('F-34, F-35, F-128: a downgrade pauses the newest automations above the lim
 
   await w.changePlan(w.tenant.id, 't1', { source: 'owner', actor: 'user:1' });
   assert.deepEqual((await states()).map((a) => a.state), ['live', 'live', 'live', 'live', 'live'], 'the upgrade resumes what the plan paused, in place');
-  assert.equal((await api(w, token, 'GET', '/billing/features')).json.features['badge.made_with'], undefined, 'the badge goes at once');
+  // Automation keeps the badge on the pages it is given free (BRANDING-BY-PLAN-2026-12-15, migration 1096); a page plan drops it.
+  assert.equal((await api(w, token, 'GET', '/billing/features')).json.features['badge.made_with']?.on, true, 'Automation keeps the badge');
   const upgrade = await w.sql(`SELECT details FROM audit_log WHERE tenant_id = $1 AND action = 'plan.changed' ORDER BY id DESC LIMIT 1`, [w.tenant.id]);
   assert.equal(upgrade[0].details.resumed, 2);
 

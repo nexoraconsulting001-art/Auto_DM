@@ -105,7 +105,7 @@ export function storeCatalog(db) {
     async bySlug(slug) {
       const text = String(slug ?? '');
       if (!/^[a-z0-9-]{1,80}$/.test(text)) return null;
-      const [row] = await db.query(`SELECT ${COLS}, p.option_values FROM products p WHERE p.tenant_id = $1 AND p.slug = $2 AND ${SHOWN}`, [tenantId(), text]);
+      const [row] = await db.query(`SELECT ${COLS}, p.option_values, p.external_url FROM products p WHERE p.tenant_id = $1 AND p.slug = $2 AND ${SHOWN}`, [tenantId(), text]);
       if (!row) return null;
       const [product] = await withPrices(db, [row]);
       const options = await db.query('SELECT name, "values" FROM product_options WHERE tenant_id = $1 AND product_id = $2 ORDER BY position', [tenantId(), row.id]);

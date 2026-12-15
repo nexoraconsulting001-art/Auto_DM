@@ -92,10 +92,10 @@ export function bannerMiddleware(ctx) {
 }
 
 export function consentRoutes(ctx, { store, requests, privacy }) {
-  const { repos, platform } = ctx;
+  const { repos, platform, config } = ctx;
   const r = express.Router();
   const layoutPage = async (res, build, status = 200) => {
-    const layout = await loadBuyerLayout(repos);
+    const layout = await loadBuyerLayout(repos, config);
     return sendBuyerPage(res, build(layout), { status });
   };
 

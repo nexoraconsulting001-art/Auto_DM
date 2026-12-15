@@ -106,7 +106,7 @@ export function createIgConnect({ fetchImpl, now } = {}) {
       app.get(PROVIDER_PATHS.instagramFinish, (req, res, next) => services(ctx).connect.finishInBrowser(req, res).catch(next));
       // A buyer on a business's address sees that business's policy, never Bhava's.
       app.get(PRIVACY_PATH, async (_req, res) => {
-        res.set('Cache-Control', 'public, max-age=3600').type('html').send(String(sellerPrivacyPage({ settings: await buyerSettings(ctx.repos) })));
+        res.set('Cache-Control', 'public, max-age=3600').type('html').send(String(sellerPrivacyPage({ settings: await buyerSettings(ctx.repos, ctx.config) })));
       });
       const review = reviewSettings(ctx.config);
       if (review) reviewRoutes(app, { repos: ctx.repos, auth: ctx.auth, config: ctx.config, services: services(ctx), review });

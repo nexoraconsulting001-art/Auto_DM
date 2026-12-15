@@ -54,15 +54,15 @@ async function tileLinks(repos) {
 }
 
 /** Every browsing page, then the store's own 404 for whatever nothing answered. Mounted last (the storefront module's lastRoutes). */
-export function legacyStorePages({ repos, ig }) {
+export function legacyStorePages({ repos, ig, config }) {
   const refreshMedia = mediaRefresher({ repos, ig });
   const r = express.Router();
   const notFound = async (req, res, message) =>
-    page(res, notFoundPage({ settings: await buyerSettings(repos), user: req.user, message }), 404);
+    page(res, notFoundPage({ settings: await buyerSettings(repos, config), user: req.user, message }), 404);
 
   r.get('/', async (req, res) => {
     const [settings, categories, feed, featured, links] = await Promise.all([
-      buyerSettings(repos), repos.categories.list({ visibleOnly: true }), repos.reels.feed({ limit: 10 }), repos.products.featured(8), tileLinks(repos),
+      buyerSettings(repos, config), repos.categories.list({ visibleOnly: true }), repos.reels.feed({ limit: 10 }), repos.products.featured(8), tileLinks(repos),
     ]);
     // No featured products yet: show the biggest discounts instead.
     const deals = links(featured.length >= 4 ? featured : (await repos.products.listActive({ sort: 'discount', limit: 8 })).products, 'home');
@@ -78,7 +78,7 @@ export function legacyStorePages({ repos, ig }) {
     const sort = typeof req.query.sort === 'string' && Object.hasOwn(SORTS, req.query.sort) ? req.query.sort : 'popular';
     const shown = Math.min(Math.max(Number(req.query.show) || HOME_PAGE_SIZE, HOME_PAGE_SIZE), 480);
     const [settings, categories, { products: rows, total }, links] = await Promise.all([
-      buyerSettings(repos),
+      buyerSettings(repos, config),
       repos.categories.list({ visibleOnly: true }),
       repos.products.listActive({ search: q, category: category?.slug || '', band: price, sort, limit: shown }),
       tileLinks(repos),
@@ -119,13 +119,13 @@ export function legacyStorePages({ repos, ig }) {
     const product = await repos.products.getActiveBySlug(req.params.productSlug);
     if (!product) return notFound(req, res, 'This product isn’t available.');
     const [settings, categories, related] = await Promise.all([
-      buyerSettings(repos), repos.products.categoriesOf(product.id), repos.products.related(product, 4),
+      buyerSettings(repos, config), repos.products.categoriesOf(product.id), repos.products.related(product, 4),
     ]);
     page(res, productPage({ settings, user: req.user, reel: null, product, categories: categories.filter((c) => c.visible), related }));
   });
 
   r.get('/reels', async (req, res) => {
-    const [settings, feed, links] = await Promise.all([buyerSettings(repos), repos.reels.feed({ limit: 8 }), tileLinks(repos)]);
+    const [settings, feed, links] = await Promise.all([buyerSettings(repos, config), repos.reels.feed({ limit: 8 }), tileLinks(repos)]);
     feed.reels.forEach(refreshMedia);
     const reels = feed.reels.map((r) => ({ ...r, preview: r.preview ? links(r.preview, r.slug) : r.preview }));
     page(res, reelsFeedPage({ settings, user: req.user, feed: { ...feed, reels } }));
@@ -137,7 +137,7 @@ export function legacyStorePages({ repos, ig }) {
     // Admin previews (?preview=1) and the owner's own visits don't count.
     if (!req.query.preview && !['owner', 'staff'].includes(req.user?.role)) await repos.reels.recordVisit(reel.ig_media_id, req.query.src || '');
     refreshMedia(reel);
-    const [settings, feed] = await Promise.all([buyerSettings(repos), repos.reels.feed({ limit: 7 })]);
+    const [settings, feed] = await Promise.all([buyerSettings(repos, config), repos.reels.feed({ limit: 7 })]);
     const moreReels = feed.reels.filter((x) => x.ig_media_id !== reel.ig_media_id).slice(0, 6);
     page(res, reelStorePage({ settings, user: req.user, reel, moreReels }));
   });
@@ -148,10 +148,10 @@ export function legacyStorePages({ repos, ig }) {
     if (!product) return notFound(req, res, 'This product isn’t available.');
     // "You may also like" stays inside the reel: the other pieces from the same video.
     const related = reel.products.filter((p) => p.id !== product.id).slice(0, 4);
-    page(res, productPage({ settings: await buyerSettings(repos), user: req.user, reel, product, categories: [], related }));
+    page(res, productPage({ settings: await buyerSettings(repos, config), user: req.user, reel, product, categories: [], related }));
   });
 
-  r.get('/about', async (req, res) => page(res, aboutPage({ settings: await buyerSettings(repos), user: req.user })));
+  r.get('/about', async (req, res) => page(res, aboutPage({ settings: await buyerSettings(repos, config), user: req.user })));
 
   r.use(async (req, res) => notFound(req, res, 'This page doesn’t exist.'));
 
