@@ -53,7 +53,7 @@ const values = {
 
 const pages = [
   { file: 'index.html', url: '/', title: 'Bhava: turn Instagram comments into sales', description: 'Bhava replies to comments in DM with your link, gives you a free page for your bio, shows you what sold, and is designed to reduce the risk to your account.', home: true },
-  { file: 'safety.html', url: '/safety', title: 'Account safety | Bhava', description: 'How Bhava is designed to reduce the risk of bans and shadowbans, and what no tool can promise.' },
+  { file: 'safety.html', url: '/safety', title: 'Account safety | Bhava', description: 'How Bhava is designed to lower the risk of your account being limited, and what no tool can promise.' },
   { file: 'pricing.html', url: '/pricing', title: 'Pricing | Bhava', description: 'Start free, with no time limit and no card. Move up to automation, catalog or store when your shop is ready. No commission on your sales.', draft: cfg.pricesConfirmed ? '' : 'Early prices. They may change before launch.' },
   { file: 'about.html', url: '/about', title: 'About | Bhava', description: 'What the name Bhava means, who makes it and how to reach us.' },
   { file: 'privacy.html', url: '/privacy', title: 'Privacy policy | Bhava', description: 'What data Bhava collects, why, how long it is kept and your rights.', legal: true },
