@@ -151,10 +151,14 @@ test('every buyer page reads the kit, and a preset switch changes it at once', a
   }
 });
 
+// 2026-12-15 owner decision: Free and Automation content pages carry a small Made with Bhava badge (badge.made_with,
+// migration 1096), so "never name the platform" holds on a page plan (Catalog and up) and on utility pages on every plan.
 test('buyer pages never name the platform', async () => {
   const app = await startApp();
   try {
     const { products } = await seedReel(app.repos, { n: 1 });
+    assert.doesNotMatch(await (await fetch(`${app.base}/login`)).text(), /bhava/i, 'Free /login');
+    await app.db.platform.query('UPDATE tenants SET plan = $2 WHERE id = $1', [app.tenant.id, 't2']);
     for (const path of ['/', '/shop', '/login', `/p/${products[0].slug}`, '/r/brunch-edit']) {
       assert.doesNotMatch(await (await fetch(`${app.base}${path}`)).text(), /bhava/i, path);
     }
