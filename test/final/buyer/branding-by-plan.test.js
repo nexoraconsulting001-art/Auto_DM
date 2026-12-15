@@ -2,10 +2,14 @@
 // need bhava branding on the things that are not part of the tier but given as free."
 //   - badge.made_with is on Free and Automation (t1), and on no page plan (Catalog t2, Store t3, t4, t5). A tenant_features row
 //     still switches it on or off for one business.
-//   - Every buyer page of a business with badge.made_with carries the one small "Made with Bhava" badge in its footer, opening
+//   - Every content page (creator page, reel pages, reel product and product pages, category and shop pages, the store home,
+//     the reels feed) of a business with badge.made_with carries the one small "Made with Bhava" badge in its footer, opening
 //     the sign-up page with this business's referral code; every page of a business without it carries none.
+//   - Utility pages (sign-in, account, orders, cart, checkout, policies, the seller's privacy page, the lead form, About, the
+//     offline page, a 404) never carry it: the coordinator's decision of 2026-12-15, so the older specs that those pages name
+//     the seller only still hold. They opt out through one list, made-with.js UTILITY_PAGES.
 //   - The badge comes from the buyer shells (views/buyer/layout.js buyerPage, views/store.js storeLayout) through one helper
-//     (views/buyer/made-with.js), so a new page can't leave it out. DMs never carry it (test/p0/spec-p0/white-label.test.js).
+//     (views/buyer/made-with.js), so a new content page can't leave it out. DMs never carry it (test/p0/spec-p0/white-label.test.js).
 //   - On the Store's product page a product with its own web link keeps "Add to bag" as the main button and adds a small
 //     "View on website" link to that page, with the usual tags.
 import { test } from 'node:test';
@@ -97,15 +101,27 @@ for (const plan of ['t2', 't3']) {
   });
 }
 
-test('a 404 is not a page the business offers: no badge on it, on Free or t1', async (t) => {
+test('utility pages never carry the badge: Free and t1 (the Phase 0 store), and the Store\'s own pages with the badge switched on', async (t) => {
   const w = await world(t);
+  const check = async (label, paths) => {
+    for (const at of paths) {
+      const res = await open(w.s.app, at);
+      assert.ok(res.status < 500, `${label} ${at}: ${res.status}`);
+      assert.doesNotMatch(res.text, /Made with Bhava|class="made-with/, `${label} ${at} (${res.status})`);
+    }
+  };
+  const SHARED = ['/login', '/signup', '/account', '/about', '/policies/privacy', '/policies/terms', '/privacy', '/lead', '/r/no-such-reel', '/no-such-page/x'];
   for (const plan of ['free', 't1']) {
     await setPlan(w.s.app, w.s.tenant, plan);
-    for (const at of ['/r/no-such-reel', '/no-such-page/x', '/lead']) {
-      const res = await open(w.s.app, at);
-      assert.equal(res.status, 404, `${plan} ${at}`);
-      assert.doesNotMatch(res.text, /Made with Bhava/, `${plan} ${at}`);
-    }
+    await check(plan, [...SHARED, '/checkout']);
+    assert.equal(badgesOf((await open(w.s.app, `/r/${w.reel}`)).text).length, 1, `${plan}: a content page still has it`);
+  }
+  // The Store's own pages (storefront, cart, checkout, the shopper's pages) on a business with the badge switched on.
+  await setPlan(w.s.app, w.s.tenant, 't3');
+  await w.s.app.db.platform.query(`INSERT INTO tenant_features (tenant_id, feature, enabled) VALUES ($1, 'badge.made_with', true)`, [w.s.tenant.id]);
+  await check('t3 with the badge', [...SHARED, '/cart', '/checkout', '/offline', '/wishlist', '/account/orders', '/account/addresses']);
+  for (const at of ['/', '/shop', `/p/${w.bare.slug}`, `/c/${w.category.slug}`, `/r/${w.reel}`]) {
+    assert.equal(badgesOf((await open(w.s.app, at)).text).length, 1, `t3 with the badge: content page ${at} has it`);
   }
 });
 
@@ -146,15 +162,15 @@ test('Store (t3) product page: "Add to bag" stays the main button and a small "V
   assert.doesNotMatch((await open(w.s.app, `/p/${w.bare.slug}`)).text, /View on website/);
 });
 
-test('source: both buyer shells add the badge through the one helper, and every page loader is handed the config', () => {
+test('source: both buyer shells add the badge through the one helper, utility pages opt out through one list, and every page loader is handed the config', async () => {
   const helper = read('src/views/buyer/made-with.js');
   assert.match(helper, /export function madeWithFooter\(/);
   assert.match(helper, /export async function loadMadeWith\(/);
   assert.match(helper, /can\('badge\.made_with'\)/, 'gated on the entitlement, never a plan name');
   const layout = read('src/views/buyer/layout.js');
-  assert.match(/export function buyerPage\([\s\S]*?\n}\n/.exec(layout)[0], /madeWithFooter\(business\.madeWith\)/, 'buyerPage adds it');
+  assert.match(/export function buyerPage\([\s\S]*?\n}\n/.exec(layout)[0], /madeWithFooter\(business\.madeWith, utility\)/, 'buyerPage adds it');
   const store = read('src/views/store.js');
-  assert.match(/export function storeLayout\([\s\S]*?\n}\n/.exec(store)[0], /madeWithFooter\(settings\.madeWith\)/, 'storeLayout adds it');
+  assert.match(/export function storeLayout\([\s\S]*?\n}\n/.exec(store)[0], /madeWithFooter\(settings\.madeWith, utility\)/, 'storeLayout adds it');
   assert.match(read('src/views/buyer/index.js'), /loadMadeWith\(/, 'loadBuyerLayout loads it');
   assert.match(read('src/modules/brand/index.js'), /loadMadeWith\(/, 'buyerSettings loads it');
 
@@ -192,6 +208,42 @@ test('source: both buyer shells add the badge through the one helper, and every 
     'src/modules/abandoned-cart/reminders.js': 'an email',
     'src/modules/reviews/page-hook.js': 'changes a page as it is sent',
   };
+  // The one opt-out: every utility page names its kind, from UTILITY_PAGES, and only these renderers do. A new utility page is
+  // added here on purpose; any other page is a content page and carries the badge.
+  const UTILITY_RENDERERS = {
+    'src/modules/abandoned-cart/restore.js': ['cart', 'cart'],
+    'src/modules/cart/index.js': ['cart'],
+    'src/modules/checkout/pages.js': ['checkout', 'orders'],
+    'src/modules/consent/views.js': ['policy'],
+    'src/modules/ig-connect/pages.js': ['seller-privacy'],
+    'src/modules/leads/pages.js': ['lead', 'lead'],
+    'src/modules/loyalty/index.js': ['account', 'account'],
+    'src/modules/returns/index.js': ['orders', 'orders'],
+    'src/modules/shipping/pages.js': ['orders'],
+    'src/modules/shoppers/views.js': ['account'],
+    'src/modules/storefront/pages.js': ['about', 'offline'],
+    'src/modules/wishlist/index.js': ['account'],
+    'src/views/buyer/layout.js': ['not-found'],
+    'src/views/store.js': ['about', 'checkout', 'orders', 'sign-in', 'sign-in', 'account', 'not-found'],
+  };
+  const found = {};
+  for (const file of files) {
+    const kinds = [...read(file).matchAll(/\butility: '([\w-]+)'/g)].map((m) => m[1]);
+    if (kinds.length) found[file] = kinds;
+  }
+  assert.deepEqual(found, UTILITY_RENDERERS, 'the utility pages are exactly the listed ones');
+  const { UTILITY_PAGES, madeWithFooter } = await import('../../../src/views/buyer/made-with.js');
+  for (const kinds of Object.values(found)) for (const kind of kinds) assert.ok(UTILITY_PAGES.includes(kind), `${kind} is on UTILITY_PAGES`);
+  assert.throws(() => madeWithFooter({ link: '' }, 'no-such-kind'), /Not a utility page kind/);
+  assert.equal(String(madeWithFooter({ link: '' }, 'checkout')), '');
+  assert.match(String(madeWithFooter({ link: '' })), /Made with Bhava/);
+  // Content renderers name no utility kind, so they always get the badge.
+  for (const file of ['src/modules/creator/pages.js', 'src/modules/pages/view.js', 'src/modules/categories/pages.js']) assert.equal(found[file], undefined, file);
+  for (const fn of ['homePage', 'shopPage', 'productPage', 'reelStorePage', 'reelsFeedPage']) {
+    const body = new RegExp(`export function ${fn}\\([\\s\\S]*?\\n}\\n`).exec(store)[0];
+    assert.doesNotMatch(body, /utility:/, `store.js ${fn} is a content page`);
+  }
+
   const SHELLS = ['src/views/buyer/layout.js', 'src/views/store.js'];
   for (const file of files) {
     if (!/<!doctype html/i.test(read(file)) || SHELLS.includes(file)) continue;

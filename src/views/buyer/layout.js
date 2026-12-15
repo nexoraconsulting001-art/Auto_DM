@@ -10,7 +10,8 @@ import { FLOURISH_PATHS, SEAL_ICON_PATHS, themeCss, themeFontsHref } from './the
  *
  * It wears the seller's brand only. Nothing here writes the platform's name, logo or link, in the HTML or in a header (K-34,
  * K-52); a test renders every preset and checks. The one exception is the small "Made with Bhava" footer badge of a business
- * with badge.made_with (business.madeWith from loadBuyerLayout, made-with.js), which buyerPage adds itself so no page misses it. Every interpolated value is escaped, every link is checked to be a direct web
+ * with badge.made_with (business.madeWith from loadBuyerLayout, made-with.js), which buyerPage adds itself so no content page misses it; a
+ * utility page passes `utility` (its kind from made-with.js UTILITY_PAGES) and carries none. Every interpolated value is escaped, every link is checked to be a direct web
  * link or a path on this host, and the stylesheet is built from validated tokens (theme.js). No outside script is loaded.
  *
  *   const theme = buyerTheme(await repos.brandKit.get());
@@ -58,7 +59,7 @@ ${canonical ? html`<link rel="canonical" href="${canonical}">` : ''}
  * page's sections, `headerEnd` what sits at the header's right (a chip, a bag), `footer` { note?, whatsappHref?, whatsappLabel?, links? }.
  * Send it with sendBuyerPage (index.js), which also tells the traffic counter what kind of page it is.
  */
-export function buyerPage({ theme, business = {}, meta = {}, main = '', headerEnd = '', footer = {}, bodyClass = '' }) {
+export function buyerPage({ theme, business = {}, meta = {}, main = '', headerEnd = '', footer = {}, bodyClass = '', utility = '' }) {
   const name = String(business.name ?? '').trim() || 'Shop';
   const logo = safeHref(business.logoUrl || theme.logoUrl);
   const favicon = safeHref(theme.faviconUrl || logo);
@@ -86,7 +87,7 @@ ${headerEnd}
 <main id="main">
 ${main}
 </main>
-${siteFooter({ ...footer, badge: madeWithFooter(business.madeWith) })}
+${siteFooter({ ...footer, badge: madeWithFooter(business.madeWith, utility) })}
 </div>
 </body>
 </html>`;
@@ -210,10 +211,10 @@ export function trustRow(items = []) {
 
 /** The branded 404 (K-33, K-59): the seller's look and name, and a way back to their home page. */
 export function notFoundPage({ theme, business, message = 'This page isn’t available.' }) {
-  // A 404 is not a page the business offers, so it is the seller's alone: no "Made with Bhava" badge (made-with.js).
   return buyerPage({
+    utility: 'not-found',
     theme,
-    business: { ...business, madeWith: null },
+    business,
     meta: { title: `Not found · ${String(business?.name ?? '').trim() || 'Shop'}`, description: message, indexable: false },
     main: html`<section class="notice"><h1>Not found</h1><p>${message}</p><a class="btn" href="/">Go to the home page</a></section>`,
   });

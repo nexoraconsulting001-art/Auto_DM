@@ -54,6 +54,7 @@ const CALL = `function call(method,url,body){var t=document.getElementById('toke
 /** `layout.chrome` is the store's header and footer for this request (storefront/shell.js storeChrome), set by the routes. */
 function page(layout, { title, main, description = '' }) {
   return buyerPage({
+    utility: 'account',
     theme: layout.theme,
     business: layout.business,
     meta: { title: `${title} · ${layout.business.name || 'Shop'}`, description, indexable: false },

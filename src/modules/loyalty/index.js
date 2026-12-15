@@ -95,7 +95,7 @@ export const loyalty = {
         }
         res.set('Cache-Control', 'no-store');
         return await sendStorePage(ctx, req, res, {
-          kind: 'other', ref: 'points', title: 'Your points',
+          utility: 'account', kind: 'other', ref: 'points', title: 'Your points',
           main: ({ theme }) => section({ theme, id: 'points-h', kicker: 'Rewards', title: 'Your points', body: pointsPage({ account, settings, history, referralUrl }) }),
         });
       } catch (err) {
@@ -115,7 +115,7 @@ export const loyalty = {
         else cookie(req, res, REF_COOKIE, code, REF_COOKIE_DAYS);
         res.set('Cache-Control', 'no-store');
         return await sendStorePage(ctx, req, res, {
-          kind: 'other', ref: 'refer', title: own ? 'Your invite link' : 'Welcome',
+          utility: 'account', kind: 'other', ref: 'refer', title: own ? 'Your invite link' : 'Welcome',
           main: ({ theme }) => section({ theme, id: 'refer-h', kicker: 'Welcome', title: own ? 'Your invite link' : 'You’re invited', body: invitePage({ own }) }),
         });
       } catch (err) {

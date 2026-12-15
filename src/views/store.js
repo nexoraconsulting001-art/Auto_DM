@@ -39,9 +39,9 @@ const igLink = (h) => `https://instagram.com/${String(h).replace(/^@/, '')}`;
  * "Edit this page" target ({ href, label }) — the owner bar only renders for owners. settings.brand is the
  * business's brand kit, which sets the colours, fonts, logo and favicon. settings.madeWith (buyerSettings) is the "Made with Bhava"
  * badge of a business with badge.made_with: the shell draws it in the footer (on the full-screen reels feed, which has no footer,
- * as a small corner badge), so no store page misses it.
+ * as a small corner badge), so no content page misses it. A utility page passes `utility` (buyer/made-with.js UTILITY_PAGES).
  */
-export function storeLayout({ settings, user, title, body, pageData = {}, nav = null, edit = null, tabs = true, bodyClass = '', escape = false }) {
+export function storeLayout({ settings, user, title, body, pageData = {}, nav = null, edit = null, tabs = true, bodyClass = '', escape = false, utility = '' }) {
   const isAdmin = user?.role === 'owner';
   const kit = settings.brand;
   const data = {
@@ -89,7 +89,7 @@ ${escape ? html`<section class="escape" data-escape hidden>
   <a class="escape-btn" href="/shop" data-escape-link>Open full store in Chrome</a>
   <p class="escape-tip" data-escape-tip hidden>If nothing happens, tap ⋯ at the top and choose “Open in external browser”.</p>
 </section>` : ''}</main>
-${bodyClass.includes('reels-body') ? madeWithFooter(settings.madeWith) : footer(settings)}
+${bodyClass.includes('reels-body') ? madeWithFooter(settings.madeWith, utility) : footer(settings, utility)}
 ${tabs ? html`<nav class="tabbar" aria-label="Store sections">
   <a class="tab" href="/" ${current('home')}>${icon('home')}Home</a>
   <a class="tab" href="/shop" ${current('shop')}>${icon('grid')}Shop</a>
@@ -104,7 +104,7 @@ ${bodyClass.includes('reels-body') ? html`<script src="${asset('reels.js')}" def
 </html>`;
 }
 
-function footer(settings) {
+function footer(settings, utility = '') {
   return html`<footer class="site-foot">
   <nav aria-label="Store information">
     <a href="/about">About</a><a href="/shop">Shop</a><a href="/reels">Reels</a>
@@ -113,7 +113,7 @@ function footer(settings) {
     ${settings.instagram_handle ? html`<a href="${igLink(settings.instagram_handle)}">Instagram</a>` : ''}
   </nav>
   <span>© ${settings.store_name}${settings.gstin ? `. GSTIN ${settings.gstin}` : ''}</span>
-  ${madeWithFooter(settings.madeWith)}
+  ${madeWithFooter(settings.madeWith, utility)}
 </footer>`;
 }
 
@@ -441,7 +441,7 @@ export function aboutPage({ settings, user }) {
     ${settings.gstin ? html`<p class="muted" style="margin:0">GSTIN ${settings.gstin}</p>` : ''}
   </div>
 </section>`;
-  return storeLayout({ settings, user, body, title: 'About', nav: 'about', edit: admin ? { href: '/admin/settings', label: 'Edit About page' } : null });
+  return storeLayout({ utility: 'about', settings, user, body, title: 'About', nav: 'about', edit: admin ? { href: '/admin/settings', label: 'Edit About page' } : null });
 }
 
 // ---------------------------------------------------------------- checkout & order
@@ -471,7 +471,7 @@ export function checkoutPage({ settings, user, csrf = '' }) {
     <aside class="summary" data-summary aria-label="Order summary"></aside>
   </div>
 </section>`;
-  return storeLayout({ settings, user, title: 'Checkout', body, tabs: false, pageData: { page: 'checkout' } });
+  return storeLayout({ utility: 'checkout', settings, user, title: 'Checkout', body, tabs: false, pageData: { page: 'checkout' } });
 }
 
 const STEPS = ['awaiting_payment', 'payment_submitted', 'paid', 'shipped', 'delivered'];
@@ -512,7 +512,7 @@ export function orderPage({ settings, user, csrf = '', order, qrSvg, upiLink }) 
     ${user ? html`<p><a class="link" href="/account">See all your orders</a></p>` : ''}
   </div>
 </section>`;
-  return storeLayout({ settings, user, title: `Order ${order.order_number}`, body, tabs: false, pageData: { page: 'order' } });
+  return storeLayout({ utility: 'orders', settings, user, title: `Order ${order.order_number}`, body, tabs: false, pageData: { page: 'order' } });
 }
 
 // ---------------------------------------------------------------- accounts
@@ -531,7 +531,7 @@ export function loginPage({ settings, error = '', next = '/', phone = '' }) {
   <p class="switch">New here? <a class="link" href="/signup${next !== '/' ? `?next=${encodeURIComponent(next)}` : ''}">Create an account</a></p>
   <p class="fine" style="text-align:center">Forgot your password? ${settings.support_whatsapp ? html`<a class="link" href="${waLink(settings.support_whatsapp, 'Hi, I need help resetting my password.')}">Message us on WhatsApp</a> and we'll reset it.` : 'Contact the store and they will reset it.'}</p>
 </section>`;
-  return storeLayout({ settings, user: null, title: 'Log in', body, nav: 'account' });
+  return storeLayout({ utility: 'sign-in', settings, user: null, title: 'Log in', body, nav: 'account' });
 }
 
 export function signupPage({ settings, error = '', next = '/', values = {} }) {
@@ -549,7 +549,7 @@ export function signupPage({ settings, error = '', next = '/', values = {} }) {
   </form>
   <p class="switch">Already have an account? <a class="link" href="/login${next !== '/' ? `?next=${encodeURIComponent(next)}` : ''}">Log in</a></p>
 </section>`;
-  return storeLayout({ settings, user: null, title: 'Create account', body, nav: 'account' });
+  return storeLayout({ utility: 'sign-in', settings, user: null, title: 'Create account', body, nav: 'account' });
 }
 
 export function accountPage({ settings, user, isEnvOwner = false, csrf, orders, flash = '' }) {
@@ -584,13 +584,12 @@ export function accountPage({ settings, user, isEnvOwner = false, csrf, orders, 
     </form>
   </div>`}
 </section>`;
-  return storeLayout({ settings, user, title: 'My account', body, nav: 'account' });
+  return storeLayout({ utility: 'account', settings, user, title: 'My account', body, nav: 'account' });
 }
 
 export function notFoundPage({ settings, user = null, message = 'This page doesn’t exist.' }) {
-  // A 404 is not a page the business offers, so it is the seller's alone: no "Made with Bhava" badge (buyer/made-with.js).
   return storeLayout({
-    settings: { ...settings, madeWith: null }, user, title: 'Not found',
+    utility: 'not-found', settings, user, title: 'Not found',
     body: html`<section class="empty-page"><h1>Nothing here</h1><p class="muted">${message}</p><a class="btn btn-gold" href="/shop">Go to the shop</a></section>`,
   });
 }

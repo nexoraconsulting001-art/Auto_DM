@@ -10,9 +10,17 @@ import { safeHref } from './layout.js';
  *
  * The page loaders put it on what every buyer page is drawn from: loadBuyerLayout (index.js) as business.madeWith, and
  * buyerSettings (modules/brand) as settings.madeWith. The two buyer shells, buyerPage (layout.js) and storeLayout
- * (views/store.js), draw it with madeWithFooter, so a page can't be drawn without it. DMs never carry it.
+ * (views/store.js), draw it with madeWithFooter, so a content page (the creator page, reel pages, product, category and shop
+ * pages, the store home, the reels feed) can't be drawn without it.
+ *
+ * A utility page names the seller only: it passes `utility` to its shell with its kind from UTILITY_PAGES, the one list of
+ * pages without the badge. A kind not on the list is a mistake and throws, so a test finds it. DMs never carry it.
  */
 export const MADE_WITH_FEATURE = 'badge.made_with';
+
+/** The pages that never carry the badge: sign-in and the shopper's account, orders, cart, checkout, policies, the seller's
+ * privacy page, the lead form, About, the offline page and a 404. */
+export const UTILITY_PAGES = Object.freeze(['sign-in', 'account', 'orders', 'cart', 'checkout', 'policy', 'seller-privacy', 'lead', 'about', 'offline', 'not-found']);
 
 /**
  * { link } when this business carries the badge, else null. `link` is the sign-up page with this business's referral code; the
@@ -52,8 +60,15 @@ const MADE_WITH_CSS = [
   '.reels-body .made-with{min-height:32px;padding:0 12px;font-size:12px;background:rgba(0,0,0,.45);color:#fff;border-color:rgba(255,255,255,.25)}',
 ].join('');
 
-/** What a buyer shell puts in its footer: the badge for a business that carries it (`madeWith` from loadMadeWith), else ''. */
-export function madeWithFooter(madeWith) {
+/**
+ * What a buyer shell puts in its footer: the badge for a business that carries it (`madeWith` from loadMadeWith), else ''.
+ * `utility` is a utility page's kind (UTILITY_PAGES): no badge.
+ */
+export function madeWithFooter(madeWith, utility = '') {
+  if (utility) {
+    if (!UTILITY_PAGES.includes(utility)) throw new Error(`Not a utility page kind: ${utility}`);
+    return '';
+  }
   if (!madeWith) return '';
   return html`<style>${raw(MADE_WITH_CSS)}</style><div class="made-with-foot">${madeWithBadge(madeWith.link)}</div>`;
 }

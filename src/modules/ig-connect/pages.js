@@ -129,7 +129,7 @@ export function sellerPrivacyPage({ settings }) {
   <h2>How to delete your data</h2>
   <p>Ask us to delete what we hold about you${whatsapp ? html` on WhatsApp at ${whatsapp}` : ''}, and we will do so within 30 days. Replying STOP in any message also ends messages from us.</p>
 </section>`;
-  return storeLayout({ settings, user: null, title: 'Privacy', body });
+  return storeLayout({ utility: 'seller-privacy', settings, user: null, title: 'Privacy', body });
 }
 
 /** What Meta links to from a deletion request. */

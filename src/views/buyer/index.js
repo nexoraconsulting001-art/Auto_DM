@@ -12,7 +12,7 @@ import { buyerTheme } from './theme.js';
  */
 export * from './layout.js';
 export { FALLBACK_COLORS, buyerTheme, themeCss, themeFontsHref } from './theme.js';
-export { MADE_WITH_FEATURE, loadMadeWith, madeWithBadge, madeWithFooter } from './made-with.js';
+export { MADE_WITH_FEATURE, UTILITY_PAGES, loadMadeWith, madeWithBadge, madeWithFooter } from './made-with.js';
 
 /**
  * The current business's theme, its name and logo for the header, its settings, and business.madeWith: the "Made with Bhava"

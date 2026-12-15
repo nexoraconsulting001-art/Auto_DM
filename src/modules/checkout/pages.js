@@ -233,7 +233,7 @@ export function checkoutPages(ctx) {
       const [addresses, version] = await Promise.all([savedAddresses(ctx, shopper), noticeVersion(platform)]);
       res.set('Cache-Control', 'no-store');
       return await sendStorePage(ctx, req, res, {
-        kind: 'checkout', ref: 'checkout', title: 'Checkout', ...paying(CHECKOUT_SCRIPT),
+        utility: 'checkout', kind: 'checkout', ref: 'checkout', title: 'Checkout', ...paying(CHECKOUT_SCRIPT),
         data: { noticeVersion: version }, main: checkoutMain({ shopper, addresses }),
       });
     } catch (err) {
@@ -260,7 +260,7 @@ export function checkoutPages(ctx) {
       const canCancel = Boolean(shopper && order.shopper_id === shopper.id && canCancelBeforeShipment(order));
       res.set('Cache-Control', 'no-store');
       return await sendStorePage(ctx, req, res, {
-        kind: 'checkout', ref: 'order', title: `Order ${order.order_number}`, ...paying(ORDER_SCRIPT),
+        utility: 'orders', kind: 'checkout', ref: 'order', title: `Order ${order.order_number}`, ...paying(ORDER_SCRIPT),
         main: orderMain({ order, items, state: orderState(order, latest), canCancel, trackHref }),
       });
     } catch (err) {

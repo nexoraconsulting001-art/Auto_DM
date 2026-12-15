@@ -87,6 +87,7 @@ export function mountPages(app, ctx, service) {
       // One order's parcel and items, for whoever holds its link: no cache keeps it, the browser's included.
       res.set('Cache-Control', 'no-store');
       return sendStorePage(ctx, req, res, {
+        utility: 'orders',
         title: `Track order ${order.order_number}`,
         description: trackingState(order, live).title,
         main: trackingMain({ order, shipment: live, events, items }),

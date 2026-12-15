@@ -44,7 +44,7 @@ export function mountRestore(app, ctx, reminders) {
       await shopperFrom(req, ctx.db);
       if (found.expired) {
         return sendStorePage(ctx, req, res, {
-          status: 410, kind: 'checkout', ref: 'cart_restore', title: 'Link expired',
+          utility: 'cart', status: 410, kind: 'checkout', ref: 'cart_restore', title: 'Link expired',
           main: ({ theme }) => section({ theme, id: 'restore-h', kicker: 'Bag', title: 'This link has expired', body: html`<p>Have a look around the shop for what you liked.</p><p><a class="btn" href="/shop">Go to the shop</a></p>` }),
         });
       }
@@ -58,7 +58,7 @@ export function mountRestore(app, ctx, reminders) {
       const bag = ordered ? [] : ok.map((l) => ({ productId: l.productId, variantId: l.variantId ?? null, qty: l.qty }));
       const item = (l) => html`<li class="line"><span>${l.name}${l.option ? html` <span class="muted">(${l.option})</span>` : ''}</span><span>× ${l.qty}</span><span>${buyable(l) ? formatRupees(l.linePaise) : 'No longer available'}</span></li>`;
       return sendStorePage(ctx, req, res, {
-        kind: 'checkout', ref: 'cart_restore', title: 'Your bag',
+        utility: 'cart', kind: 'checkout', ref: 'cart_restore', title: 'Your bag',
         main: ({ theme }) => section({
           theme, id: 'restore-h', kicker: 'Bag', title: ordered ? 'You have already ordered these' : 'Your bag is waiting',
           body: html`<div class="stack" data-restored-bag>

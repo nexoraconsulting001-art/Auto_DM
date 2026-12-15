@@ -120,7 +120,7 @@ export const wishlist = {
         const items = shopper ? await repo.items(shopper.id) : [];
         res.set('Cache-Control', 'no-store');
         return await sendStorePage(ctx, req, res, {
-          kind: 'other', ref: 'wishlist', title: 'Your wishlist',
+          utility: 'account', kind: 'other', ref: 'wishlist', title: 'Your wishlist',
           main: ({ theme }) => html`${raw(wishBits({ signedIn: Boolean(shopper), saved: items.map((i) => i.productId) }))}
 ${section({ theme, level: 1, id: 'wish-h', kicker: 'Saved', title: 'Your wishlist', body: wishlistPage(items, { signedIn: Boolean(shopper) }) })}`,
         });

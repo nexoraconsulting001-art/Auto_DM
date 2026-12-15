@@ -187,12 +187,12 @@ ${related.length ? section({ theme, id: 'related-h', kicker: 'More', title: 'You
   }
 
   r.get(STORE_ROUTES.about.path, page(async (req, res) => send(req, res, {
-    kind: 'other', ref: 'about', title: 'About',
+    utility: 'about', kind: 'other', ref: 'about', title: 'About',
     main: ({ theme, business, settings }) => section({ theme, level: 1, id: 'about-h', kicker: 'About', title: business.name, body: html`<p style="white-space:pre-line">${settings.about_text || settings.tagline}</p>` }),
   })));
 
   r.get(STORE_ROUTES.offline.path, page(async (req, res) => send(req, res, {
-    kind: 'other', ref: 'offline', title: 'Offline',
+    utility: 'offline', kind: 'other', ref: 'offline', title: 'Offline',
     main: html`<section class="notice section"><h1>You’re offline</h1><p>Check your connection and try again. Your bag is saved on this phone.</p><a class="btn" href="/">Try again</a></section>`,
   })));
 

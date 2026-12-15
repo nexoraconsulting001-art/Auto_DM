@@ -8,7 +8,8 @@ import { currentTenant } from '../../tenancy.js';
  * plus what the store adds to it: the home-screen app's manifest, the bag's script, a bag link in the header, the policy
  * links in the footer and the store's own styles. Nothing here writes the platform's name.
  *
- *   sendStorePage(ctx, req, res, { title, description?, main, kind, ref?, status?, scripts?, indexable?, url?, image? })
+ *   sendStorePage(ctx, req, res, { title, description?, main, kind, ref?, status?, scripts?, indexable?, url?, image?, utility? })
+ *   (utility: a utility page's kind from views/buyer/made-with.js UTILITY_PAGES, which carries no "Made with Bhava" badge)
  *   sendStoreNotFound(ctx, req, res, message)
  */
 export const BAG_SCRIPT = '/store/bag.js';
@@ -109,10 +110,11 @@ function withHead(document, extra) {
   return at === -1 ? text : `${text.slice(0, at)}${extra}\n${text.slice(at)}`;
 }
 
-export async function renderStorePage(ctx, req, { title, description = '', main, scripts = [], indexable = false, url = '', image = null, data = null }) {
+export async function renderStorePage(ctx, req, { title, description = '', main, scripts = [], indexable = false, url = '', image = null, data = null, utility = '' }) {
   const { theme, business, settings } = await loadBuyerLayout(ctx.repos, ctx.config);
   if (typeof main === 'function') main = main({ theme, business, settings });
   const view = buyerPage({
+    utility,
     theme,
     business,
     meta: { title: title ? `${title} · ${business.name}` : business.name, description: description || settings.tagline || '', url: url || `${baseOf(req)}${req.path}`, indexable, image: image ?? undefined },

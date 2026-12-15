@@ -23,6 +23,7 @@ const paragraphs = (text) => String(text).split(/\n{2,}/).map((p) => p.trim()).f
 
 function page(layout, { title, main }) {
   return buyerPage({
+    utility: 'policy',
     theme: layout.theme,
     business: layout.business,
     meta: { title: `${title} · ${layout.business.name || 'Shop'}`, description: title, indexable: true },

@@ -133,13 +133,13 @@ export const returns = {
         res.set('Cache-Control', 'no-store');
         const options = await returnsFor(ctx).options(order);
         if (!options.ok) {
-          return sendStorePage(ctx, req, res, { title: 'Returns', main: noReturnPage({ order, message: options.message }), kind: 'other', status: 404 });
+          return sendStorePage(ctx, req, res, { utility: 'orders', title: 'Returns', main: noReturnPage({ order, message: options.message }), kind: 'other', status: 404 });
         }
         const [{ deadline }] = await ctx.db.query(
           'SELECT delivered_at + make_interval(days => $3) AS deadline FROM orders WHERE tenant_id = $1 AND id = $2',
           [tenantId(), order.id, options.settings.window_days],
         );
-        return sendStorePage(ctx, req, res, { title: 'Return an item', main: returnPage({ order, options, deadline }), kind: 'other' });
+        return sendStorePage(ctx, req, res, { utility: 'orders', title: 'Return an item', main: returnPage({ order, options, deadline }), kind: 'other' });
       } catch (err) {
         reportError(err, { msg: 'returns.page_failed' });
         return res.status(500).type('text').send('Something went wrong. Please try again.');

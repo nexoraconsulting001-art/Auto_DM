@@ -43,6 +43,7 @@ export function registerLeadPages(app, ctx) {
     const { theme, business } = await layout();
     res.set('Referrer-Policy', 'no-referrer');
     const view = buyerPage({
+      utility: 'lead',
       theme,
       business,
       meta: { title: `${title} · ${business.name}`, description: title, indexable: false },
@@ -77,6 +78,7 @@ export function registerLeadPages(app, ctx) {
     const { theme, business } = await layout();
     const backHref = safeHref(safeBack(back));
     const view = buyerPage({
+      utility: 'lead',
       theme,
       business,
       meta: { title: `Stay in touch · ${business.name}`, description: `Hear from ${business.name}`, indexable: false },
