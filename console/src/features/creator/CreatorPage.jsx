@@ -48,7 +48,7 @@ function BioLink({ page }) {
         {page.enabled && <Button as="a" variant="outline" href={page.url} target="_blank" rel="noreferrer"><ExternalLink size={16} strokeWidth={1.8} aria-hidden="true" />Open</Button>}
       </div>
       {!page.enabled && <p className="field-hint">The page is off, so this link shows nothing yet. Switch it on below.</p>}
-      {page.badge && <p className="field-hint">On the Free plan a small badge shows at the foot of this page. Paid plans show none.</p>}
+      {page.badge && <p className="field-hint">On your plan a small “Made with Bhava” badge shows at the foot of this page and your other buyer pages. The Catalog and Store plans show none.</p>}
     </Panel>
   );
 }

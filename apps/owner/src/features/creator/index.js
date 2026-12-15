@@ -33,7 +33,7 @@ export default {
       'creator.shelf': 'Title of the last shelf',
       'creator.shelfRequired': 'Give the last shelf a title',
       'creator.whatsapp': 'Show a WhatsApp button',
-      'creator.badge': 'On the Free plan a small badge shows at the foot of the page.',
+      'creator.badge': 'On your plan a small “Made with Bhava” badge shows at the foot of your buyer pages. The Catalog and Store plans show none.',
       'creator.saved': 'Saved.',
     },
     hi: {
@@ -58,7 +58,7 @@ export default {
       'creator.shelf': 'आख़िरी शेल्फ़ का नाम',
       'creator.shelfRequired': 'आख़िरी शेल्फ़ को नाम दें',
       'creator.whatsapp': 'WhatsApp बटन दिखाएँ',
-      'creator.badge': 'Free प्लान में पेज के नीचे एक छोटा बैज दिखता है।',
+      'creator.badge': 'आपके प्लान में आपके पेजों के नीचे एक छोटा “Made with Bhava” बैज दिखता है। Catalog और Store प्लान में यह नहीं दिखता।',
       'creator.saved': 'सेव हो गया।',
     },
   },
